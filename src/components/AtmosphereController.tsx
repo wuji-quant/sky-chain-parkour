@@ -2,19 +2,22 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useTexture } from '@react-three/drei';
 import { useRapier } from '@react-three/rapier';
-import { EffectComposer, Bloom, ToneMapping } from '@react-three/postprocessing';
+import { EffectComposer, Bloom, N8AO, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import { PHYSICS } from '../physics/constants';
 import { runtimeRef, useGameStore } from '../store/gameStore';
+import { EpicVistas } from './EpicVistas';
 
-// 6-Biome Altitude Palette (0m Tundra -> 110m Aqueduct -> 220m Windmill -> 330m Pillars -> 440m Snowpeak -> 550m+ Celestial)
+// Cinema-Grade 6-Biome High-Contrast Makoto Shinkai / Ghibli Palette:
+// Warm golden sunlit highlights vs rich twilight indigo-violet ambient shadows (zero flat grey!)
 interface BiomeAtmosphere {
   alt: number;
   fog: THREE.Color;
   sun: THREE.Color;
   hemiSky: THREE.Color;
   hemiGnd: THREE.Color;
+  rimBounce: THREE.Color;
   fogDensity: number;
   sunIntensity: number;
   hemiIntensity: number;
@@ -22,64 +25,70 @@ interface BiomeAtmosphere {
 
 const BIOME_CURVE: BiomeAtmosphere[] = [
   {
-    alt: 0,
-    fog: new THREE.Color('#e2bc9c'),
-    sun: new THREE.Color('#ffd28e'),
-    hemiSky: new THREE.Color('#ffe0b8'),
-    hemiGnd: new THREE.Color('#476b59'),
-    fogDensity: 0.0034,
-    sunIntensity: 2.35,
-    hemiIntensity: 0.96,
+    alt: 0, // 云海苔原 — Warm Rose-Gold Sunset vs Cool Moss-Indigo Shadows
+    fog: new THREE.Color('#e6b292'),
+    sun: new THREE.Color('#ffc470'),
+    hemiSky: new THREE.Color('#ffd4ad'),
+    hemiGnd: new THREE.Color('#2c3c4f'),
+    rimBounce: new THREE.Color('#7f9be0'),
+    fogDensity: 0.0029,
+    sunIntensity: 2.85,
+    hemiIntensity: 0.78,
   },
   {
-    alt: 110,
-    fog: new THREE.Color('#d2c0ac'),
-    sun: new THREE.Color('#ffc47a'),
-    hemiSky: new THREE.Color('#d6ecec'),
-    hemiGnd: new THREE.Color('#476268'),
-    fogDensity: 0.003,
-    sunIntensity: 2.45,
-    hemiIntensity: 1.0,
-  },
-  {
-    alt: 220,
-    fog: new THREE.Color('#de9d74'),
-    sun: new THREE.Color('#ffaa58'),
-    hemiSky: new THREE.Color('#ffc996'),
-    hemiGnd: new THREE.Color('#614b59'),
-    fogDensity: 0.0028,
-    sunIntensity: 2.55,
-    hemiIntensity: 0.98,
-  },
-  {
-    alt: 330,
-    fog: new THREE.Color('#c99a9e'),
-    sun: new THREE.Color('#ffb67c'),
-    hemiSky: new THREE.Color('#e3c8d8'),
-    hemiGnd: new THREE.Color('#4b4863'),
-    fogDensity: 0.0027,
-    sunIntensity: 2.5,
-    hemiIntensity: 1.02,
-  },
-  {
-    alt: 440,
-    fog: new THREE.Color('#c8d9ec'),
-    sun: new THREE.Color('#ffe1c4'),
-    hemiSky: new THREE.Color('#d6ecff'),
-    hemiGnd: new THREE.Color('#5a6b84'),
-    fogDensity: 0.0023,
-    sunIntensity: 2.65,
-    hemiIntensity: 1.12,
-  },
-  {
-    alt: 550,
-    fog: new THREE.Color('#f7ce8a'),
-    sun: new THREE.Color('#ffe89c'),
-    hemiSky: new THREE.Color('#fff4c8'),
-    hemiGnd: new THREE.Color('#8c6b48'),
-    fogDensity: 0.0017,
+    alt: 110, // 断桥古水道 — Amber Dusk vs Deep Aquamarine Twilight Shadow
+    fog: new THREE.Color('#d2b5a8'),
+    sun: new THREE.Color('#ffb869'),
+    hemiSky: new THREE.Color('#c8e4ec'),
+    hemiGnd: new THREE.Color('#293d52'),
+    rimBounce: new THREE.Color('#7aa6db'),
+    fogDensity: 0.0026,
     sunIntensity: 2.95,
-    hemiIntensity: 1.22,
+    hemiIntensity: 0.82,
+  },
+  {
+    alt: 220, // 巨型风车崖 — Crimson-Amber Sunset Drama vs Deep Plum Shadow
+    fog: new THREE.Color('#dc8d6c'),
+    sun: new THREE.Color('#ff9d4a'),
+    hemiSky: new THREE.Color('#ffbd8a'),
+    hemiGnd: new THREE.Color('#3c2b4a'),
+    rimBounce: new THREE.Color('#9582d1'),
+    fogDensity: 0.0024,
+    sunIntensity: 3.1,
+    hemiIntensity: 0.78,
+  },
+  {
+    alt: 330, // 浮空石林遗迹 — Fiery Dusk Rose vs Deep Twilight Indigo
+    fog: new THREE.Color('#c28894'),
+    sun: new THREE.Color('#ffaa66'),
+    hemiSky: new THREE.Color('#dcbcd8'),
+    hemiGnd: new THREE.Color('#2e2d4f'),
+    rimBounce: new THREE.Color('#8e96db'),
+    fogDensity: 0.0023,
+    sunIntensity: 3.0,
+    hemiIntensity: 0.82,
+  },
+  {
+    alt: 440, // 高空雪峰残垣 — Crisp Alpine Rose-Gold vs Glacial Cobalt Shadows
+    fog: new THREE.Color('#b8cee8'),
+    sun: new THREE.Color('#ffdcb8'),
+    hemiSky: new THREE.Color('#cde6ff'),
+    hemiGnd: new THREE.Color('#344870'),
+    rimBounce: new THREE.Color('#88b8f5'),
+    fogDensity: 0.002,
+    sunIntensity: 3.1,
+    hemiIntensity: 0.94,
+  },
+  {
+    alt: 550, // 苍穹金色神殿 — Radiant Celestial Gold beneath Deep Twilight Zenith
+    fog: new THREE.Color('#f0c082'),
+    sun: new THREE.Color('#ffe28c'),
+    hemiSky: new THREE.Color('#fff0bd'),
+    hemiGnd: new THREE.Color('#4a3c5e'),
+    rimBounce: new THREE.Color('#9eb4f2'),
+    fogDensity: 0.0014,
+    sunIntensity: 3.35,
+    hemiIntensity: 1.0,
   },
 ];
 
@@ -87,6 +96,7 @@ const _fogCol = new THREE.Color();
 const _sunCol = new THREE.Color();
 const _hemiSky = new THREE.Color();
 const _hemiGnd = new THREE.Color();
+const _rimCol = new THREE.Color();
 const _tmpVec = new THREE.Vector3();
 
 function sampleBiomeAtmosphere(altitude: number) {
@@ -98,13 +108,13 @@ function sampleBiomeAtmosphere(altitude: number) {
   const a = BIOME_CURVE[i];
   const b = BIOME_CURVE[i + 1];
   const t = THREE.MathUtils.clamp((alt - a.alt) / Math.max(1, b.alt - a.alt), 0, 1);
-  // Smoothstep blend for velvety biome transitions
   const s = t * t * (3 - 2 * t);
 
   _fogCol.copy(a.fog).lerp(b.fog, s);
   _sunCol.copy(a.sun).lerp(b.sun, s);
   _hemiSky.copy(a.hemiSky).lerp(b.hemiSky, s);
   _hemiGnd.copy(a.hemiGnd).lerp(b.hemiGnd, s);
+  _rimCol.copy(a.rimBounce).lerp(b.rimBounce, s);
 
   return {
     fogDensity: THREE.MathUtils.lerp(a.fogDensity, b.fogDensity, s),
@@ -129,7 +139,7 @@ function GhibliSkybox4K() {
     const prevEnv = scene.environment;
     scene.background = skyTex;
     scene.environment = skyTex;
-    scene.environmentIntensity = 0.58;
+    scene.environmentIntensity = 0.68;
     scene.backgroundRotation.set(0, 0.25, 0);
 
     return () => {
@@ -152,8 +162,7 @@ interface CloudBillboardItem {
 }
 
 /**
- * Hand-Painted Multi-Layer Volumetric Billboard Cloud Sea Shader spanning 0m -> 700m+
- * plus an altitude-tracking wispy high-cloud halo for Endless Ascent!
+ * Hand-Painted Multi-Layer Volumetric Billboard Cloud Sea Shader spanning 0m -> 663m -> ∞!
  */
 function VolumetricBillboardCloudSea() {
   const [tex1, tex2, tex3] = useTexture([
@@ -171,14 +180,14 @@ function VolumetricBillboardCloudSea() {
           uTime: { value: 0 },
           uFocusY: { value: 0 },
           uTint: { value: new THREE.Color('#fff2e0') },
-          uFogColor: { value: new THREE.Color('#e2bc9c') },
-          uFogDensity: { value: 0.0028 },
+          uFogColor: { value: new THREE.Color('#e6b292') },
+          uFogDensity: { value: 0.0024 },
         },
         vertexShader: `
           attribute vec3 aOffset;
           attribute vec3 aParams; // scaleX, scaleY, phase
           attribute float aOpacity;
-          attribute float aBandMode; // 0 = world fixed sea, 1 = infinite altitude-wrapped veil
+          attribute float aBandMode;
           uniform float uTime;
           uniform float uFocusY;
           varying vec2 vUv;
@@ -187,11 +196,10 @@ function VolumetricBillboardCloudSea() {
           void main() {
             vUv = uv;
             vOpacity = aOpacity;
-            float driftX = sin(uTime * 0.045 + aParams.z) * 11.0;
+            float driftX = sin(uTime * 0.045 + aParams.z) * 12.0;
             float bobY = cos(uTime * 0.14 + aParams.z * 1.3) * 1.2;
             float worldY = aOffset.y;
             if (aBandMode > 0.5) {
-              // Wrap cloud band continuously every 180m around current climbing altitude
               float span = 180.0;
               worldY = uFocusY - 75.0 + mod(aOffset.y - (uFocusY - 75.0), span);
             }
@@ -214,9 +222,9 @@ function VolumetricBillboardCloudSea() {
             vec4 texel = texture2D(uMap, vUv);
             float alpha = texel.a * vOpacity;
             if (alpha < 0.015) discard;
-            float nearFade = smoothstep(10.0, 30.0, vFogDepth);
+            float nearFade = smoothstep(10.0, 32.0, vFogDepth);
             float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-            vec3 col = mix(texel.rgb * uTint, uFogColor, clamp(fogFactor * 0.72, 0.0, 0.86));
+            vec3 col = mix(texel.rgb * uTint, uFogColor, clamp(fogFactor * 0.68, 0.0, 0.84));
             gl_FragColor = vec4(col, alpha * nearFade);
           }
         `,
@@ -259,21 +267,19 @@ function VolumetricBillboardCloudSea() {
       });
     };
 
-    // Base vast billowing sunset cloud sea beneath 0m (-24m .. -4m)
-    for (let i = 0; i < 92; i++) {
-      const r = 18 + Math.sqrt(rand()) * 210;
+    for (let i = 0; i < 96; i++) {
+      const r = 18 + Math.sqrt(rand()) * 220;
       const ang = rand() * Math.PI * 2;
-      const w = 28 + rand() * 38;
-      pushCloud(Math.cos(ang) * r, -22 + rand() * 16, Math.sin(ang) * r, w, w * (0.48 + rand() * 0.16), 0.76, 0);
+      const w = 28 + rand() * 40;
+      pushCloud(Math.cos(ang) * r, -22 + rand() * 16, Math.sin(ang) * r, w, w * (0.48 + rand() * 0.16), 0.78, 0);
     }
 
-    // Infinite altitude-wrapped cloud strata surrounding the entire 0m..662m..∞ tower!
     for (let i = 0; i < 126; i++) {
-      const r = 46 + rand() * 130;
+      const r = 46 + rand() * 135;
       const ang = rand() * Math.PI * 2;
       const w = 22 + rand() * 26;
       const y = rand() * 180;
-      pushCloud(Math.cos(ang) * r, y, Math.sin(ang) * r, w, w * (0.42 + rand() * 0.14), 0.56, 1);
+      pushCloud(Math.cos(ang) * r, y, Math.sin(ang) * r, w, w * (0.42 + rand() * 0.14), 0.54, 1);
     }
 
     return buckets.map((list) => {
@@ -328,101 +334,219 @@ function VolumetricBillboardCloudSea() {
 }
 
 /**
- * Altitude-following atmospheric motes (warm golden pollen in low zones, crisp snow flurries in Snowpeak,
- * radiant gold motes in Celestial Temple & Endless Ascent!).
+ * Generates soft radial-feathered sprite textures so ZERO square particles EVER appear!
+ * - 'orb': silky Gaussian golden sun-dust orb
+ * - 'petal': delicate stylized cherry/wildflower petal / dandelion fluff silhouette
  */
-function FloatingAtmosphericMotes() {
-  const pointsRef = useRef<THREE.Points>(null);
-  const matRef = useRef<THREE.PointsMaterial>(null);
-  const count = 320;
+function createFeatheredParticleTexture(kind: 'orb' | 'petal'): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
 
-  const { positions, seeds } = useMemo(() => {
-    const pos = new Float32Array(count * 3);
-    const sd = new Float32Array(count * 4); // phase, speed, radius, angle
+  if (kind === 'orb') {
+    const grad = ctx.createRadialGradient(64, 64, 2, 64, 64, 60);
+    grad.addColorStop(0.0, 'rgba(255, 252, 232, 1.0)');
+    grad.addColorStop(0.25, 'rgba(255, 232, 175, 0.85)');
+    grad.addColorStop(0.58, 'rgba(255, 198, 118, 0.28)');
+    grad.addColorStop(1.0, 'rgba(255, 180, 96, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+  } else {
+    // Soft feathered tapered anime blossom petal with subtle glowing halo
+    ctx.save();
+    ctx.translate(64, 64);
+    ctx.rotate(-0.45);
+    const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, 52);
+    halo.addColorStop(0.0, 'rgba(255, 245, 242, 0.95)');
+    halo.addColorStop(0.55, 'rgba(255, 214, 224, 0.45)');
+    halo.addColorStop(1.0, 'rgba(255, 200, 215, 0.0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 26, 46, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 244, 248, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(0, -34);
+    ctx.bezierCurveTo(22, -16, 20, 20, 0, 34);
+    ctx.bezierCurveTo(-20, 20, -22, -16, 0, -34);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Cinema-Grade Soft Radial-Feathered Golden Sun Dust & Drifting Petals / Alpine Snow Flurries
+ * (ZERO ugly hard white squares!).
+ */
+function FloatingAtmosphericParticles() {
+  const dustRef = useRef<THREE.Points>(null);
+  const petalRef = useRef<THREE.Points>(null);
+  const dustMatRef = useRef<THREE.PointsMaterial>(null);
+  const petalMatRef = useRef<THREE.PointsMaterial>(null);
+
+  const dustCount = 220;
+  const petalCount = 140;
+
+  const { orbTex, petalTex, dustPos, dustSeeds, petalPos, petalSeeds } = useMemo(() => {
+    const oTex = createFeatheredParticleTexture('orb');
+    const pTex = createFeatheredParticleTexture('petal');
+
     let s = 4249;
     const rand = () => {
       s = (s * 16807) % 2147483647;
       return (s - 1) / 2147483646;
     };
 
-    for (let i = 0; i < count; i++) {
-      const r = 4 + rand() * 34;
-      const ang = rand() * Math.PI * 2;
-      const relY = -22 + rand() * 58;
-      pos[i * 3] = Math.cos(ang) * r;
-      pos[i * 3 + 1] = relY;
-      pos[i * 3 + 2] = Math.sin(ang) * r;
+    const makeField = (n: number, maxR: number) => {
+      const pos = new Float32Array(n * 3);
+      const sd = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        const r = 3.5 + rand() * maxR;
+        const ang = rand() * Math.PI * 2;
+        const relY = -18 + rand() * 52;
+        pos[i * 3] = Math.cos(ang) * r;
+        pos[i * 3 + 1] = relY;
+        pos[i * 3 + 2] = Math.sin(ang) * r;
 
-      sd[i * 4] = rand() * Math.PI * 2;
-      sd[i * 4 + 1] = 0.4 + rand() * 0.9;
-      sd[i * 4 + 2] = r;
-      sd[i * 4 + 3] = ang;
-    }
-    return { positions: pos, seeds: sd };
+        sd[i * 4] = rand() * Math.PI * 2;
+        sd[i * 4 + 1] = 0.45 + rand() * 0.9;
+        sd[i * 4 + 2] = r;
+        sd[i * 4 + 3] = ang;
+      }
+      return { pos, sd };
+    };
+
+    const d = makeField(dustCount, 30);
+    const p = makeField(petalCount, 26);
+
+    return {
+      orbTex: oTex,
+      petalTex: pTex,
+      dustPos: d.pos,
+      dustSeeds: d.sd,
+      petalPos: p.pos,
+      petalSeeds: p.sd,
+    };
   }, []);
 
-  const _moteTargetCol = useMemo(() => new THREE.Color('#ffe89c'), []);
+  useEffect(() => {
+    return () => {
+      orbTex.dispose();
+      petalTex.dispose();
+    };
+  }, [orbTex, petalTex]);
+
+  const _dustCol = useMemo(() => new THREE.Color('#ffe599'), []);
+  const _petalCol = useMemo(() => new THREE.Color('#ffdce8'), []);
 
   useFrame((state, delta) => {
-    const pts = pointsRef.current;
-    if (!pts) return;
-    const attr = pts.geometry.attributes.position as THREE.BufferAttribute;
-    const arr = attr.array as Float32Array;
     const t = state.clock.elapsedTime;
     const dt = Math.min(delta, 0.05);
-
     const lead = runtimeRef.party[Math.min(runtimeRef.activeLeadIndex, runtimeRef.partySize - 1)];
-    const centerX = lead.pos.x;
-    const centerY = lead.pos.y;
-    const centerZ = lead.pos.z;
-    const isSnow = centerY >= 435 && centerY < 550;
+    const cx = lead.pos.x;
+    const cy = lead.pos.y;
+    const cz = lead.pos.z;
+    const isSnow = cy >= 435 && cy < 550;
 
-    for (let i = 0; i < count; i++) {
-      const phase = seeds[i * 4];
-      const speed = seeds[i * 4 + 1];
-      const radius = seeds[i * 4 + 2];
-      const ang = seeds[i * 4 + 3] + t * 0.04;
-
-      // Snowpeak drifts gently downward; all other zones float softly upward!
-      const vy = isSnow ? -speed * 1.9 : speed * 0.85;
-      let ny = arr[i * 3 + 1] + dt * vy;
-      if (ny > centerY + 34) ny = centerY - 22;
-      if (ny < centerY - 24) ny = centerY + 32;
-
-      arr[i * 3] = centerX + Math.cos(ang) * radius + Math.sin(t * 0.8 + phase) * 1.1;
-      arr[i * 3 + 1] = ny;
-      arr[i * 3 + 2] = centerZ + Math.sin(ang) * radius + Math.cos(t * 0.7 + phase) * 1.1;
+    // 1. Update soft golden rising sun-dust motes
+    if (dustRef.current) {
+      const attr = dustRef.current.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < dustCount; i++) {
+        const ph = dustSeeds[i * 4];
+        const sp = dustSeeds[i * 4 + 1];
+        const rad = dustSeeds[i * 4 + 2];
+        const ang = dustSeeds[i * 4 + 3] + t * 0.035;
+        let ny = arr[i * 3 + 1] + dt * sp * 0.72;
+        if (ny > cy + 32) ny = cy - 18;
+        if (ny < cy - 22) ny = cy + 30;
+        arr[i * 3] = cx + Math.cos(ang) * rad + Math.sin(t * 0.75 + ph) * 1.1;
+        arr[i * 3 + 1] = ny;
+        arr[i * 3 + 2] = cz + Math.sin(ang) * rad + Math.cos(t * 0.65 + ph) * 1.1;
+      }
+      attr.needsUpdate = true;
     }
-    attr.needsUpdate = true;
 
-    if (matRef.current) {
-      _moteTargetCol.set(isSnow ? '#eef8ff' : centerY >= 550 ? '#fff0a8' : '#ffe399');
-      matRef.current.color.lerp(_moteTargetCol, dt * 3.0);
+    // 2. Update wind-drifting petals / dandelion fluff / crystalline snow flurries
+    if (petalRef.current) {
+      const attr = petalRef.current.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < petalCount; i++) {
+        const ph = petalSeeds[i * 4];
+        const sp = petalSeeds[i * 4 + 1];
+        const rad = petalSeeds[i * 4 + 2];
+        const ang = petalSeeds[i * 4 + 3] + t * (isSnow ? 0.09 : 0.055);
+        // Gently drift downward & across on the mountain breeze!
+        const vy = isSnow ? -sp * 2.4 : -sp * 0.65;
+        let ny = arr[i * 3 + 1] + dt * vy;
+        if (ny < cy - 18) ny = cy + 28;
+        if (ny > cy + 32) ny = cy - 16;
+        arr[i * 3] = cx + Math.cos(ang) * rad + Math.sin(t * 1.25 + ph) * 1.65;
+        arr[i * 3 + 1] = ny;
+        arr[i * 3 + 2] = cz + Math.sin(ang) * rad + Math.cos(t * 1.05 + ph) * 1.65;
+      }
+      attr.needsUpdate = true;
+    }
+
+    if (dustMatRef.current) {
+      _dustCol.set(cy >= 550 ? '#fff2aa' : isSnow ? '#d4eeff' : '#ffe08c');
+      dustMatRef.current.color.lerp(_dustCol, dt * 3.0);
+    }
+    if (petalMatRef.current) {
+      _petalCol.set(isSnow ? '#f2faff' : cy >= 550 ? '#fff0ba' : '#ffd8e4');
+      petalMatRef.current.color.lerp(_petalCol, dt * 3.0);
     }
   });
 
   return (
-    <points ref={pointsRef} frustumCulled={false}>
-      <bufferGeometry>
-        <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-      </bufferGeometry>
-      <pointsMaterial
-        ref={matRef}
-        color="#ffe89c"
-        size={0.34}
-        sizeAttenuation
-        transparent
-        opacity={0.86}
-        depthWrite={false}
-        blending={THREE.AdditiveBlending}
-      />
-    </points>
+    <group name="feathered-atmospheric-particles">
+      <points ref={dustRef} frustumCulled={false}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[dustPos, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          ref={dustMatRef}
+          map={orbTex}
+          color="#ffe08c"
+          size={0.78}
+          sizeAttenuation
+          transparent
+          opacity={0.82}
+          alphaTest={0.01}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </points>
+
+      <points ref={petalRef} frustumCulled={false}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[petalPos, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          ref={petalMatRef}
+          map={petalTex}
+          color="#ffd8e4"
+          size={0.56}
+          sizeAttenuation
+          transparent
+          opacity={0.86}
+          alphaTest={0.02}
+          depthWrite={false}
+        />
+      </points>
+    </group>
   );
 }
 
 /**
  * Dynamic Contact Shadows projected straight beneath ALL active 1–4 party members via Rapier raycast.
- * Acts both as crisp visual grounding and as a jump landing-spot indicator!
  */
 export function PlayerContactShadows() {
   const { rapier, world } = useRapier();
@@ -435,9 +559,9 @@ export function PlayerContactShadows() {
     canvas.height = 64;
     const ctx = canvas.getContext('2d')!;
     const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(20, 14, 18, 0.62)');
-    grad.addColorStop(0.55, 'rgba(20, 14, 18, 0.28)');
-    grad.addColorStop(1, 'rgba(20, 14, 18, 0.0)');
+    grad.addColorStop(0, 'rgba(18, 16, 30, 0.65)');
+    grad.addColorStop(0.55, 'rgba(18, 16, 30, 0.28)');
+    grad.addColorStop(1, 'rgba(18, 16, 30, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
     const tex = new THREE.CanvasTexture(canvas);
@@ -514,16 +638,17 @@ export function PlayerContactShadows() {
 }
 
 /**
- * 6-Biome Altitude Atmosphere Controller (0m -> 662m -> Endless Ascent):
- * - 4K Ghibli Sunset Skybox
- * - Altitude-tracking 2048px DirectionalLight shadows centered on active lead character
- * - Smooth 6-biome volumetric fog, altitude-wrapped cloud sea & snow/golden motes
- * - Subtle ACES Filmic ToneMapping + refined Bloom
+ * Cinema-Grade 6-Biome Atmosphere & Lighting Controller:
+ * - High-contrast warm golden directional sunset vs cool twilight violet-indigo shadows
+ * - Tight dynamic 2048px PCFSoftShadowMap frustum following lead player
+ * - Epic Vistas (Colossal Sky Ring, Animated Waterfall Continent, Giant Windmill, Gliding Birds, God Rays, Starfield)
+ * - N8AO Screen-Space Ambient Occlusion + selective Bloom + ACES Filmic ToneMapping
  */
 export function AtmosphereController() {
   const { scene } = useThree();
   const sunRef = useRef<THREE.DirectionalLight>(null);
   const sunTargetRef = useRef<THREE.Object3D>(null);
+  const rimLightRef = useRef<THREE.DirectionalLight>(null);
   const hemiRef = useRef<THREE.HemisphereLight>(null);
   const fogRef = useRef<THREE.FogExp2>(null);
 
@@ -554,13 +679,17 @@ export function AtmosphereController() {
       hemiRef.current.intensity = THREE.MathUtils.lerp(hemiRef.current.intensity, sampled.hemiIntensity, blend);
     }
 
+    if (rimLightRef.current) {
+      rimLightRef.current.color.lerp(_rimCol, blend);
+    }
+
     if (sunRef.current && sunTargetRef.current) {
       _tmpVec.set(leadPos.x, leadPos.y, leadPos.z);
-      sunTargetRef.current.position.lerp(_tmpVec, blend * 2.4);
+      sunTargetRef.current.position.lerp(_tmpVec, blend * 2.5);
       const tHigh = THREE.MathUtils.clamp((alt - 480) / 140, 0, 1);
       sunRef.current.position.set(
         sunTargetRef.current.position.x + 48,
-        sunTargetRef.current.position.y + 36 - tHigh * 8,
+        sunTargetRef.current.position.y + 34 - tHigh * 7,
         sunTargetRef.current.position.z - 64
       );
       sunRef.current.color.lerp(_sunCol, blend);
@@ -570,37 +699,40 @@ export function AtmosphereController() {
 
   return (
     <>
-      <fogExp2 ref={fogRef} attach="fog" args={['#e2bc9c', 0.0034]} />
+      <fogExp2 ref={fogRef} attach="fog" args={['#e6b292', 0.0029]} />
       <GhibliSkybox4K />
 
       <object3D ref={sunTargetRef} position={[0, 0, 0]} />
-      <hemisphereLight ref={hemiRef} args={['#ffe0b8', '#476b59', 0.96]} />
+      <hemisphereLight ref={hemiRef} args={['#ffd4ad', '#2c3c4f', 0.8]} />
 
       <directionalLight
         ref={sunRef}
-        position={[48, 36, -64]}
-        intensity={2.4}
-        color="#ffd28e"
+        position={[48, 34, -64]}
+        intensity={2.85}
+        color="#ffc470"
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
         shadow-camera-near={5}
-        shadow-camera-far={185}
-        shadow-camera-left={-40}
-        shadow-camera-right={40}
-        shadow-camera-top={40}
-        shadow-camera-bottom={-40}
-        shadow-bias={-0.0004}
+        shadow-camera-far={165}
+        shadow-camera-left={-30}
+        shadow-camera-right={30}
+        shadow-camera-top={30}
+        shadow-camera-bottom={-30}
+        shadow-bias={-0.00035}
+        shadow-normalBias={0.03}
       />
 
-      {/* Subtle Cool Twilight Rim Bounce */}
-      <directionalLight position={[-44, 18, 52]} intensity={0.44} color="#a9bce8" />
+      {/* Rich Cool Twilight Indigo-Violet Shadow Fill Bounce for cinematic film contrast */}
+      <directionalLight ref={rimLightRef} position={[-44, 16, 52]} intensity={0.62} color="#7f9be0" />
 
       <VolumetricBillboardCloudSea />
-      <FloatingAtmosphericMotes />
+      <EpicVistas />
+      <FloatingAtmosphericParticles />
 
       <EffectComposer multisampling={0}>
-        <Bloom mipmapBlur luminanceThreshold={0.94} intensity={0.42} radius={0.64} />
+        <N8AO halfRes aoRadius={1.35} intensity={1.7} distanceFalloff={1.15} quality="medium" />
+        <Bloom mipmapBlur luminanceThreshold={0.96} intensity={0.44} radius={0.66} />
         <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
       </EffectComposer>
     </>

@@ -14,14 +14,14 @@ export default function App() {
   return (
     <div className="app-shell">
       <Canvas
-        shadows
+        shadows="soft"
         dpr={[1, 2]}
-        camera={{ fov: 56, near: 0.15, far: 1200, position: [0, 5.5, 9.5] }}
+        camera={{ fov: 56, near: 0.15, far: 1800, position: [0, 5.5, 9.5] }}
         gl={{
           antialias: true,
           powerPreference: 'high-performance',
           toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.04,
+          toneMappingExposure: 1.08,
         }}
       >
         <color attach="background" args={['#d9a578']} />

@@ -32,12 +32,12 @@ export default function App() {
           <Physics gravity={[0, 0, 0]} timeStep={1 / 60}>
             <LevelBuilder />
             <PlayerController />
+            <FollowCamera />
           </Physics>
 
           <CharacterAvatar playerId="A" />
           <CharacterAvatar playerId="B" />
           <ChainVisual />
-          <FollowCamera />
         </Suspense>
       </Canvas>
 

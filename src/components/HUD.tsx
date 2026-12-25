@@ -29,6 +29,9 @@ export function HUD() {
   const muted = useGameStore((s) => s.muted);
   const showHelp = useGameStore((s) => s.showHelp);
   const pointerLocked = useGameStore((s) => s.pointerLocked);
+  const pauseMenuOpen = useGameStore((s) => s.pauseMenuOpen);
+  const mouseSensitivity = useGameStore((s) => s.mouseSensitivity);
+  const cameraDistance = useGameStore((s) => s.cameraDistance);
   const toastMessage = useGameStore((s) => s.toastMessage);
   const toastNonce = useGameStore((s) => s.toastNonce);
 
@@ -38,6 +41,9 @@ export function HUD() {
   const requestWarp = useGameStore((s) => s.requestWarp);
   const toggleMuted = useGameStore((s) => s.toggleMuted);
   const toggleHelp = useGameStore((s) => s.toggleHelp);
+  const setPauseMenuOpen = useGameStore((s) => s.setPauseMenuOpen);
+  const setMouseSensitivity = useGameStore((s) => s.setMouseSensitivity);
+  const setCameraDistance = useGameStore((s) => s.setCameraDistance);
   const clearToast = useGameStore((s) => s.clearToast);
 
   useEffect(() => {
@@ -46,6 +52,11 @@ export function HUD() {
     return () => window.clearTimeout(id);
   }, [toastNonce, toastMessage, clearToast]);
 
+  const resumePointerLock = () => {
+    setPauseMenuOpen(false);
+    window.dispatchEvent(new Event('skychain:lock-pointer'));
+  };
+
   const zoneInfo = ZONE_LABELS[zone];
   const progressPct = Math.min(100, (altitude / PHYSICS.SUMMIT_ALTITUDE) * 100);
   const chainPct = Math.min(100, (chainDistance / PHYSICS.CHAIN_MAX_LENGTH) * 100);
@@ -53,7 +64,10 @@ export function HUD() {
 
   return (
     <div className="hud-root">
-      {/* Top-Left: Altitude & Zone Telemetry */}
+      {/* Subtle Center Aim Dot when FPS Pointer Lock is active */}
+      {pointerLocked && <div className="hud-reticle" />}
+
+      {/* Top-Left: Altitude & 4-Zone Telemetry */}
       <div className="hud-card hud-altitude">
         <div className="hud-zone-row">
           <span className="hud-zone-dot" style={{ backgroundColor: zoneInfo.color }} />
@@ -102,7 +116,7 @@ export function HUD() {
             <button
               className={`hud-btn ${showWarpMenu ? 'hud-btn-active' : ''}`}
               onClick={() => setShowWarpMenu((v) => !v)}
-              title="休闲模式快速传送至各海拔打卡点（也可按数字键 1-7）"
+              title="休闲模式快速传送至各海拔打卡点（按数字键 1-8）"
             >
               云途传送 ▾
             </button>
@@ -148,16 +162,16 @@ export function HUD() {
           {muted ? '静音' : '音效'}
         </button>
 
-        <button className="hud-btn" onClick={toggleHelp} title="按 H 查看按键说明">
-          <span className="hud-kbd">H</span>
-          说明
+        <button className="hud-btn" onClick={() => setPauseMenuOpen(!pauseMenuOpen)} title="设置 / 暂停菜单 (ESC)">
+          <span className="hud-kbd">ESC</span>
+          设置
         </button>
       </div>
 
       {/* Center-Top Toast */}
       {toastMessage && <div className="hud-toast">{toastMessage}</div>}
 
-      {/* Bottom-Center: Chain Gauge & Subtle Camera Hint */}
+      {/* Bottom-Center: Chain Gauge & FPS Pointer Lock Hint */}
       <div className="hud-bottom">
         <div className={`hud-chain-bar ${isTaut ? 'hud-chain-taut' : ''}`}>
           <div className="hud-chain-labels">
@@ -169,7 +183,9 @@ export function HUD() {
                 ? '正在收链拉起队友...'
                 : isTaut
                   ? '锁链绷紧 · 按住 Shift 拉拽队友'
-                  : '拖拽鼠标旋转视角 · 双击锁定视角'}
+                  : pointerLocked
+                    ? 'FPS 自由视角已锁定 · 滚轮调距 · ESC 暂停设置'
+                    : '单击画面锁定鼠标自由转向 · ESC 呼出设置'}
             </span>
           </div>
           <div className="hud-chain-track">
@@ -184,45 +200,111 @@ export function HUD() {
             />
           </div>
         </div>
-        {pointerLocked && <div className="hud-lock-hint">视角已锁定 · 按 ESC 释放鼠标</div>}
       </div>
 
-      {/* Controls Help Overlay */}
+      {/* Minimal ESC Pause & Sensitivity Settings Menu */}
+      {pauseMenuOpen && (
+        <div className="hud-modal-backdrop" onClick={() => setPauseMenuOpen(false)}>
+          <div className="hud-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="hud-modal-eyebrow">PAUSED · ESC 菜单</div>
+            <h2>云链浮迹 · 视角与操作设置</h2>
+
+            <div className="hud-slider-group">
+              <label>
+                <span>鼠标转向灵敏度</span>
+                <strong>{mouseSensitivity.toFixed(2)}x</strong>
+              </label>
+              <input
+                type="range"
+                min={0.25}
+                max={2.5}
+                step={0.05}
+                value={mouseSensitivity}
+                onChange={(e) => setMouseSensitivity(Number.parseFloat(e.target.value))}
+              />
+            </div>
+
+            <div className="hud-slider-group">
+              <label>
+                <span>第三人称镜头视距</span>
+                <strong>{cameraDistance.toFixed(1)}m</strong>
+              </label>
+              <input
+                type="range"
+                min={4.5}
+                max={14.5}
+                step={0.2}
+                value={cameraDistance}
+                onChange={(e) => setCameraDistance(Number.parseFloat(e.target.value))}
+              />
+            </div>
+
+            <div className="hud-pause-grid">
+              <button className="hud-btn" onClick={toggleControlMode}>
+                控制模式：{controlMode === 'ai' ? 'AI 队友' : '双人同键盘'}
+              </button>
+              <button className="hud-btn" onClick={toggleCasualCheckpoints}>
+                休闲存档点：{casualCheckpoints ? '开启' : '关闭'}
+              </button>
+              <button className="hud-btn" onClick={toggleMuted}>
+                环境音效：{muted ? '已静音' : '开启中'}
+              </button>
+              <button className="hud-btn" onClick={toggleHelp}>
+                查看完整键位与机关说明
+              </button>
+              <button className="hud-btn" onClick={() => triggerReset(false)}>
+                复位至当前存档点 (R)
+              </button>
+              <button className="hud-btn" onClick={() => triggerReset(true)}>
+                硬重置回 0m 起点
+              </button>
+            </div>
+
+            <div className="hud-modal-footer">
+              <button className="hud-btn hud-btn-primary" onClick={resumePointerLock}>
+                继续游玩（锁定视角）
+              </button>
+              <button className="hud-btn" onClick={() => setPauseMenuOpen(false)}>
+                仅关闭菜单
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Detailed Controls & Mechanics Guide */}
       {showHelp && (
         <div className="hud-modal-backdrop" onClick={toggleHelp}>
           <div className="hud-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>云链浮迹 · 操作说明</h2>
+            <h2>操作与 8 类机关说明</h2>
             <ul>
               <li>
-                <strong>角色 A（橙衣）</strong>：`W A S D` 移动，`Space` 跳跃（短按小跳/长按高跳，含 0.12s 土狼时间与空中微调），`Shift / E` 着地拉起悬空队友
+                <strong>FPS 自由视角</strong>：单击画布锁定鼠标 360° 转向，滚轮调视距，`ESC` 解锁并呼出灵敏度设置；镜头内置 Spring Arm 防穿模自动拉近。
               </li>
               <li>
-                <strong>角色 B（蓝衣）</strong>：默认 AI 自动跟随、同步跨沟起跳并锚定救人；按 `Tab` 一键切换为本地双人（`方向键` 移动，`Enter / 右Shift` 跳跃）
+                <strong>角色 A（橙衣）</strong>：`W A S D` 移动，`Space` 跳跃（短按小跳/长按高跳，0.12s 土狼时间与跳跃缓冲），`Shift / E` 着地拉起悬空队友。
               </li>
               <li>
-                <strong>镜头控制</strong>：按住鼠标左/右键拖拽旋转，滚轮缩放，双击画面切换鼠标锁定
+                <strong>角色 B（蓝衣）</strong>：默认智能 AI 跟随/避障/跨沟起跳/锚定救人；按 `Tab` 切换本地双人（`方向键` + `Enter / 右Shift`）。
               </li>
               <li>
-                <strong>复位与云途传送</strong>：按 `R` 返回当前存档点，`Shift + R` 硬重置回 `0m`；休闲模式下可按 `1–7` 或点击“云途传送”直达各海拔段体验风景与机关
-              </li>
-              <li>
-                <strong>三段海拔旅程</strong>：云海浮岛林间（0–50m）→ 空中石质遗迹（50–110m）→ 金色云巅神庙（110–154m）
+                <strong>42 级四段爬升机关（0m → 205m）</strong>：弹性蘑菇跳垫、重心联动跷跷板、可踩踏巨型风车叶片、摆动巨型钟摆悬木、1.5s 脆裂石台、窄独木桥与断崖拉扯位、定向横风 + 上升气流、多段联动移动石阶。
               </li>
             </ul>
             <button className="hud-btn hud-btn-primary" onClick={toggleHelp}>
-              继续攀登
+              知道了
             </button>
           </div>
         </div>
       )}
 
-      {/* Summit Victory Banner */}
+      {/* Summit Victory Banner (parked cleanly at bottom-right) */}
       {summitReached && (
         <div className="hud-summit-card">
-          <div className="hud-summit-eyebrow">SUMMIT REACHED · 154m</div>
+          <div className="hud-summit-eyebrow">SUMMIT REACHED · 205m</div>
           <h2>抵达金色云巅神庙</h2>
           <p>
-            双人锁链登顶耗时 <strong>{formatTime(summitTimeSec ?? elapsedSec)}</strong>，最高海拔{' '}
+            双人锁链征服 42 级云巅耗时 <strong>{formatTime(summitTimeSec ?? elapsedSec)}</strong>，最高海拔{' '}
             <strong>{bestAltitude.toFixed(1)}m</strong>
           </p>
           <div className="hud-summit-actions">

@@ -1,26 +1,28 @@
 import * as THREE from 'three';
+import type { RapierRigidBody } from '@react-three/rapier';
 import { create } from 'zustand';
 import { AltitudeZone, getZoneForAltitude } from '../physics/constants';
 import { PlayerAnimState, PlayerId } from '../network/syncProtocol';
 
-const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v1';
+const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v2';
+const SENSITIVITY_KEY = 'skychain_mouse_sens_v2';
 
-function loadBestAltitude(): number {
+function loadNumber(key: string, fallback: number, min: number, max: number): number {
   try {
-    const raw = window.localStorage.getItem(BEST_ALTITUDE_KEY);
-    if (!raw) return 0;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
     const parsed = Number.parseFloat(raw);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
   } catch {
-    return 0;
+    return fallback;
   }
 }
 
-function saveBestAltitude(val: number): void {
+function saveNumber(key: string, val: number): void {
   try {
-    window.localStorage.setItem(BEST_ALTITUDE_KEY, val.toFixed(1));
+    window.localStorage.setItem(key, val.toFixed(2));
   } catch {
-    // ignore storage errors in restricted environments
+    // ignore storage errors
   }
 }
 
@@ -40,6 +42,21 @@ export interface UpdraftVolumeRuntime {
   height: number;
 }
 
+export interface CrosswindVolumeRuntime {
+  id: string;
+  center: THREE.Vector3;
+  halfSize: THREE.Vector3;
+  force: THREE.Vector3;
+}
+
+export interface BouncePadRuntime {
+  id: string;
+  center: THREE.Vector3;
+  radius: number;
+  power: number;
+  lastBounceTime: number;
+}
+
 export interface CrumblePlatformRuntime {
   id: string;
   center: THREE.Vector3;
@@ -48,14 +65,24 @@ export interface CrumblePlatformRuntime {
   timer: number;
 }
 
+export interface ObstaclePostRuntime {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
 /**
  * High-frequency mutable state updated inside R3F's 60Hz loop.
  * Never triggers React DOM re-renders directly.
  */
 export const runtimeRef = {
   tick: 0,
-  posA: new THREE.Vector3(-0.9, 1.8, 0),
-  posB: new THREE.Vector3(0.9, 1.8, 0),
+  bodyA: null as RapierRigidBody | null,
+  bodyB: null as RapierRigidBody | null,
+  posA: new THREE.Vector3(-0.95, 1.85, 0),
+  posB: new THREE.Vector3(0.95, 1.85, 0),
   velA: new THREE.Vector3(),
   velB: new THREE.Vector3(),
   yawA: Math.PI,
@@ -66,17 +93,23 @@ export const runtimeRef = {
   animB: 'idle' as PlayerAnimState,
   inUpdraftA: false,
   inUpdraftB: false,
+  inCrosswindA: false,
+  inCrosswindB: false,
   danglingA: false,
   danglingB: false,
-  chainDistance: 1.8,
+  chainDistance: 1.9,
   chainTension: 0,
   hoistingBy: null as PlayerId | null,
-  cameraYaw: 0, // 0 means camera sits at +Z looking toward -Z
-  cameraPitch: 0.32,
-  cameraDistance: 8.6,
+  cameraYaw: 0,
+  cameraPitch: 0.28,
+  cameraDistance: 8.0,
+  mouseSensitivity: typeof window !== 'undefined' ? loadNumber(SENSITIVITY_KEY, 1.0, 0.25, 2.5) : 1.0,
   movingPlatforms: new Map<string, MovingPlatformRuntime>(),
   updraftVolumes: new Map<string, UpdraftVolumeRuntime>(),
+  crosswindVolumes: new Map<string, CrosswindVolumeRuntime>(),
+  bouncePads: new Map<string, BouncePadRuntime>(),
   crumblePlatforms: new Map<string, CrumblePlatformRuntime>(),
+  obstaclePosts: new Map<string, ObstaclePostRuntime>(),
 };
 
 export interface GameState {
@@ -100,6 +133,10 @@ export interface GameState {
   muted: boolean;
   showHelp: boolean;
   pointerLocked: boolean;
+  pauseMenuOpen: boolean;
+  hasLockedOnce: boolean;
+  mouseSensitivity: number;
+  cameraDistance: number;
   toastMessage: string | null;
   toastNonce: number;
   resetNonce: number;
@@ -124,17 +161,20 @@ export interface GameState {
   toggleMuted: () => void;
   toggleHelp: () => void;
   setPointerLocked: (locked: boolean) => void;
+  setPauseMenuOpen: (open: boolean) => void;
+  setMouseSensitivity: (sens: number) => void;
+  setCameraDistance: (dist: number) => void;
   showToast: (msg: string) => void;
   clearToast: () => void;
 }
 
-export const INITIAL_SPAWN: [number, number, number] = [0, 1.6, 0];
+export const INITIAL_SPAWN: [number, number, number] = [0, 1.85, 0.8];
 
 export const useGameStore = create<GameState>((set, get) => ({
   altitude: 0,
   altitudeA: 0,
   altitudeB: 0,
-  bestAltitude: typeof window !== 'undefined' ? loadBestAltitude() : 0,
+  bestAltitude: typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 999) : 0,
   zone: 'forest',
   controlMode: 'ai',
   casualCheckpoints: true,
@@ -142,7 +182,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   activeCheckpointLabel: '起始草坪浮岛 (0m)',
   activeCheckpointPos: INITIAL_SPAWN,
   unlockedCheckpoints: ['start'],
-  chainDistance: 1.8,
+  chainDistance: 1.9,
   chainTension: 0,
   hoistingBy: null,
   summitReached: false,
@@ -151,6 +191,10 @@ export const useGameStore = create<GameState>((set, get) => ({
   muted: false,
   showHelp: false,
   pointerLocked: false,
+  pauseMenuOpen: false,
+  hasLockedOnce: false,
+  mouseSensitivity: runtimeRef.mouseSensitivity,
+  cameraDistance: runtimeRef.cameraDistance,
   toastMessage: null,
   toastNonce: 0,
   resetNonce: 0,
@@ -165,7 +209,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     let nextBest = prev.bestAltitude;
     if (currentAlt > nextBest + 0.05) {
       nextBest = currentAlt;
-      saveBestAltitude(nextBest);
+      saveNumber(BEST_ALTITUDE_KEY, nextBest);
     }
     const nextZone = getZoneForAltitude(currentAlt);
     set({
@@ -177,7 +221,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       chainDistance,
       chainTension,
       hoistingBy,
-      elapsedSec: prev.summitReached ? prev.elapsedSec : prev.elapsedSec + dt,
+      elapsedSec: prev.summitReached || prev.pauseMenuOpen ? prev.elapsedSec : prev.elapsedSec + dt,
     });
   },
 
@@ -188,7 +232,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       toastMessage:
         next === 'local'
           ? '双人同键盘模式：方向键 + Enter/右Shift 控制角色 B'
-          : 'AI 队友模式：角色 B 自动跟随并协助起跳',
+          : 'AI 队友模式：角色 B 智能跟随、避障并协助起跳',
       toastNonce: s.toastNonce + 1,
     }));
   },
@@ -228,6 +272,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       resetNonce: s.resetNonce + 1,
       hardResetRequested: shouldHardReset,
+      pauseMenuOpen: false,
       ...(shouldHardReset
         ? {
             activeCheckpointId: 'start',
@@ -248,6 +293,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   requestWarp: (pos, label) => {
     set((s) => ({
       warpTarget: pos,
+      pauseMenuOpen: false,
       toastMessage: label ? `已传送至 ${label}` : s.toastMessage,
       toastNonce: label ? s.toastNonce + 1 : s.toastNonce,
     }));
@@ -261,14 +307,37 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       summitReached: true,
       summitTimeSec: s.elapsedSec,
-      toastMessage: '抵达金色云巅神庙 (154m)！恭喜登顶！',
+      toastMessage: '抵达金色云巅神庙 (205m)！恭喜双人登顶！',
       toastNonce: s.toastNonce + 1,
     }));
   },
 
   toggleMuted: () => set((s) => ({ muted: !s.muted })),
   toggleHelp: () => set((s) => ({ showHelp: !s.showHelp })),
-  setPointerLocked: (locked) => set({ pointerLocked: locked }),
+
+  setPointerLocked: (locked) =>
+    set((s) => ({
+      pointerLocked: locked,
+      hasLockedOnce: s.hasLockedOnce || locked,
+      // Auto-open minimal pause/settings menu when user presses ESC to leave Pointer Lock
+      pauseMenuOpen: locked ? false : s.hasLockedOnce ? true : s.pauseMenuOpen,
+    })),
+
+  setPauseMenuOpen: (open) => set({ pauseMenuOpen: open }),
+
+  setMouseSensitivity: (sens) => {
+    const clamped = Math.min(2.5, Math.max(0.25, sens));
+    runtimeRef.mouseSensitivity = clamped;
+    saveNumber(SENSITIVITY_KEY, clamped);
+    set({ mouseSensitivity: clamped });
+  },
+
+  setCameraDistance: (dist) => {
+    const clamped = Math.min(14.5, Math.max(4.5, dist));
+    runtimeRef.cameraDistance = clamped;
+    set({ cameraDistance: clamped });
+  },
+
   showToast: (msg) => set((s) => ({ toastMessage: msg, toastNonce: s.toastNonce + 1 })),
   clearToast: () => set({ toastMessage: null }),
 }));

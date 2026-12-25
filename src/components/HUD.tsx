@@ -1,6 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
+import { CHECKPOINT_LIST } from '../level/levelData';
 import { useGameStore } from '../store/gameStore';
+import { soundEngine } from '../audio/soundEngine';
 
 function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -9,11 +11,14 @@ function formatTime(sec: number): string {
 }
 
 export function HUD() {
+  const [showWarpMenu, setShowWarpMenu] = useState(false);
+
   const altitude = useGameStore((s) => s.altitude);
   const bestAltitude = useGameStore((s) => s.bestAltitude);
   const zone = useGameStore((s) => s.zone);
   const controlMode = useGameStore((s) => s.controlMode);
   const casualCheckpoints = useGameStore((s) => s.casualCheckpoints);
+  const activeCheckpointId = useGameStore((s) => s.activeCheckpointId);
   const activeCheckpointLabel = useGameStore((s) => s.activeCheckpointLabel);
   const chainDistance = useGameStore((s) => s.chainDistance);
   const chainTension = useGameStore((s) => s.chainTension);
@@ -30,6 +35,7 @@ export function HUD() {
   const toggleControlMode = useGameStore((s) => s.toggleControlMode);
   const toggleCasualCheckpoints = useGameStore((s) => s.toggleCasualCheckpoints);
   const triggerReset = useGameStore((s) => s.triggerReset);
+  const requestWarp = useGameStore((s) => s.requestWarp);
   const toggleMuted = useGameStore((s) => s.toggleMuted);
   const toggleHelp = useGameStore((s) => s.toggleHelp);
   const clearToast = useGameStore((s) => s.clearToast);
@@ -69,7 +75,9 @@ export function HUD() {
         </div>
 
         <div className="hud-alt-meta">
-          <span>最高纪录: <strong>{bestAltitude.toFixed(1)}m</strong></span>
+          <span>
+            最高纪录: <strong>{bestAltitude.toFixed(1)}m</strong>
+          </span>
           <span className="hud-cp-text">当前点: {activeCheckpointLabel}</span>
         </div>
       </div>
@@ -89,12 +97,53 @@ export function HUD() {
           存档点: {casualCheckpoints ? '开' : '关'}
         </button>
 
-        <button className="hud-btn" onClick={() => triggerReset(false)} title="按 R 复位（Shift+R 回到 0m）">
+        {casualCheckpoints && (
+          <div className="hud-warp-wrap">
+            <button
+              className={`hud-btn ${showWarpMenu ? 'hud-btn-active' : ''}`}
+              onClick={() => setShowWarpMenu((v) => !v)}
+              title="休闲模式快速传送至各海拔打卡点（也可按数字键 1-7）"
+            >
+              云途传送 ▾
+            </button>
+            {showWarpMenu && (
+              <div className="hud-warp-menu">
+                {CHECKPOINT_LIST.map((cp, idx) => (
+                  <button
+                    key={cp.id}
+                    className={`hud-warp-item ${activeCheckpointId === cp.id ? 'hud-warp-current' : ''}`}
+                    onClick={() => {
+                      soundEngine.unlock();
+                      requestWarp(cp.spawnPos, cp.label);
+                      setShowWarpMenu(false);
+                    }}
+                  >
+                    <span className="hud-kbd">{idx + 1}</span>
+                    <span>{cp.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <button
+          className="hud-btn"
+          onClick={() => triggerReset(false)}
+          title="按 R 复位（Shift+R 回到 0m）"
+        >
           <span className="hud-kbd">R</span>
           复位
         </button>
 
-        <button className="hud-btn" onClick={toggleMuted} title="按 M 静音/开启音效">
+        <button
+          className="hud-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            toggleMuted();
+          }}
+          title="按 M 静音/开启音效"
+        >
           <span className="hud-kbd">M</span>
           {muted ? '静音' : '音效'}
         </button>
@@ -117,7 +166,7 @@ export function HUD() {
             </span>
             <span>
               {hoistingBy
-                ? `正在收链拉起队友...`
+                ? '正在收链拉起队友...'
                 : isTaut
                   ? '锁链绷紧 · 按住 Shift 拉拽队友'
                   : '拖拽鼠标旋转视角 · 双击锁定视角'}
@@ -144,11 +193,21 @@ export function HUD() {
           <div className="hud-modal" onClick={(e) => e.stopPropagation()}>
             <h2>云链浮迹 · 操作说明</h2>
             <ul>
-              <li><strong>角色 A（橙衣）</strong>：`W A S D` 移动，`Space` 跳跃（含 0.12s 土狼时间与空中微调），`Shift / E` 着地拉起悬空队友</li>
-              <li><strong>角色 B（蓝衣）</strong>：默认 AI 自动跟随与同步起跳；按 `Tab` 切换为本地双人（`方向键` 移动，`Enter / 右Shift` 跳跃）</li>
-              <li><strong>镜头控制</strong>：按住鼠标左/右键拖拽旋转，滚轮缩放，双击画面切换鼠标锁定</li>
-              <li><strong>复位与存档</strong>：按 `R` 返回当前存档点，`Shift + R` 硬重置回 `0m` 起点</li>
-              <li><strong>关卡目标</strong>：穿越林间浮岛（0–50m）→ 空中遗迹（50–110m）→ 登顶金色云巅神庙（154m）</li>
+              <li>
+                <strong>角色 A（橙衣）</strong>：`W A S D` 移动，`Space` 跳跃（短按小跳/长按高跳，含 0.12s 土狼时间与空中微调），`Shift / E` 着地拉起悬空队友
+              </li>
+              <li>
+                <strong>角色 B（蓝衣）</strong>：默认 AI 自动跟随、同步跨沟起跳并锚定救人；按 `Tab` 一键切换为本地双人（`方向键` 移动，`Enter / 右Shift` 跳跃）
+              </li>
+              <li>
+                <strong>镜头控制</strong>：按住鼠标左/右键拖拽旋转，滚轮缩放，双击画面切换鼠标锁定
+              </li>
+              <li>
+                <strong>复位与云途传送</strong>：按 `R` 返回当前存档点，`Shift + R` 硬重置回 `0m`；休闲模式下可按 `1–7` 或点击“云途传送”直达各海拔段体验风景与机关
+              </li>
+              <li>
+                <strong>三段海拔旅程</strong>：云海浮岛林间（0–50m）→ 空中石质遗迹（50–110m）→ 金色云巅神庙（110–154m）
+              </li>
             </ul>
             <button className="hud-btn hud-btn-primary" onClick={toggleHelp}>
               继续攀登

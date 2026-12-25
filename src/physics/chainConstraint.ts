@@ -9,8 +9,8 @@ export interface ChainSolveInput {
   velB: THREE.Vector3;
   groundedA: boolean;
   groundedB: boolean;
-  hoistA: boolean; // Player A holding Shift while grounded to reel in dangling B
-  hoistB: boolean; // Player B holding hoist while grounded to reel in dangling A
+  hoistA: boolean;
+  hoistB: boolean;
   dt: number;
 }
 
@@ -33,10 +33,15 @@ const _deltaVelB = new THREE.Vector3();
 const _posFixA = new THREE.Vector3();
 const _posFixB = new THREE.Vector3();
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * Pure physics-layer elastic chain constraint (ZERO rigidbody link chains).
- * Computes spring-damper velocity corrections when waist distance exceeds CHAIN_MAX_LENGTH (5.0m),
- * weighted by grounded status so a grounded teammate can hold & hoist a falling partner.
+ * Refined smooth physics-layer elastic chain constraint (ZERO rigidbody link chains).
+ * Uses progressive cubic onset (4.72m -> 5.0m+), velocity damping, and grounded anchor weighting
+ * so pulling & rescuing feels weighty and silky smooth with zero jitter or sling-shot explosions.
  */
 export function solveChainConstraint(input: ChainSolveInput): ChainSolveResult {
   const { posA, posB, velA, velB, groundedA, groundedB, hoistA, hoistB, dt } = input;
@@ -44,12 +49,11 @@ export function solveChainConstraint(input: ChainSolveInput): ChainSolveResult {
   _deltaVelA.set(0, 0, 0);
   _deltaVelB.set(0, 0, 0);
 
-  // Waist-to-waist vector (A -> B)
   _dir.set(posB.x - posA.x, posB.y - posA.y, posB.z - posA.z);
   const distance = _dir.length();
 
-  const danglingA = !groundedA && groundedB && posA.y < posB.y - 0.8 && distance > 3.2;
-  const danglingB = !groundedB && groundedA && posB.y < posA.y - 0.8 && distance > 3.2;
+  const danglingA = !groundedA && groundedB && posA.y < posB.y - 0.85 && distance > 3.1;
+  const danglingB = !groundedB && groundedA && posB.y < posA.y - 0.85 && distance > 3.1;
 
   if (distance < 1e-4) {
     return {
@@ -68,41 +72,46 @@ export function solveChainConstraint(input: ChainSolveInput): ChainSolveResult {
   _dir.multiplyScalar(1 / distance); // unit vector A -> B
 
   let hoistingBy: PlayerId | null = null;
-  const safeDt = Math.min(dt, 0.05);
+  const safeDt = Math.min(dt, 0.04);
 
-  // Active reel-in / hoist when one player is grounded and holding hoist while partner is below/airborne
-  if (hoistA && groundedA && !groundedB && distance > 1.8) {
+  // Smooth velocity-targeted hoist when grounded partner holds Shift/E (or AI rescues A)
+  if (hoistA && groundedA && !groundedB && distance > 1.75) {
     hoistingBy = 'A';
-    // Pull B smoothly toward a point slightly above A's shoulder
-    const targetX = posA.x - _dir.x * 0.6;
-    const targetY = posA.y + 1.15;
-    const targetZ = posA.z - _dir.z * 0.6;
-    const pullX = targetX - posB.x;
-    const pullY = targetY - posB.y;
-    const pullZ = targetZ - posB.z;
-    const pullLen = Math.hypot(pullX, pullY, pullZ) || 1;
-    const strength = PHYSICS.CHAIN_HOIST_SPEED * safeDt * 5.2;
-    _deltaVelB.x += (pullX / pullLen) * strength;
-    _deltaVelB.y += Math.max(0.35, pullY / pullLen) * strength * 1.25;
-    _deltaVelB.z += (pullZ / pullLen) * strength;
-  } else if (hoistB && groundedB && !groundedA && distance > 1.8) {
+    const targetX = posA.x - _dir.x * 0.45;
+    const targetY = posA.y + 1.25;
+    const targetZ = posA.z - _dir.z * 0.45;
+    const dx = targetX - posB.x;
+    const dy = targetY - posB.y;
+    const dz = targetZ - posB.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const desiredVx = (dx / len) * PHYSICS.CHAIN_HOIST_SPEED;
+    const desiredVy = Math.max(3.6, (dy / len) * PHYSICS.CHAIN_HOIST_SPEED * 1.25);
+    const desiredVz = (dz / len) * PHYSICS.CHAIN_HOIST_SPEED;
+    const blend = 1 - Math.exp(-7.5 * safeDt);
+    _deltaVelB.x += (desiredVx - velB.x) * blend;
+    _deltaVelB.y += (desiredVy - velB.y) * blend;
+    _deltaVelB.z += (desiredVz - velB.z) * blend;
+  } else if (hoistB && groundedB && !groundedA && distance > 1.75) {
     hoistingBy = 'B';
-    const targetX = posB.x + _dir.x * 0.6;
-    const targetY = posB.y + 1.15;
-    const targetZ = posB.z + _dir.z * 0.6;
-    const pullX = targetX - posA.x;
-    const pullY = targetY - posA.y;
-    const pullZ = targetZ - posA.z;
-    const pullLen = Math.hypot(pullX, pullY, pullZ) || 1;
-    const strength = PHYSICS.CHAIN_HOIST_SPEED * safeDt * 5.2;
-    _deltaVelA.x += (pullX / pullLen) * strength;
-    _deltaVelA.y += Math.max(0.35, pullY / pullLen) * strength * 1.25;
-    _deltaVelA.z += (pullZ / pullLen) * strength;
+    const targetX = posB.x + _dir.x * 0.45;
+    const targetY = posB.y + 1.25;
+    const targetZ = posB.z + _dir.z * 0.45;
+    const dx = targetX - posA.x;
+    const dy = targetY - posA.y;
+    const dz = targetZ - posA.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const desiredVx = (dx / len) * PHYSICS.CHAIN_HOIST_SPEED;
+    const desiredVy = Math.max(3.6, (dy / len) * PHYSICS.CHAIN_HOIST_SPEED * 1.25);
+    const desiredVz = (dz / len) * PHYSICS.CHAIN_HOIST_SPEED;
+    const blend = 1 - Math.exp(-7.5 * safeDt);
+    _deltaVelA.x += (desiredVx - velA.x) * blend;
+    _deltaVelA.y += (desiredVy - velA.y) * blend;
+    _deltaVelA.z += (desiredVz - velA.z) * blend;
   }
 
-  // Slack visual tension ramp before hard stretch
-  if (distance <= PHYSICS.CHAIN_MAX_LENGTH) {
-    const softTension = THREE.MathUtils.clamp((distance - 3.6) / 1.4, 0, 0.35);
+  // Soft pre-tension cushion zone (4.72m .. 5.0m) avoids abrupt wall snapping
+  if (distance <= PHYSICS.CHAIN_SOFT_START) {
+    const softTension = THREE.MathUtils.clamp((distance - 3.5) / 1.22, 0, 0.30);
     return {
       distance,
       tension: hoistingBy ? Math.max(0.65, softTension) : softTension,
@@ -116,57 +125,57 @@ export function solveChainConstraint(input: ChainSolveInput): ChainSolveResult {
     };
   }
 
-  // Stretched past 5.0m: compute elastic spring + damping along chain axis
-  const stretch = distance - PHYSICS.CHAIN_MAX_LENGTH;
   _relVel.set(velB.x - velA.x, velB.y - velA.y, velB.z - velA.z);
-  const sepSpeed = _relVel.dot(_dir); // > 0 means separating further
+  const sepSpeed = _relVel.dot(_dir); // > 0 means pulling farther apart
 
-  // Asymmetric weight distribution: grounded anchor resists getting yanked off ledge
+  // Grounded anchor absorbs only 13% tug so a teammate can reliably catch a falling partner
   let weightA = 0.5;
   let weightB = 0.5;
   if (groundedA && !groundedB) {
-    weightA = 0.14;
-    weightB = 0.86;
+    weightA = 0.13;
+    weightB = 0.87;
   } else if (!groundedA && groundedB) {
-    weightA = 0.86;
-    weightB = 0.14;
+    weightA = 0.87;
+    weightB = 0.13;
   }
 
-  const springAccel = stretch * PHYSICS.CHAIN_SPRING_K;
-  const dampingAccel = sepSpeed > 0 ? sepSpeed * PHYSICS.CHAIN_DAMPING_K : 0;
-  const totalImpulse = Math.min((springAccel + dampingAccel) * safeDt, 16.0);
+  // Smooth progressive cushion between 4.72m and 5.0m, full elastic restore beyond 5.0m
+  const cushionFactor = smoothstep(PHYSICS.CHAIN_SOFT_START, PHYSICS.CHAIN_MAX_LENGTH + 0.12, distance);
+  const stretch = Math.max(0, distance - PHYSICS.CHAIN_MAX_LENGTH);
 
-  // Also directly cancel outward separating velocity component so a falling player gets caught cleanly!
-  const cancelSep = sepSpeed > 0 ? sepSpeed * 0.72 : 0;
-  const combinedDelta = totalImpulse + cancelSep;
+  const springImpulse = stretch * PHYSICS.CHAIN_SPRING_K * safeDt;
+  const dampingImpulse = sepSpeed > 0 ? sepSpeed * cushionFactor * Math.min(1, PHYSICS.CHAIN_DAMPING_K * safeDt * 1.45) : 0;
+  // Cap per-step impulse smoothly to prevent high-velocity slingshot pops
+  const totalImpulse = Math.min(springImpulse + dampingImpulse, 10.5);
 
-  // Pull A toward +dir, B toward -dir
-  _deltaVelA.addScaledVector(_dir, combinedDelta * weightA);
-  _deltaVelB.addScaledVector(_dir, -combinedDelta * weightB);
+  _deltaVelA.addScaledVector(_dir, totalImpulse * weightA);
+  _deltaVelB.addScaledVector(_dir, -totalImpulse * weightB);
 
-  // Subtle upward lift damping when holding a dangling player so they hang securely without bouncing violently
-  if (groundedA && !groundedB && posB.y < posA.y - 1.2 && velB.y < -1.0) {
-    _deltaVelB.y += Math.min(-velB.y * 0.45, 5.0);
-  } else if (groundedB && !groundedA && posA.y < posB.y - 1.2 && velA.y < -1.0) {
-    _deltaVelA.y += Math.min(-velA.y * 0.45, 5.0);
+  // Smooth vertical swing damping for a dangling player so they hang steadily without yo-yo bouncing
+  if (distance >= PHYSICS.CHAIN_MAX_LENGTH - 0.08) {
+    if (groundedA && !groundedB && posB.y < posA.y - 1.1 && velB.y < -0.6) {
+      _deltaVelB.y += Math.min(-velB.y * 0.52, 4.2);
+    } else if (groundedB && !groundedA && posA.y < posB.y - 1.1 && velA.y < -0.6) {
+      _deltaVelA.y += Math.min(-velA.y * 0.52, 4.2);
+    }
   }
 
-  // Hard safety position clamp if stretch somehow exceeds CHAIN_HARD_LIMIT (6.6m)
+  // Hard geometric safety clamp past 6.45m (blended smoothly)
   let positionFixA: THREE.Vector3 | null = null;
   let positionFixB: THREE.Vector3 | null = null;
   if (distance > PHYSICS.CHAIN_HARD_LIMIT) {
-    const excess = distance - PHYSICS.CHAIN_HARD_LIMIT;
+    const excess = (distance - PHYSICS.CHAIN_HARD_LIMIT) * 0.85;
     _posFixA.copy(posA).addScaledVector(_dir, excess * weightA);
     _posFixB.copy(posB).addScaledVector(_dir, -excess * weightB);
     positionFixA = _posFixA;
     positionFixB = _posFixB;
   }
 
-  const tension = THREE.MathUtils.clamp(0.35 + (stretch / 1.2) * 0.65, 0.35, 1.0);
+  const tension = THREE.MathUtils.clamp(0.30 + cushionFactor * 0.30 + (stretch / 1.1) * 0.40, 0.30, 1.0);
 
   return {
     distance,
-    tension,
+    tension: hoistingBy ? Math.max(0.7, tension) : tension,
     deltaVelA: _deltaVelA,
     deltaVelB: _deltaVelB,
     positionFixA,

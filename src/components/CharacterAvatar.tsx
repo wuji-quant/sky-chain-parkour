@@ -1,15 +1,16 @@
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { runtimeRef } from '../store/gameStore';
 import { PlayerId } from '../network/syncProtocol';
+import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
 
 interface CharacterAvatarProps {
   playerId: PlayerId;
 }
 
 /**
- * Stylized low-poly Ghibli-inspired traveler avatar.
+ * Stylized low-poly Ghibli-inspired traveler avatar enhanced with warm sunset rim shader.
  * Reads directly from runtimeRef inside useFrame for zero React re-renders at 60Hz.
  */
 export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
@@ -22,10 +23,34 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
   const scarfRef = useRef<THREE.Mesh>(null);
 
   const isA = playerId === 'A';
-  const tunicColor = isA ? '#d96b43' : '#3d8cb8';
-  const scarfColor = isA ? '#f8e6b8' : '#f5c451';
-  const hatColor = isA ? '#8c3f2b' : '#265373';
-  const bootColor = '#4a3528';
+  const mats = useMemo(() => {
+    const tunic = applyGhibliRimShader(
+      new THREE.MeshStandardMaterial({
+        color: isA ? '#d96b43' : '#3b8db8',
+        roughness: 0.72,
+      }),
+      { rimColor: '#ffd98c', rimStrength: 0.62 }
+    );
+    const scarf = applyGhibliRimShader(
+      new THREE.MeshStandardMaterial({
+        color: isA ? '#faebc4' : '#f7cb5c',
+        roughness: 0.78,
+      }),
+      { rimColor: '#fff0b8', rimStrength: 0.52 }
+    );
+    const hat = applyGhibliRimShader(
+      new THREE.MeshStandardMaterial({
+        color: isA ? '#8c3f2b' : '#265373',
+        roughness: 0.78,
+      }),
+      { rimColor: '#ffd88a', rimStrength: 0.58 }
+    );
+    const boot = new THREE.MeshStandardMaterial({ color: '#4a3528', roughness: 0.86 });
+    const skin = new THREE.MeshStandardMaterial({ color: '#f6d5b8', roughness: 0.75 });
+    const belt = new THREE.MeshStandardMaterial({ color: '#4b4f57', metalness: 0.78, roughness: 0.32 });
+    const pack = new THREE.MeshStandardMaterial({ color: '#7d5a3b', roughness: 0.85 });
+    return { tunic, scarf, hat, boot, skin, belt, pack };
+  }, [isA]);
 
   const walkCycleRef = useRef(0);
   const smoothYawRef = useRef(Math.PI);
@@ -40,10 +65,8 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
 
     if (!rootRef.current || !bodyRef.current) return;
 
-    // Place root so feet match capsule bottom (pos.y - 0.80)
     rootRef.current.position.set(pos.x, pos.y - 0.8, pos.z);
 
-    // Smooth shortest-angle yaw interpolation
     let diff = targetYaw - smoothYawRef.current;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
@@ -87,7 +110,6 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
       }
     }
 
-    // Subtle squash & stretch on jump/run
     const targetScaleY = !grounded ? THREE.MathUtils.clamp(1 + vel.y * 0.012, 0.9, 1.12) : 1;
     const targetScaleXZ = 1 / Math.sqrt(targetScaleY);
     bodyRef.current.scale.set(
@@ -95,11 +117,11 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
       THREE.MathUtils.lerp(bodyRef.current.scale.y, targetScaleY, dt * 12),
       THREE.MathUtils.lerp(bodyRef.current.scale.z, targetScaleXZ, dt * 12)
     );
-    bodyRef.current.position.y = grounded && horizSpeed > 0.35 ? Math.abs(Math.sin(walkCycleRef.current)) * 0.08 : 0;
+    bodyRef.current.position.y =
+      grounded && horizSpeed > 0.35 ? Math.abs(Math.sin(walkCycleRef.current)) * 0.08 : 0;
 
-    // Flowing scarf tail flutter
     if (scarfRef.current) {
-      const windAmp = 0.12 + Math.min(horizSpeed * 0.05, 0.35) + (!grounded ? 0.2 : 0);
+      const windAmp = 0.14 + Math.min(horizSpeed * 0.05, 0.38) + (!grounded ? 0.22 : 0);
       scarfRef.current.rotation.x = 0.35 + Math.sin(t * 7.5 + (isA ? 0 : 2)) * windAmp;
     }
   });
@@ -107,55 +129,39 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
   return (
     <group ref={rootRef}>
       <group ref={bodyRef}>
-        {/* Legs */}
-        <mesh ref={leftLegRef} position={[-0.13, 0.28, 0]} castShadow>
+        <mesh ref={leftLegRef} position={[-0.13, 0.28, 0]} castShadow material={mats.boot}>
           <boxGeometry args={[0.16, 0.52, 0.16]} />
-          <meshStandardMaterial color={bootColor} roughness={0.85} />
         </mesh>
-        <mesh ref={rightLegRef} position={[0.13, 0.28, 0]} castShadow>
+        <mesh ref={rightLegRef} position={[0.13, 0.28, 0]} castShadow material={mats.boot}>
           <boxGeometry args={[0.16, 0.52, 0.16]} />
-          <meshStandardMaterial color={bootColor} roughness={0.85} />
         </mesh>
 
-        {/* Torso / Tunic */}
-        <mesh position={[0, 0.84, 0]} castShadow receiveShadow>
+        <mesh position={[0, 0.84, 0]} castShadow receiveShadow material={mats.tunic}>
           <cylinderGeometry args={[0.23, 0.3, 0.68, 8]} />
-          <meshStandardMaterial color={tunicColor} roughness={0.75} />
         </mesh>
 
-        {/* Iron Belt Ring (chain waist anchor visual) */}
-        <mesh position={[0, 0.78, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <mesh position={[0, 0.78, 0]} rotation={[Math.PI / 2, 0, 0]} material={mats.belt}>
           <torusGeometry args={[0.29, 0.038, 6, 14]} />
-          <meshStandardMaterial color="#4b4f57" metalness={0.75} roughness={0.35} />
         </mesh>
 
-        {/* Arms */}
-        <mesh ref={leftArmRef} position={[-0.31, 0.92, 0]} castShadow>
+        <mesh ref={leftArmRef} position={[-0.31, 0.92, 0]} castShadow material={mats.tunic}>
           <boxGeometry args={[0.13, 0.48, 0.13]} />
-          <meshStandardMaterial color={tunicColor} roughness={0.75} />
         </mesh>
-        <mesh ref={rightArmRef} position={[0.31, 0.92, 0]} castShadow>
+        <mesh ref={rightArmRef} position={[0.31, 0.92, 0]} castShadow material={mats.tunic}>
           <boxGeometry args={[0.13, 0.48, 0.13]} />
-          <meshStandardMaterial color={tunicColor} roughness={0.75} />
         </mesh>
 
-        {/* Scarf Collar & Fluttering Tail */}
-        <mesh position={[0, 1.18, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <mesh position={[0, 1.18, 0]} rotation={[Math.PI / 2, 0, 0]} material={mats.scarf}>
           <torusGeometry args={[0.21, 0.06, 6, 12]} />
-          <meshStandardMaterial color={scarfColor} roughness={0.8} />
         </mesh>
-        <mesh ref={scarfRef} position={[0, 1.06, -0.22]} castShadow>
+        <mesh ref={scarfRef} position={[0, 1.06, -0.22]} castShadow material={mats.scarf}>
           <boxGeometry args={[0.18, 0.42, 0.05]} />
-          <meshStandardMaterial color={scarfColor} roughness={0.8} />
         </mesh>
 
-        {/* Head */}
-        <mesh position={[0, 1.4, 0]} castShadow>
+        <mesh position={[0, 1.4, 0]} castShadow material={mats.skin}>
           <dodecahedronGeometry args={[0.22, 1]} />
-          <meshStandardMaterial color="#f6d5b8" roughness={0.75} />
         </mesh>
 
-        {/* Eyes (facing +Z in local avatar space) */}
         <mesh position={[-0.075, 1.42, 0.19]}>
           <sphereGeometry args={[0.026, 6, 6]} />
           <meshStandardMaterial color="#2b211c" />
@@ -165,16 +171,12 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
           <meshStandardMaterial color="#2b211c" />
         </mesh>
 
-        {/* Stylized Traveler Cap / Beret */}
-        <mesh position={[0, 1.58, -0.02]} rotation={[-0.12, 0, 0]} castShadow>
+        <mesh position={[0, 1.58, -0.02]} rotation={[-0.12, 0, 0]} castShadow material={mats.hat}>
           <cylinderGeometry args={[0.14, 0.27, 0.16, 8]} />
-          <meshStandardMaterial color={hatColor} roughness={0.8} />
         </mesh>
 
-        {/* Small Backpack */}
-        <mesh position={[0, 0.9, -0.24]} castShadow>
+        <mesh position={[0, 0.9, -0.24]} castShadow material={mats.pack}>
           <boxGeometry args={[0.34, 0.4, 0.18]} />
-          <meshStandardMaterial color="#7d5a3b" roughness={0.85} />
         </mesh>
       </group>
     </group>

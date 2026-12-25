@@ -2,12 +2,13 @@ import { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { CapsuleCollider, RapierRigidBody, RigidBody, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
-import { PHYSICS } from '../physics/constants';
+import { getZoneForAltitude, PHYSICS } from '../physics/constants';
 import { solveChainConstraint } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
 import { CHECKPOINT_LIST } from '../level/levelData';
 import { INITIAL_SPAWN, runtimeRef, useGameStore } from '../store/gameStore';
 import { networkTransport, PlayerAnimState } from '../network/syncProtocol';
+import { soundEngine } from '../audio/soundEngine';
 
 const _posA = new THREE.Vector3();
 const _posB = new THREE.Vector3();
@@ -63,10 +64,19 @@ export function PlayerController() {
   const coyoteBRef = useRef(0);
   const jumpBufARef = useRef(0);
   const jumpBufBRef = useRef(0);
+  const jumpCutPendingARef = useRef(false);
+  const jumpCutPendingBRef = useRef(false);
+  const prevGroundedARef = useRef(true);
+  const prevVyARef = useRef(0);
   const hudAccumRef = useRef(0);
   const handledResetNonceRef = useRef(0);
 
-  // Teleport helper shared by Reset, Void fallback, and Warp
+  // Sync mute toggle to Web Audio soundEngine
+  const muted = useGameStore((s) => s.muted);
+  useEffect(() => {
+    soundEngine.setMuted(muted);
+  }, [muted]);
+
   const teleportPair = (target: [number, number, number]) => {
     const bA = bodyARef.current;
     const bB = bodyBRef.current;
@@ -92,12 +102,16 @@ export function PlayerController() {
     coyoteBRef.current = PHYSICS.COYOTE_TIME;
     jumpBufARef.current = 0;
     jumpBufBRef.current = 0;
+    prevGroundedARef.current = true;
     aiRef.current.reset();
   };
 
-  // Keyboard bindings (WASD + Space + Shift for A; Arrows + Enter/RShift/Numpad0 for B; Tab, R, H, M)
+  // Keyboard bindings & Web Audio unlock on first gesture
   useEffect(() => {
+    const unlockAudio = () => soundEngine.unlock();
+
     const onKeyDown = (e: KeyboardEvent) => {
+      soundEngine.unlock();
       const code = e.code;
 
       if (code === 'Tab') {
@@ -106,7 +120,13 @@ export function PlayerController() {
         return;
       }
 
-      if (code === 'Space' || code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight') {
+      if (
+        code === 'Space' ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight'
+      ) {
         e.preventDefault();
       }
 
@@ -126,6 +146,14 @@ export function PlayerController() {
         if (code === 'KeyM') {
           useGameStore.getState().toggleMuted();
         }
+        // Digit 1..7 quick checkpoint jump when Casual Checkpoints mode is active
+        if (code.startsWith('Digit') && useGameStore.getState().casualCheckpoints) {
+          const idx = Number.parseInt(code.slice(5), 10) - 1;
+          const cp = CHECKPOINT_LIST[idx];
+          if (cp) {
+            useGameStore.getState().requestWarp(cp.spawnPos, cp.label);
+          }
+        }
       }
 
       keysRef.current.add(code);
@@ -133,23 +161,30 @@ export function PlayerController() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
+      if (e.code === 'Space') {
+        jumpCutPendingARef.current = true;
+      }
+      if (e.code === 'Enter' || e.code === 'ShiftRight' || e.code === 'Numpad0') {
+        jumpCutPendingBRef.current = true;
+      }
     };
 
     const onBlur = () => {
       keysRef.current.clear();
     };
 
+    window.addEventListener('pointerdown', unlockAudio);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
   }, []);
 
-  // Expose lightweight telemetry/QA handle on window
   useEffect(() => {
     window.__SKYCHAIN__ = {
       getState: () => {
@@ -187,10 +222,9 @@ export function PlayerController() {
     };
   }, []);
 
-  // Multi-point downward raycast excluding self rigidbody
   const probeGround = (pos: THREE.Vector3, selfBody: RapierRigidBody): boolean => {
     const startY = pos.y - 0.32;
-    const maxToi = 0.62; // reaches ~0.14m below capsule feet (0.80m total)
+    const maxToi = 0.62;
     const dir = { x: 0, y: -1, z: 0 };
 
     for (let i = 0; i < FOOT_RAY_OFFSETS.length; i++) {
@@ -204,18 +238,18 @@ export function PlayerController() {
     return false;
   };
 
-  // Single downward look-ahead probe for Companion AI gap detection
-  const probeAheadGround = (
+  const probeAheadAtDist = (
     pos: THREE.Vector3,
     dirX: number,
     dirZ: number,
+    dist: number,
     selfBody: RapierRigidBody
   ): boolean => {
     const ray = new rapier.Ray(
-      { x: pos.x + dirX * 0.95, y: pos.y - 0.1, z: pos.z + dirZ * 0.95 },
+      { x: pos.x + dirX * dist, y: pos.y - 0.08, z: pos.z + dirZ * dist },
       { x: 0, y: -1, z: 0 }
     );
-    const hit = world.castRay(ray, 2.2, true, undefined, undefined, undefined, selfBody);
+    const hit = world.castRay(ray, 2.35, true, undefined, undefined, undefined, selfBody);
     return hit !== null;
   };
 
@@ -240,9 +274,9 @@ export function PlayerController() {
     if (!grounded) return;
     const footY = pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
     for (const mp of runtimeRef.movingPlatforms.values()) {
-      const withinX = Math.abs(pos.x - mp.position.x) <= mp.halfSize.x + 0.4;
-      const withinZ = Math.abs(pos.z - mp.position.z) <= mp.halfSize.z + 0.4;
-      const withinY = Math.abs(footY - mp.position.y) <= 0.55;
+      const withinX = Math.abs(pos.x - mp.position.x) <= mp.halfSize.x + 0.42;
+      const withinZ = Math.abs(pos.z - mp.position.z) <= mp.halfSize.z + 0.42;
+      const withinY = Math.abs(footY - mp.position.y) <= 0.58;
       if (withinX && withinZ && withinY) {
         if (mp.delta.lengthSq() > 1e-8) {
           pos.add(mp.delta);
@@ -260,7 +294,7 @@ export function PlayerController() {
       if (cr.state !== 'solid') continue;
       const withinX = Math.abs(pos.x - cr.center.x) <= cr.halfSize.x + 0.3;
       const withinZ = Math.abs(pos.z - cr.center.z) <= cr.halfSize.z + 0.3;
-      const withinY = Math.abs(footY - cr.center.y) <= 0.45;
+      const withinY = Math.abs(footY - cr.center.y) <= 0.48;
       if (withinX && withinZ && withinY) {
         cr.state = 'shaking';
         cr.timer = 0;
@@ -269,7 +303,7 @@ export function PlayerController() {
   };
 
   useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
+    const dt = Math.min(delta, 0.04);
     const bodyA = bodyARef.current;
     const bodyB = bodyBRef.current;
     if (!bodyA || !bodyB) return;
@@ -279,9 +313,10 @@ export function PlayerController() {
     // Handle explicit Reset (`R` / `Shift+R`)
     if (store.resetNonce !== handledResetNonceRef.current) {
       handledResetNonceRef.current = store.resetNonce;
-      const spawn = store.hardResetRequested || !store.casualCheckpoints
-        ? INITIAL_SPAWN
-        : store.activeCheckpointPos;
+      const spawn =
+        store.hardResetRequested || !store.casualCheckpoints
+          ? INITIAL_SPAWN
+          : store.activeCheckpointPos;
       teleportPair(spawn);
       networkTransport.sendLevelEvent({
         tick: runtimeRef.tick,
@@ -315,7 +350,14 @@ export function PlayerController() {
     const groundedA = _velA.y <= 1.2 && probeGround(_posA, bodyA);
     const groundedB = _velB.y <= 1.2 && probeGround(_posB, bodyB);
 
-    // Carry players riding kinematic moving lifts
+    // Landing thud audio cue
+    if (groundedA && !prevGroundedARef.current && prevVyARef.current < -3.5) {
+      soundEngine.playLand(prevVyARef.current);
+    }
+    prevGroundedARef.current = groundedA;
+    prevVyARef.current = _velA.y;
+
+    // Carry players standing on moving lifts
     applyMovingPlatformCarry(bodyA, _posA, groundedA);
     applyMovingPlatformCarry(bodyB, _posB, groundedB);
 
@@ -339,10 +381,7 @@ export function PlayerController() {
     // Player A input (WASD)
     const inAX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
     const inAZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
-    _wishA
-      .set(0, 0, 0)
-      .addScaledVector(_right, inAX)
-      .addScaledVector(_forward, inAZ);
+    _wishA.set(0, 0, 0).addScaledVector(_right, inAX).addScaledVector(_forward, inAZ);
     if (_wishA.lengthSq() > 1e-4) {
       _wishA.normalize();
       runtimeRef.yawA = Math.atan2(_wishA.x, _wishA.z);
@@ -353,7 +392,14 @@ export function PlayerController() {
       _velA.y = PHYSICS.JUMP_VELOCITY;
       coyoteARef.current = 0;
       jumpBufARef.current = 0;
+      jumpCutPendingARef.current = false;
       aJustJumped = true;
+      soundEngine.playJump();
+    } else if (jumpCutPendingARef.current) {
+      jumpCutPendingARef.current = false;
+      if (_velA.y > 4.5 && !isInUpdraft(_posA)) {
+        _velA.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
+      }
     }
 
     // Player B input (AI Companion OR Local Co-op Arrows)
@@ -363,10 +409,7 @@ export function PlayerController() {
     if (store.controlMode === 'local') {
       const inBX = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
       const inBZ = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
-      _wishB
-        .set(0, 0, 0)
-        .addScaledVector(_right, inBX)
-        .addScaledVector(_forward, inBZ);
+      _wishB.set(0, 0, 0).addScaledVector(_right, inBX).addScaledVector(_forward, inBZ);
       if (_wishB.lengthSq() > 1e-4) {
         _wishB.normalize();
         runtimeRef.yawB = Math.atan2(_wishB.x, _wishB.z);
@@ -376,7 +419,8 @@ export function PlayerController() {
       const toAX = _posA.x - _posB.x;
       const toAZ = _posA.z - _posB.z;
       const len = Math.hypot(toAX, toAZ) || 1;
-      const groundAhead = probeAheadGround(_posB, toAX / len, toAZ / len, bodyB);
+      const groundNearAhead = probeAheadAtDist(_posB, toAX / len, toAZ / len, 0.75, bodyB);
+      const groundMidAhead = probeAheadAtDist(_posB, toAX / len, toAZ / len, 1.45, bodyB);
 
       const aiOut = aiRef.current.update({
         posA: _posA,
@@ -386,7 +430,8 @@ export function PlayerController() {
         groundedA,
         groundedB,
         aJustJumped,
-        groundAheadOfB: groundAhead,
+        groundNearAheadOfB: groundNearAhead,
+        groundMidAheadOfB: groundMidAhead,
         dt,
       });
 
@@ -406,9 +451,15 @@ export function PlayerController() {
       _velB.y = PHYSICS.JUMP_VELOCITY;
       coyoteBRef.current = 0;
       jumpBufBRef.current = 0;
+      jumpCutPendingBRef.current = false;
+    } else if (jumpCutPendingBRef.current) {
+      jumpCutPendingBRef.current = false;
+      if (store.controlMode === 'local' && _velB.y > 4.5 && !isInUpdraft(_posB)) {
+        _velB.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
+      }
     }
 
-    // 4. Horizontal acceleration with crisp Air Control
+    // 4. Horizontal motion with crisp Air Control
     const applyHorizontalMotion = (
       vel: THREE.Vector3,
       wish: THREE.Vector3,
@@ -441,6 +492,12 @@ export function PlayerController() {
     applyHorizontalMotion(_velA, _wishA, groundedA, PHYSICS.RUN_SPEED);
     applyHorizontalMotion(_velB, _wishB, groundedB, PHYSICS.RUN_SPEED * speedScaleB);
 
+    // Footstep sound synthesis while Player A runs on ground
+    const speedA = Math.hypot(_velA.x, _velA.z);
+    if (groundedA && speedA > 2.4) {
+      soundEngine.playFootstep(getZoneForAltitude(Math.max(0, _posA.y)));
+    }
+
     // 5. Snappy Gravity & Updraft Wind Columns
     const updraftA = isInUpdraft(_posA);
     const updraftB = isInUpdraft(_posB);
@@ -462,7 +519,7 @@ export function PlayerController() {
     applyVerticalForces(_velA, groundedA, updraftA);
     applyVerticalForces(_velB, groundedB, updraftB);
 
-    // 6. Physics-Layer Elastic Chain Constraint (L_max = 5.0m, ZERO rigidbody links)
+    // 6. Refined Smooth Physics-Layer Chain Constraint
     const hoistA = keys.has('ShiftLeft') || keys.has('KeyE');
     const chainRes = solveChainConstraint({
       posA: _posA,
@@ -497,8 +554,20 @@ export function PlayerController() {
       _posB.copy(chainRes.positionFixB);
     }
 
+    // Dynamic forged-iron chain tension & hoisting clink audio
+    if (chainRes.tension > 0.56 || chainRes.hoistingBy) {
+      soundEngine.playChainTension(chainRes.tension, Boolean(chainRes.hoistingBy));
+    }
+
+    // Continuous altitude wind & updraft rush ambience
+    soundEngine.updateAmbience(Math.max(0, _posA.y), speedA, updraftA || updraftB);
+
     // 7. Void fall auto-recovery
-    if ((_posA.y < PHYSICS.VOID_RESET_Y && _posB.y < PHYSICS.VOID_RESET_Y) || _posA.y < -28 || _posB.y < -28) {
+    if (
+      (_posA.y < PHYSICS.VOID_RESET_Y && _posB.y < PHYSICS.VOID_RESET_Y) ||
+      _posA.y < -28 ||
+      _posB.y < -28
+    ) {
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
       teleportPair(spawn);
       store.showToast(
@@ -509,7 +578,7 @@ export function PlayerController() {
       return;
     }
 
-    // 8. Sync high-frequency runtimeRef for Avatar, ChainVisual, Camera, Atmosphere & Audio
+    // 8. Sync high-frequency runtimeRef
     const deriveAnim = (grounded: boolean, vel: THREE.Vector3, dangling: boolean): PlayerAnimState => {
       if (dangling) return 'dangle';
       if (!grounded) return vel.y > 0.5 ? 'jump' : 'fall';
@@ -532,7 +601,7 @@ export function PlayerController() {
     runtimeRef.chainTension = chainRes.tension;
     runtimeRef.hoistingBy = chainRes.hoistingBy;
 
-    // 9. Broadcast standardized snapshots to network sync interface
+    // 9. Broadcast standardized multiplayer sync snapshots
     networkTransport.sendPlayerSnapshot({
       id: 'A',
       tick: runtimeRef.tick,
@@ -558,7 +627,7 @@ export function PlayerController() {
       hoistingBy: chainRes.hoistingBy,
     });
 
-    // 10. Checkpoint & Summit proximity detection + 15Hz HUD telemetry update
+    // 10. Checkpoint & Summit detection + 15Hz HUD telemetry update
     hudAccumRef.current += dt;
     if (hudAccumRef.current >= 0.066) {
       const stepDt = hudAccumRef.current;
@@ -576,20 +645,20 @@ export function PlayerController() {
         dt: stepDt,
       });
 
-      // Checkpoints
       for (const cp of CHECKPOINT_LIST) {
         if (cp.id === 'start') continue;
         const nearA =
-          Math.hypot(_posA.x - cp.spawnPos[0], _posA.z - cp.spawnPos[2]) < 5.0 &&
-          Math.abs(footAltA - cp.altitude) < 2.6;
+          Math.hypot(_posA.x - cp.spawnPos[0], _posA.z - cp.spawnPos[2]) < 5.2 &&
+          Math.abs(footAltA - cp.altitude) < 2.8;
         const nearB =
-          Math.hypot(_posB.x - cp.spawnPos[0], _posB.z - cp.spawnPos[2]) < 5.0 &&
-          Math.abs(footAltB - cp.altitude) < 2.6;
+          Math.hypot(_posB.x - cp.spawnPos[0], _posB.z - cp.spawnPos[2]) < 5.2 &&
+          Math.abs(footAltB - cp.altitude) < 2.8;
         if (nearA || nearB) {
           if (cp.id === 'summit') {
             if (!store.summitReached) {
               store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
               store.markSummit();
+              soundEngine.playSummitFanfare();
               networkTransport.sendLevelEvent({
                 tick: runtimeRef.tick,
                 type: 'summit_reached',
@@ -599,6 +668,7 @@ export function PlayerController() {
             }
           } else if (store.casualCheckpoints && store.activeCheckpointId !== cp.id) {
             store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
+            soundEngine.playCheckpointChime();
             networkTransport.sendLevelEvent({
               tick: runtimeRef.tick,
               type: 'checkpoint_activate',
@@ -613,7 +683,6 @@ export function PlayerController() {
 
   return (
     <group name="players-root">
-      {/* Player A Capsule RigidBody */}
       <RigidBody
         ref={bodyARef}
         type="dynamic"
@@ -631,7 +700,6 @@ export function PlayerController() {
         />
       </RigidBody>
 
-      {/* Player B Capsule RigidBody */}
       <RigidBody
         ref={bodyBRef}
         type="dynamic"

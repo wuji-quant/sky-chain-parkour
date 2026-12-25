@@ -48,43 +48,48 @@
   "models": {
     "floatingIsland": {
       "url": "/assets/models/floating_island.glb",
-      "bytes": 2552,
-      "triangles": 372,
+      "bytes": 23040,
+      "triangles": 204,
       "centered": true,
-      "draco": true,
-      "sha256": "bc942c5b746ce603"
+      "yUpVerified": true,
+      "draco": false,
+      "sha256": "29fe93de192d2ead"
     },
     "ruinArch": {
       "url": "/assets/models/ruin_arch.glb",
-      "bytes": 2976,
+      "bytes": 48964,
       "triangles": 444,
       "centered": true,
-      "draco": true,
-      "sha256": "8b1067d0e8dcde53"
+      "yUpVerified": true,
+      "draco": false,
+      "sha256": "b9f4bdd11d5bb35d"
     },
     "pineTree": {
       "url": "/assets/models/pine_tree.glb",
-      "bytes": 1616,
-      "triangles": 120,
+      "bytes": 10920,
+      "triangles": 92,
       "centered": true,
-      "draco": true,
-      "sha256": "f0358fbabcc0a262"
+      "yUpVerified": true,
+      "draco": false,
+      "sha256": "84320d9690595a90"
     },
     "windmillSail": {
       "url": "/assets/models/windmill_sail.glb",
-      "bytes": 1836,
+      "bytes": 17864,
       "triangles": 156,
       "centered": true,
-      "draco": true,
-      "sha256": "e5561c7df57ed4f8"
+      "yUpVerified": true,
+      "draco": false,
+      "sha256": "9fe0470fe60f090f"
     },
     "templeAltar": {
       "url": "/assets/models/temple_altar.glb",
-      "bytes": 3648,
-      "triangles": 672,
+      "bytes": 107292,
+      "triangles": 984,
       "centered": true,
-      "draco": true,
-      "sha256": "4858928dd4a9f8eb"
+      "yUpVerified": true,
+      "draco": false,
+      "sha256": "4a3041c276203a27"
     }
   }
 }

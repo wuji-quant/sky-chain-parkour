@@ -18,6 +18,7 @@ const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _wishA = new THREE.Vector3();
 const _wishB = new THREE.Vector3();
+const _windVec = new THREE.Vector3();
 
 const FOOT_RAY_OFFSETS: [number, number][] = [
   [0, 0],
@@ -71,21 +72,35 @@ export function PlayerController() {
   const hudAccumRef = useRef(0);
   const handledResetNonceRef = useRef(0);
 
-  // Sync mute toggle to Web Audio soundEngine
   const muted = useGameStore((s) => s.muted);
   useEffect(() => {
     soundEngine.setMuted(muted);
   }, [muted]);
+
+  // Register live RapierRigidBody references for FollowCamera Spring Arm & ChainVisual floor clearance
+  useEffect(() => {
+    const syncBodies = () => {
+      runtimeRef.bodyA = bodyARef.current;
+      runtimeRef.bodyB = bodyBRef.current;
+    };
+    syncBodies();
+    const id = window.setTimeout(syncBodies, 120);
+    return () => {
+      window.clearTimeout(id);
+      runtimeRef.bodyA = null;
+      runtimeRef.bodyB = null;
+    };
+  }, []);
 
   const teleportPair = (target: [number, number, number]) => {
     const bA = bodyARef.current;
     const bB = bodyBRef.current;
     if (!bA || !bB) return;
 
-    const ax = target[0] - 0.9;
+    const ax = target[0] - 0.95;
     const ay = target[1];
     const az = target[2];
-    const bx = target[0] + 0.9;
+    const bx = target[0] + 0.95;
     const by = target[1];
     const bz = target[2];
 
@@ -106,7 +121,6 @@ export function PlayerController() {
     aiRef.current.reset();
   };
 
-  // Keyboard bindings & Web Audio unlock on first gesture
   useEffect(() => {
     const unlockAudio = () => soundEngine.unlock();
 
@@ -117,6 +131,12 @@ export function PlayerController() {
       if (code === 'Tab') {
         e.preventDefault();
         useGameStore.getState().toggleControlMode();
+        return;
+      }
+
+      if (code === 'Escape' && !document.pointerLockElement) {
+        const s = useGameStore.getState();
+        s.setPauseMenuOpen(!s.pauseMenuOpen);
         return;
       }
 
@@ -146,7 +166,7 @@ export function PlayerController() {
         if (code === 'KeyM') {
           useGameStore.getState().toggleMuted();
         }
-        // Digit 1..7 quick checkpoint jump when Casual Checkpoints mode is active
+        // Digit 1..8 quick checkpoint jump when Casual Checkpoints mode is active
         if (code.startsWith('Digit') && useGameStore.getState().casualCheckpoints) {
           const idx = Number.parseInt(code.slice(5), 10) - 1;
           const cp = CHECKPOINT_LIST[idx];
@@ -223,8 +243,8 @@ export function PlayerController() {
   }, []);
 
   const probeGround = (pos: THREE.Vector3, selfBody: RapierRigidBody): boolean => {
-    const startY = pos.y - 0.32;
-    const maxToi = 0.62;
+    const startY = pos.y - 0.34;
+    const maxToi = 0.63;
     const dir = { x: 0, y: -1, z: 0 };
 
     for (let i = 0; i < FOOT_RAY_OFFSETS.length; i++) {
@@ -249,18 +269,49 @@ export function PlayerController() {
       { x: pos.x + dirX * dist, y: pos.y - 0.08, z: pos.z + dirZ * dist },
       { x: 0, y: -1, z: 0 }
     );
-    const hit = world.castRay(ray, 2.35, true, undefined, undefined, undefined, selfBody);
+    const hit = world.castRay(ray, 2.4, true, undefined, undefined, undefined, selfBody);
     return hit !== null;
   };
 
   const isInUpdraft = (pos: THREE.Vector3): boolean => {
     for (const up of runtimeRef.updraftVolumes.values()) {
-      if (pos.y >= up.baseY - 0.6 && pos.y <= up.baseY + up.height + 1.4) {
+      if (pos.y >= up.baseY - 0.6 && pos.y <= up.baseY + up.height + 1.6) {
         const dx = pos.x - up.center.x;
         const dz = pos.z - up.center.z;
         if (dx * dx + dz * dz <= up.radius * up.radius) {
           return true;
         }
+      }
+    }
+    return false;
+  };
+
+  const sampleCrosswind = (pos: THREE.Vector3, out: THREE.Vector3): boolean => {
+    out.set(0, 0, 0);
+    let active = false;
+    for (const cw of runtimeRef.crosswindVolumes.values()) {
+      if (
+        Math.abs(pos.x - cw.center.x) <= cw.halfSize.x &&
+        Math.abs(pos.y - cw.center.y) <= cw.halfSize.y &&
+        Math.abs(pos.z - cw.center.z) <= cw.halfSize.z
+      ) {
+        out.add(cw.force);
+        active = true;
+      }
+    }
+    return active;
+  };
+
+  const checkBouncePad = (pos: THREE.Vector3, vel: THREE.Vector3, nowSec: number): boolean => {
+    const footY = pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
+    for (const pad of runtimeRef.bouncePads.values()) {
+      const dx = pos.x - pad.center.x;
+      const dz = pos.z - pad.center.z;
+      const dy = footY - pad.center.y;
+      if (dx * dx + dz * dz <= pad.radius * pad.radius && dy >= -0.45 && dy <= 0.85 && vel.y <= 3.5) {
+        vel.y = pad.power;
+        pad.lastBounceTime = nowSec;
+        return true;
       }
     }
     return false;
@@ -274,9 +325,9 @@ export function PlayerController() {
     if (!grounded) return;
     const footY = pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
     for (const mp of runtimeRef.movingPlatforms.values()) {
-      const withinX = Math.abs(pos.x - mp.position.x) <= mp.halfSize.x + 0.42;
-      const withinZ = Math.abs(pos.z - mp.position.z) <= mp.halfSize.z + 0.42;
-      const withinY = Math.abs(footY - mp.position.y) <= 0.58;
+      const withinX = Math.abs(pos.x - mp.position.x) <= mp.halfSize.x + 0.45;
+      const withinZ = Math.abs(pos.z - mp.position.z) <= mp.halfSize.z + 0.45;
+      const withinY = Math.abs(footY - mp.position.y) <= 0.6;
       if (withinX && withinZ && withinY) {
         if (mp.delta.lengthSq() > 1e-8) {
           pos.add(mp.delta);
@@ -292,9 +343,9 @@ export function PlayerController() {
     const footY = pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
     for (const cr of runtimeRef.crumblePlatforms.values()) {
       if (cr.state !== 'solid') continue;
-      const withinX = Math.abs(pos.x - cr.center.x) <= cr.halfSize.x + 0.3;
-      const withinZ = Math.abs(pos.z - cr.center.z) <= cr.halfSize.z + 0.3;
-      const withinY = Math.abs(footY - cr.center.y) <= 0.48;
+      const withinX = Math.abs(pos.x - cr.center.x) <= cr.halfSize.x + 0.32;
+      const withinZ = Math.abs(pos.z - cr.center.z) <= cr.halfSize.z + 0.32;
+      const withinY = Math.abs(footY - cr.center.y) <= 0.5;
       if (withinX && withinZ && withinY) {
         cr.state = 'shaking';
         cr.timer = 0;
@@ -302,11 +353,14 @@ export function PlayerController() {
     }
   };
 
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const dt = Math.min(delta, 0.04);
     const bodyA = bodyARef.current;
     const bodyB = bodyBRef.current;
     if (!bodyA || !bodyB) return;
+
+    runtimeRef.bodyA = bodyA;
+    runtimeRef.bodyB = bodyB;
 
     const store = useGameStore.getState();
 
@@ -334,6 +388,13 @@ export function PlayerController() {
       return;
     }
 
+    // Freeze simulation input while ESC pause menu is open
+    if (store.pauseMenuOpen) {
+      bodyA.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      bodyB.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      return;
+    }
+
     runtimeRef.tick += 1;
 
     // 1. Read latest rigidbody poses & velocities
@@ -350,22 +411,17 @@ export function PlayerController() {
     const groundedA = _velA.y <= 1.2 && probeGround(_posA, bodyA);
     const groundedB = _velB.y <= 1.2 && probeGround(_posB, bodyB);
 
-    // Landing thud audio cue
     if (groundedA && !prevGroundedARef.current && prevVyARef.current < -3.5) {
       soundEngine.playLand(prevVyARef.current);
     }
     prevGroundedARef.current = groundedA;
     prevVyARef.current = _velA.y;
 
-    // Carry players standing on moving lifts
     applyMovingPlatformCarry(bodyA, _posA, groundedA);
     applyMovingPlatformCarry(bodyB, _posB, groundedB);
-
-    // Trigger crumbling stone platforms on step
     checkCrumbleStep(_posA, groundedA);
     checkCrumbleStep(_posB, groundedB);
 
-    // Update Coyote Time & Jump Buffers
     coyoteARef.current = groundedA ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteARef.current - dt);
     coyoteBRef.current = groundedB ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteBRef.current - dt);
     jumpBufARef.current = Math.max(0, jumpBufARef.current - dt);
@@ -378,7 +434,6 @@ export function PlayerController() {
 
     const keys = keysRef.current;
 
-    // Player A input (WASD)
     const inAX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
     const inAZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
     _wishA.set(0, 0, 0).addScaledVector(_right, inAX).addScaledVector(_forward, inAZ);
@@ -402,7 +457,6 @@ export function PlayerController() {
       }
     }
 
-    // Player B input (AI Companion OR Local Co-op Arrows)
     let hoistB = false;
     let speedScaleB = 1.0;
 
@@ -432,6 +486,7 @@ export function PlayerController() {
         aJustJumped,
         groundNearAheadOfB: groundNearAhead,
         groundMidAheadOfB: groundMidAhead,
+        obstacles: runtimeRef.obstaclePosts.values(),
         dt,
       });
 
@@ -492,13 +547,24 @@ export function PlayerController() {
     applyHorizontalMotion(_velA, _wishA, groundedA, PHYSICS.RUN_SPEED);
     applyHorizontalMotion(_velB, _wishB, groundedB, PHYSICS.RUN_SPEED * speedScaleB);
 
-    // Footstep sound synthesis while Player A runs on ground
+    // Directional Crosswind Zones (pushes players smoothly sideways!)
+    const inCrosswindA = sampleCrosswind(_posA, _windVec);
+    if (inCrosswindA) {
+      _velA.x += _windVec.x * dt;
+      _velA.z += _windVec.z * dt;
+    }
+    const inCrosswindB = sampleCrosswind(_posB, _windVec);
+    if (inCrosswindB) {
+      _velB.x += _windVec.x * dt;
+      _velB.z += _windVec.z * dt;
+    }
+
     const speedA = Math.hypot(_velA.x, _velA.z);
     if (groundedA && speedA > 2.4) {
       soundEngine.playFootstep(getZoneForAltitude(Math.max(0, _posA.y)));
     }
 
-    // 5. Snappy Gravity & Updraft Wind Columns
+    // 5. Snappy Gravity, Updrafts & Elastic Bouncy Mushroom Pads
     const updraftA = isInUpdraft(_posA);
     const updraftB = isInUpdraft(_posB);
 
@@ -519,7 +585,32 @@ export function PlayerController() {
     applyVerticalForces(_velA, groundedA, updraftA);
     applyVerticalForces(_velB, groundedB, updraftB);
 
-    // 6. Refined Smooth Physics-Layer Chain Constraint
+    const nowSec = state.clock.elapsedTime;
+    if (checkBouncePad(_posA, _velA, nowSec)) {
+      coyoteARef.current = 0;
+      soundEngine.playBounce();
+    }
+    if (checkBouncePad(_posB, _velB, nowSec)) {
+      coyoteBRef.current = 0;
+      soundEngine.playBounce();
+    }
+
+    // 6. Soft Player-to-Player Separation (prevents Character A & B body overlap)
+    const sepX = _posB.x - _posA.x;
+    const sepZ = _posB.z - _posA.z;
+    const sepDist = Math.hypot(sepX, sepZ);
+    const minBodyDist = PHYSICS.PLAYER_RADIUS * 2.25;
+    if (sepDist < minBodyDist && sepDist > 1e-4 && Math.abs(_posA.y - _posB.y) < 1.35) {
+      const push = (minBodyDist - sepDist) * 8.5 * dt;
+      const nx = sepX / sepDist;
+      const nz = sepZ / sepDist;
+      _velA.x -= nx * push;
+      _velA.z -= nz * push;
+      _velB.x += nx * push;
+      _velB.z += nz * push;
+    }
+
+    // 7. Smooth Physics-Layer Chain Constraint
     const hoistA = keys.has('ShiftLeft') || keys.has('KeyE');
     const chainRes = solveChainConstraint({
       posA: _posA,
@@ -554,15 +645,17 @@ export function PlayerController() {
       _posB.copy(chainRes.positionFixB);
     }
 
-    // Dynamic forged-iron chain tension & hoisting clink audio
     if (chainRes.tension > 0.56 || chainRes.hoistingBy) {
       soundEngine.playChainTension(chainRes.tension, Boolean(chainRes.hoistingBy));
     }
 
-    // Continuous altitude wind & updraft rush ambience
-    soundEngine.updateAmbience(Math.max(0, _posA.y), speedA, updraftA || updraftB);
+    soundEngine.updateAmbience(
+      Math.max(0, _posA.y),
+      speedA + (inCrosswindA ? 4.5 : 0),
+      updraftA || updraftB
+    );
 
-    // 7. Void fall auto-recovery
+    // 8. Void auto-recovery
     if (
       (_posA.y < PHYSICS.VOID_RESET_Y && _posB.y < PHYSICS.VOID_RESET_Y) ||
       _posA.y < -28 ||
@@ -578,7 +671,7 @@ export function PlayerController() {
       return;
     }
 
-    // 8. Sync high-frequency runtimeRef
+    // 9. Sync high-frequency runtimeRef
     const deriveAnim = (grounded: boolean, vel: THREE.Vector3, dangling: boolean): PlayerAnimState => {
       if (dangling) return 'dangle';
       if (!grounded) return vel.y > 0.5 ? 'jump' : 'fall';
@@ -593,6 +686,8 @@ export function PlayerController() {
     runtimeRef.groundedB = groundedB;
     runtimeRef.inUpdraftA = updraftA;
     runtimeRef.inUpdraftB = updraftB;
+    runtimeRef.inCrosswindA = inCrosswindA;
+    runtimeRef.inCrosswindB = inCrosswindB;
     runtimeRef.danglingA = chainRes.danglingA;
     runtimeRef.danglingB = chainRes.danglingB;
     runtimeRef.animA = deriveAnim(groundedA, _velA, chainRes.danglingA);
@@ -601,7 +696,7 @@ export function PlayerController() {
     runtimeRef.chainTension = chainRes.tension;
     runtimeRef.hoistingBy = chainRes.hoistingBy;
 
-    // 9. Broadcast standardized multiplayer sync snapshots
+    // 10. Broadcast network snapshots
     networkTransport.sendPlayerSnapshot({
       id: 'A',
       tick: runtimeRef.tick,
@@ -627,7 +722,7 @@ export function PlayerController() {
       hoistingBy: chainRes.hoistingBy,
     });
 
-    // 10. Checkpoint & Summit detection + 15Hz HUD telemetry update
+    // 11. Checkpoint & Summit detection + 15Hz HUD telemetry
     hudAccumRef.current += dt;
     if (hudAccumRef.current >= 0.066) {
       const stepDt = hudAccumRef.current;
@@ -683,10 +778,12 @@ export function PlayerController() {
 
   return (
     <group name="players-root">
+      {/* Player A Capsule RigidBody with CCD enabled */}
       <RigidBody
         ref={bodyARef}
         type="dynamic"
-        position={[INITIAL_SPAWN[0] - 0.9, INITIAL_SPAWN[1], INITIAL_SPAWN[2]]}
+        ccd
+        position={[INITIAL_SPAWN[0] - 0.95, INITIAL_SPAWN[1], INITIAL_SPAWN[2]]}
         lockRotations
         gravityScale={0}
         linearDamping={0.12}
@@ -700,10 +797,12 @@ export function PlayerController() {
         />
       </RigidBody>
 
+      {/* Player B Capsule RigidBody with CCD enabled */}
       <RigidBody
         ref={bodyBRef}
         type="dynamic"
-        position={[INITIAL_SPAWN[0] + 0.9, INITIAL_SPAWN[1], INITIAL_SPAWN[2]]}
+        ccd
+        position={[INITIAL_SPAWN[0] + 0.95, INITIAL_SPAWN[1], INITIAL_SPAWN[2]]}
         lockRotations
         gravityScale={0}
         linearDamping={0.12}

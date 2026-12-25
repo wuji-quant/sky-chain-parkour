@@ -1,56 +1,86 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { PHYSICS } from '../physics/constants';
 import { runtimeRef } from '../store/gameStore';
 import { PlayerId } from '../network/syncProtocol';
 import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
+import { alignObjectToSurface } from '../graphics/alignmentUtils';
+
+const DRACO_PATH = '/draco/';
+useGLTF.preload('/assets/models/traveler_avatar.glb', DRACO_PATH);
 
 interface CharacterAvatarProps {
   playerId: PlayerId;
 }
 
 /**
- * Stylized low-poly Ghibli-inspired traveler avatar enhanced with warm sunset rim shader.
- * Reads directly from runtimeRef inside useFrame for zero React re-renders at 60Hz.
+ * High-detail organic sculpted Hunyuan3D-2 traveler avatar (14,000 tris, Draco+WebP textured).
+ * - Strictly grounded via Box3 alignObjectToSurface so boots touch exact foot height (no sinking/floating).
+ * - Differentiates Player A (warm sunset coral-gold aura) and Companion B (cool sky-cerulean tint & gold scarf).
+ * - Smooth spring-damped locomotion lean, running bob, jump squash-and-stretch, fluttering scarf ribbon & waist iron shackle ring.
  */
 export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
+  const { scene } = useGLTF('/assets/models/traveler_avatar.glb', DRACO_PATH);
   const rootRef = useRef<THREE.Group>(null);
-  const bodyRef = useRef<THREE.Group>(null);
-  const leftLegRef = useRef<THREE.Mesh>(null);
-  const rightLegRef = useRef<THREE.Mesh>(null);
-  const leftArmRef = useRef<THREE.Mesh>(null);
-  const rightArmRef = useRef<THREE.Mesh>(null);
+  const motionRef = useRef<THREE.Group>(null);
   const scarfRef = useRef<THREE.Mesh>(null);
 
   const isA = playerId === 'A';
-  const mats = useMemo(() => {
-    const tunic = applyGhibliRimShader(
+
+  const avatarModel = useMemo(() => {
+    const clone = scene.clone(true);
+    clone.traverse((node) => {
+      if (node instanceof THREE.Mesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+        const origMat = node.material as THREE.MeshStandardMaterial;
+        const mat = origMat.clone();
+        // Distinct color harmony so Player A (warm terracotta) & Companion B (cerulean sky) read clearly at any distance
+        mat.color = new THREE.Color(isA ? '#fff2e6' : '#9ed4f7');
+        mat.roughness = 0.72;
+        mat.metalness = 0.06;
+        if (mat.map) {
+          mat.map.anisotropy = 8;
+          mat.map.colorSpace = THREE.SRGBColorSpace;
+        }
+        applyGhibliRimShader(mat, {
+          rimColor: isA ? '#ffd88a' : '#a8ecff',
+          rimStrength: 0.62,
+          rimPower: 2.4,
+        });
+        node.material = mat;
+      }
+    });
+
+    // Snap boots strictly to local y = 0 with Box3 precision
+    alignObjectToSurface(clone, 0, 'sit-on-top', true);
+    return clone;
+  }, [scene, isA]);
+
+  const scarfMat = useMemo(
+    () =>
+      applyGhibliRimShader(
+        new THREE.MeshStandardMaterial({
+          color: isA ? '#faebc4' : '#f7cb5c',
+          roughness: 0.76,
+          side: THREE.DoubleSide,
+        }),
+        { rimColor: '#fff2b8', rimStrength: 0.55 }
+      ),
+    [isA]
+  );
+
+  const beltMat = useMemo(
+    () =>
       new THREE.MeshStandardMaterial({
-        color: isA ? '#d96b43' : '#3b8db8',
-        roughness: 0.72,
+        color: '#464a54',
+        metalness: 0.82,
+        roughness: 0.3,
       }),
-      { rimColor: '#ffd98c', rimStrength: 0.62 }
-    );
-    const scarf = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({
-        color: isA ? '#faebc4' : '#f7cb5c',
-        roughness: 0.78,
-      }),
-      { rimColor: '#fff0b8', rimStrength: 0.52 }
-    );
-    const hat = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({
-        color: isA ? '#8c3f2b' : '#265373',
-        roughness: 0.78,
-      }),
-      { rimColor: '#ffd88a', rimStrength: 0.58 }
-    );
-    const boot = new THREE.MeshStandardMaterial({ color: '#4a3528', roughness: 0.86 });
-    const skin = new THREE.MeshStandardMaterial({ color: '#f6d5b8', roughness: 0.75 });
-    const belt = new THREE.MeshStandardMaterial({ color: '#4b4f57', metalness: 0.78, roughness: 0.32 });
-    const pack = new THREE.MeshStandardMaterial({ color: '#7d5a3b', roughness: 0.85 });
-    return { tunic, scarf, hat, boot, skin, belt, pack };
-  }, [isA]);
+    []
+  );
 
   const walkCycleRef = useRef(0);
   const smoothYawRef = useRef(Math.PI);
@@ -63,120 +93,70 @@ export function CharacterAvatar({ playerId }: CharacterAvatarProps) {
     const grounded = isA ? runtimeRef.groundedA : runtimeRef.groundedB;
     const dangling = isA ? runtimeRef.danglingA : runtimeRef.danglingB;
 
-    if (!rootRef.current || !bodyRef.current) return;
+    if (!rootRef.current || !motionRef.current) return;
 
-    rootRef.current.position.set(pos.x, pos.y - 0.8, pos.z);
+    // Exact foot alignment matching calibrated capsule bottom (pos.y - PLAYER_FOOT_OFFSET)
+    rootRef.current.position.set(pos.x, pos.y - PHYSICS.PLAYER_FOOT_OFFSET, pos.z);
 
     let diff = targetYaw - smoothYawRef.current;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    smoothYawRef.current += diff * Math.min(1, dt * 14);
+    smoothYawRef.current += diff * Math.min(1, dt * 15);
     rootRef.current.rotation.y = smoothYawRef.current;
 
     const horizSpeed = Math.hypot(vel.x, vel.z);
     const t = state.clock.elapsedTime;
 
     if (grounded && horizSpeed > 0.35) {
-      walkCycleRef.current += dt * horizSpeed * 2.1;
+      walkCycleRef.current += dt * horizSpeed * 2.25;
     } else {
-      walkCycleRef.current += dt * 1.5;
+      walkCycleRef.current += dt * 1.6;
     }
 
-    const swing = grounded && horizSpeed > 0.35 ? Math.sin(walkCycleRef.current) * 0.65 : 0;
+    const isRunning = grounded && horizSpeed > 0.4;
+    const bobY = isRunning ? Math.abs(Math.sin(walkCycleRef.current)) * 0.095 : Math.sin(t * 2.2) * 0.014;
+    const waddleZ = isRunning ? Math.sin(walkCycleRef.current) * 0.085 : 0;
+    const forwardLeanX = dangling
+      ? Math.sin(t * 4.8) * 0.16
+      : isRunning
+        ? Math.min(horizSpeed * 0.022, 0.16)
+        : !grounded
+          ? THREE.MathUtils.clamp(-vel.y * 0.015, -0.18, 0.22)
+          : 0;
 
-    if (leftLegRef.current && rightLegRef.current) {
-      if (dangling) {
-        leftLegRef.current.rotation.x = Math.sin(t * 5.5) * 0.35;
-        rightLegRef.current.rotation.x = -Math.sin(t * 5.5) * 0.35;
-      } else if (!grounded) {
-        leftLegRef.current.rotation.x = -0.35;
-        rightLegRef.current.rotation.x = 0.25;
-      } else {
-        leftLegRef.current.rotation.x = swing;
-        rightLegRef.current.rotation.x = -swing;
-      }
-    }
+    motionRef.current.position.y = THREE.MathUtils.lerp(motionRef.current.position.y, bobY, dt * 16);
+    motionRef.current.rotation.x = THREE.MathUtils.lerp(motionRef.current.rotation.x, forwardLeanX, dt * 12);
+    motionRef.current.rotation.z = THREE.MathUtils.lerp(motionRef.current.rotation.z, waddleZ, dt * 14);
 
-    if (leftArmRef.current && rightArmRef.current) {
-      if (dangling) {
-        leftArmRef.current.rotation.x = -2.4;
-        rightArmRef.current.rotation.x = -2.4;
-      } else if (!grounded) {
-        leftArmRef.current.rotation.x = -0.8;
-        rightArmRef.current.rotation.x = -0.8;
-      } else {
-        leftArmRef.current.rotation.x = -swing * 0.75;
-        rightArmRef.current.rotation.x = swing * 0.75;
-      }
-    }
-
-    const targetScaleY = !grounded ? THREE.MathUtils.clamp(1 + vel.y * 0.012, 0.9, 1.12) : 1;
+    // Dynamic squash & stretch on jump / landing
+    const targetScaleY = !grounded ? THREE.MathUtils.clamp(1 + vel.y * 0.011, 0.9, 1.12) : 1;
     const targetScaleXZ = 1 / Math.sqrt(targetScaleY);
-    bodyRef.current.scale.set(
-      THREE.MathUtils.lerp(bodyRef.current.scale.x, targetScaleXZ, dt * 12),
-      THREE.MathUtils.lerp(bodyRef.current.scale.y, targetScaleY, dt * 12),
-      THREE.MathUtils.lerp(bodyRef.current.scale.z, targetScaleXZ, dt * 12)
+    motionRef.current.scale.set(
+      THREE.MathUtils.lerp(motionRef.current.scale.x, targetScaleXZ, dt * 12),
+      THREE.MathUtils.lerp(motionRef.current.scale.y, targetScaleY, dt * 12),
+      THREE.MathUtils.lerp(motionRef.current.scale.z, targetScaleXZ, dt * 12)
     );
-    bodyRef.current.position.y =
-      grounded && horizSpeed > 0.35 ? Math.abs(Math.sin(walkCycleRef.current)) * 0.08 : 0;
 
     if (scarfRef.current) {
-      const windAmp = 0.14 + Math.min(horizSpeed * 0.05, 0.38) + (!grounded ? 0.22 : 0);
-      scarfRef.current.rotation.x = 0.35 + Math.sin(t * 7.5 + (isA ? 0 : 2)) * windAmp;
+      const windAmp = 0.16 + Math.min(horizSpeed * 0.06, 0.42) + (!grounded ? 0.26 : 0);
+      scarfRef.current.rotation.x = 0.45 + Math.sin(t * 8.2 + (isA ? 0 : 2.1)) * windAmp;
+      scarfRef.current.rotation.z = Math.cos(t * 5.8 + (isA ? 0 : 1.4)) * 0.14;
     }
   });
 
   return (
     <group ref={rootRef}>
-      <group ref={bodyRef}>
-        <mesh ref={leftLegRef} position={[-0.13, 0.28, 0]} castShadow material={mats.boot}>
-          <boxGeometry args={[0.16, 0.52, 0.16]} />
-        </mesh>
-        <mesh ref={rightLegRef} position={[0.13, 0.28, 0]} castShadow material={mats.boot}>
-          <boxGeometry args={[0.16, 0.52, 0.16]} />
+      <group ref={motionRef}>
+        <primitive object={avatarModel} />
+
+        {/* Forged Iron Waist Chain Shackle Ring */}
+        <mesh position={[0, 0.84, 0]} rotation={[Math.PI / 2, 0, 0]} material={beltMat}>
+          <torusGeometry args={[0.27, 0.036, 8, 16]} />
         </mesh>
 
-        <mesh position={[0, 0.84, 0]} castShadow receiveShadow material={mats.tunic}>
-          <cylinderGeometry args={[0.23, 0.3, 0.68, 8]} />
-        </mesh>
-
-        <mesh position={[0, 0.78, 0]} rotation={[Math.PI / 2, 0, 0]} material={mats.belt}>
-          <torusGeometry args={[0.29, 0.038, 6, 14]} />
-        </mesh>
-
-        <mesh ref={leftArmRef} position={[-0.31, 0.92, 0]} castShadow material={mats.tunic}>
-          <boxGeometry args={[0.13, 0.48, 0.13]} />
-        </mesh>
-        <mesh ref={rightArmRef} position={[0.31, 0.92, 0]} castShadow material={mats.tunic}>
-          <boxGeometry args={[0.13, 0.48, 0.13]} />
-        </mesh>
-
-        <mesh position={[0, 1.18, 0]} rotation={[Math.PI / 2, 0, 0]} material={mats.scarf}>
-          <torusGeometry args={[0.21, 0.06, 6, 12]} />
-        </mesh>
-        <mesh ref={scarfRef} position={[0, 1.06, -0.22]} castShadow material={mats.scarf}>
-          <boxGeometry args={[0.18, 0.42, 0.05]} />
-        </mesh>
-
-        <mesh position={[0, 1.4, 0]} castShadow material={mats.skin}>
-          <dodecahedronGeometry args={[0.22, 1]} />
-        </mesh>
-
-        <mesh position={[-0.075, 1.42, 0.19]}>
-          <sphereGeometry args={[0.026, 6, 6]} />
-          <meshStandardMaterial color="#2b211c" />
-        </mesh>
-        <mesh position={[0.075, 1.42, 0.19]}>
-          <sphereGeometry args={[0.026, 6, 6]} />
-          <meshStandardMaterial color="#2b211c" />
-        </mesh>
-
-        <mesh position={[0, 1.58, -0.02]} rotation={[-0.12, 0, 0]} castShadow material={mats.hat}>
-          <cylinderGeometry args={[0.14, 0.27, 0.16, 8]} />
-        </mesh>
-
-        <mesh position={[0, 0.9, -0.24]} castShadow material={mats.pack}>
-          <boxGeometry args={[0.34, 0.4, 0.18]} />
+        {/* Animated Wind-Fluttering Ghibli Scarf Ribbon */}
+        <mesh ref={scarfRef} position={[0, 1.12, -0.24]} castShadow material={scarfMat}>
+          <boxGeometry args={[0.17, 0.46, 0.035]} />
         </mesh>
       </group>
     </group>

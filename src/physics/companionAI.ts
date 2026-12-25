@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ObstaclePostRuntime } from '../store/gameStore';
 
 export interface CompanionAIInput {
   posA: THREE.Vector3;
@@ -8,22 +9,26 @@ export interface CompanionAIInput {
   groundedA: boolean;
   groundedB: boolean;
   aJustJumped: boolean;
-  groundNearAheadOfB: boolean; // ~0.75m ahead probe
-  groundMidAheadOfB: boolean;  // ~1.45m ahead probe
+  groundNearAheadOfB: boolean;
+  groundMidAheadOfB: boolean;
+  obstacles: Iterable<ObstaclePostRuntime>;
   dt: number;
 }
 
 export interface CompanionAIOutput {
   moveDirX: number;
   moveDirZ: number;
-  speedScale: number; // 0..1
+  speedScale: number;
   wantJump: boolean;
   wantHoist: boolean;
 }
 
 /**
- * Refined Companion B AI with follow hysteresis (zero nervous pacing),
- * dual-probe gap prediction, synchronized jump arc timing, and calm ledge-anchor rescue.
+ * Obstacle-Aware Companion B AI:
+ * - Follow hysteresis prevents nervous pacing when A stands still.
+ * - Radial obstacle avoidance prevents Companion B from ever parking inside or pushing into checkpoint posts,
+ *   arch pillars, windmill bases, or temple columns.
+ * - Dual-probe chasm jump prediction + calm grounded anchor & hoist when A falls off a cliff.
  */
 export class CompanionAIController {
   private jumpCooldown = 0;
@@ -51,6 +56,7 @@ export class CompanionAIController {
       aJustJumped,
       groundNearAheadOfB,
       groundMidAheadOfB,
+      obstacles,
       dt,
     } = input;
 
@@ -62,7 +68,7 @@ export class CompanionAIController {
     const horizDist = Math.hypot(dx, dz);
     const totalDist = Math.hypot(dx, dy, dz);
 
-    // 1. ANCHOR & RESCUE: Player A slipped off while B is solidly grounded
+    // 1. ANCHOR & RESCUE MODE: Player A slipped off a chasm while B is solidly grounded
     if (groundedB && !groundedA && dy < -1.15) {
       this.delayedJumpTimer = -1;
       this.isFollowing = false;
@@ -75,9 +81,9 @@ export class CompanionAIController {
       };
     }
 
-    // Queue intelligent follow-jump when A leaps forward across a gap or climbs up
+    // Queue intelligent follow-jump when Player A leaps across a chasm or upward
     const aSpeed = Math.hypot(velA.x, velA.z);
-    if (aJustJumped && groundedB && (horizDist > 1.5 || aSpeed > 2.2) && this.delayedJumpTimer < 0) {
+    if (aJustJumped && groundedB && (horizDist > 1.5 || aSpeed > 2.1) && this.delayedJumpTimer < 0) {
       this.delayedJumpTimer = 0.14;
     }
 
@@ -85,20 +91,38 @@ export class CompanionAIController {
     if (this.delayedJumpTimer >= 0) {
       this.delayedJumpTimer -= dt;
       if (this.delayedJumpTimer <= 0 && groundedB && this.jumpCooldown <= 0) {
-        // Jump if A climbed higher OR there's a gap ahead OR A moved noticeably ahead
-        if (dy > 0.35 || !groundMidAheadOfB || horizDist > 2.5) {
+        if (dy > 0.32 || !groundMidAheadOfB || horizDist > 2.45) {
           wantJump = true;
-          this.jumpCooldown = 0.44;
+          this.jumpCooldown = 0.42;
         }
       }
     }
 
-    // Hysteresis deadzone prevents jittery micro-stepping when Player A stands still
+    // Compute radial repulsion from nearby solid posts/pillars (lanterns, arches, columns)
+    let repX = 0;
+    let repZ = 0;
+    let insideObstacleZone = false;
+    for (const obs of obstacles) {
+      if (Math.abs(posB.y - obs.y) > 3.6) continue;
+      const ox = posB.x - obs.x;
+      const oz = posB.z - obs.z;
+      const distSq = ox * ox + oz * oz;
+      const safeRad = obs.radius + 0.78;
+      if (distSq < safeRad * safeRad && distSq > 1e-5) {
+        const d = Math.sqrt(distSq);
+        const push = (safeRad - d) / safeRad;
+        repX += (ox / d) * push * 1.85;
+        repZ += (oz / d) * push * 1.85;
+        insideObstacleZone = true;
+      }
+    }
+
+    // Hysteresis deadzone prevents jittery pacing (unless nudging clear of an obstacle post)
     if (this.isFollowing) {
-      if (horizDist < 1.75 && Math.abs(dy) < 0.95) {
+      if (horizDist < 1.8 && Math.abs(dy) < 0.95 && !insideObstacleZone) {
         this.isFollowing = false;
       }
-    } else if (horizDist > 2.25 || Math.abs(dy) > 1.15) {
+    } else if (horizDist > 2.3 || Math.abs(dy) > 1.15 || insideObstacleZone) {
       this.isFollowing = true;
     }
 
@@ -114,10 +138,18 @@ export class CompanionAIController {
     }
 
     const invHoriz = horizDist > 1e-4 ? 1 / horizDist : 0;
-    const rawDirX = dx * invHoriz;
-    const rawDirZ = dz * invHoriz;
+    let rawDirX = horizDist > 1.55 ? dx * invHoriz : 0;
+    let rawDirZ = horizDist > 1.55 ? dz * invHoriz : 0;
 
-    // Gently smooth steering direction to avoid jerky turns
+    // Blend obstacle repulsion cleanly around posts/pillars
+    rawDirX += repX;
+    rawDirZ += repZ;
+    const rawLen = Math.hypot(rawDirX, rawDirZ);
+    if (rawLen > 1e-4) {
+      rawDirX /= rawLen;
+      rawDirZ /= rawLen;
+    }
+
     const dirBlend = 1 - Math.exp(-12 * dt);
     this.smoothDirX = THREE.MathUtils.lerp(this.smoothDirX, rawDirX, dirBlend);
     this.smoothDirZ = THREE.MathUtils.lerp(this.smoothDirZ, rawDirZ, dirBlend);
@@ -125,9 +157,11 @@ export class CompanionAIController {
     const dirX = this.smoothDirX / sLen;
     const dirZ = this.smoothDirZ / sLen;
 
-    let speedScale = THREE.MathUtils.clamp((horizDist - 1.5) / 1.9, 0.3, 1.0);
-    if (totalDist > 3.7) {
-      speedScale = 1.06; // brisk catch-up before chain goes taut
+    let speedScale = insideObstacleZone
+      ? 0.65
+      : THREE.MathUtils.clamp((horizDist - 1.55) / 1.9, 0.3, 1.0);
+    if (totalDist > 3.75) {
+      speedScale = 1.06;
     }
 
     // 2. LEDGE, GAP & STEP-CLIMB JUMPING
@@ -139,23 +173,22 @@ export class CompanionAIController {
         (dy > -1.35 || !groundedA);
 
       const horizSpeedB = Math.hypot(velB.x, velB.z);
-      if (horizDist > 2.4 && horizSpeedB < 0.85) {
+      if (horizDist > 2.5 && horizSpeedB < 0.85 && !insideObstacleZone) {
         this.stuckTimer += dt;
       } else {
         this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2.5);
       }
-      const needUnstuckJump = this.stuckTimer > 0.28;
+      const needUnstuckJump = this.stuckTimer > 0.3;
 
       if (needClimbJump || needGapJump || needUnstuckJump) {
         wantJump = true;
-        this.jumpCooldown = 0.45;
+        this.jumpCooldown = 0.44;
         this.stuckTimer = 0;
       }
     }
 
-    // Full air steering toward Player A's landing zone
     if (!groundedB) {
-      speedScale = horizDist > 0.8 ? 1.0 : 0.35;
+      speedScale = horizDist > 0.85 ? 1.0 : 0.35;
     }
 
     return {

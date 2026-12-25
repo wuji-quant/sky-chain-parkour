@@ -159,6 +159,13 @@ class ProceduralSoundEngine {
       filter.frequency.value = 680 + Math.random() * 240;
       gain.gain.setValueAtTime(0.09, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    } else if (zone === 'gale') {
+      // Gritty windswept cliff gravel & timber step
+      filter.type = 'bandpass';
+      filter.frequency.value = 920 + Math.random() * 280;
+      filter.Q.value = 1.4;
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
     } else {
       // Bright marble temple footstep
       filter.type = 'bandpass';
@@ -188,6 +195,22 @@ class ProceduralSoundEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.13);
+  }
+
+  playBounce(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.18);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.25);
   }
 
   playLand(impactSpeed: number): void {

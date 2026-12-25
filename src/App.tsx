@@ -33,11 +33,11 @@ export default function App() {
             <LevelBuilder />
             <PlayerController />
             <FollowCamera />
+            <ChainVisual />
           </Physics>
 
           <CharacterAvatar playerId="A" />
           <CharacterAvatar playerId="B" />
-          <ChainVisual />
         </Suspense>
       </Canvas>
 

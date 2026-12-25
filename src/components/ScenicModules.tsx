@@ -7,11 +7,15 @@ import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
 const DRACO_PATH = '/draco/';
 
-// Preload all 8 A100 Hunyuan3D-2 Draco+WebP hero landmarks
+// Preload all A100 Hunyuan3D-2 Draco+WebP hero landmarks (v2 + v3 modular assets)
 useGLTF.preload('/assets/models/floating_island_a.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/floating_island_b.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/cliff_rock_base.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/ruin_arch.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/pine_tree.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/aqueduct_arch.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/snow_shrine.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/stone_pillar.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/foliage_bush.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/windmill_tower.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/bouncy_mushroom.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/temple_summit.glb', DRACO_PATH);
@@ -105,6 +109,21 @@ export function useScenicMaterialSet() {
     templeN: '/assets/textures/temple_marble_gold_normal.webp',
     templeR: '/assets/textures/temple_marble_gold_roughness.webp',
     templeO: '/assets/textures/temple_marble_gold_ao.webp',
+
+    aqA: '/assets/textures/aqueduct_moss_stone_albedo.webp',
+    aqN: '/assets/textures/aqueduct_moss_stone_normal.webp',
+    aqR: '/assets/textures/aqueduct_moss_stone_roughness.webp',
+    aqO: '/assets/textures/aqueduct_moss_stone_ao.webp',
+
+    basaltA: '/assets/textures/basalt_pillar_albedo.webp',
+    basaltN: '/assets/textures/basalt_pillar_normal.webp',
+    basaltR: '/assets/textures/basalt_pillar_roughness.webp',
+    basaltO: '/assets/textures/basalt_pillar_ao.webp',
+
+    snowA: '/assets/textures/snow_alpine_albedo.webp',
+    snowN: '/assets/textures/snow_alpine_normal.webp',
+    snowR: '/assets/textures/snow_alpine_roughness.webp',
+    snowO: '/assets/textures/snow_alpine_ao.webp',
   });
 
   return useMemo(() => {
@@ -143,15 +162,10 @@ export function useScenicMaterialSet() {
     const movingStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.5, 1.5, 1.0, 0.78, 0.14, '#8cefff', 0.54);
     movingStone.color.set('#d2edf5');
 
-    // Biome-specific PBR variants (to be upgraded with dedicated A100 PBR texture sets in v3-3!)
-    const aqueductStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.8, 1.8, 1.2, 0.88, 0.06, '#9be8d8', 0.44);
-    aqueductStone.color.set('#bfd1c6');
-
-    const basaltStone = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.7, 1.7, 1.25, 0.9, 0.08, '#f0a67d', 0.46);
-    basaltStone.color.set('#8f8b99');
-
-    const snowTop = buildSuite(t.grassA, t.grassN, t.grassR, t.grassO, 2.0, 2.0, 0.68, 0.76, 0.04, '#d9f2ff', 0.62);
-    snowTop.color.set('#edf6ff');
+    // Dedicated A100 Seamless 4-Map Biome PBR Material Suites!
+    const aqueductStone = buildSuite(t.aqA, t.aqN, t.aqR, t.aqO, 1.8, 1.8, 1.15, 0.9, 0.04, '#9be8d8', 0.44);
+    const basaltStone = buildSuite(t.basaltA, t.basaltN, t.basaltR, t.basaltO, 1.7, 1.7, 1.25, 0.92, 0.08, '#f0a67d', 0.48);
+    const snowTop = buildSuite(t.snowA, t.snowN, t.snowR, t.snowO, 1.8, 1.8, 0.72, 0.76, 0.05, '#dff4ff', 0.64);
 
     const hempRope = applyGhibliRimShader(
       new THREE.MeshStandardMaterial({
@@ -197,7 +211,7 @@ export function useScenicMaterialSet() {
 }
 
 /**
- * Organic Hunyuan3D-2 sculpted floating cliff underside (`floating_island_a` / `floating_island_b`).
+ * Organic Hunyuan3D-2 sculpted floating cliff underside (`floating_island_a` / `floating_island_b` / `cliff_rock_base`).
  * Strictly Box3-aligned `hang-below` so max.y sits cleanly below the walkable PBR deck (zero protrusion!).
  */
 export function FloatingIslandUnderside({
@@ -209,26 +223,172 @@ export function FloatingIslandUnderside({
   width: number;
   thickness: number;
   depth: number;
-  variant?: 'a' | 'b';
+  variant?: 'a' | 'b' | 'basalt';
 }) {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
-  const url = variant === 'b' ? '/assets/models/floating_island_b.glb' : '/assets/models/floating_island_a.glb';
+  const url =
+    variant === 'basalt'
+      ? '/assets/models/cliff_rock_base.glb'
+      : variant === 'b'
+        ? '/assets/models/floating_island_b.glb'
+        : '/assets/models/floating_island_a.glb';
   const { scene } = useGLTF(url, DRACO_PATH);
 
   const model = useMemo(() => {
-    const m = prepareHunyuanModel(scene, maxAniso, 'hang-below', 0, '#f7be76', 0.44);
-    // Embrace the entire rounded walkable rim smoothly with generous organic cliff overhang
-    const sx = width * 0.58;
-    const sz = depth * 0.58;
-    const sy = Math.max(thickness * 0.88, Math.min(width, depth) * 0.46);
-    m.scale.set(sx, sy, sz);
-    // Align top strictly below the 0.36m beveled top plateau
-    alignObjectToSurface(m, thickness * 0.5 - 0.34, 'hang-below', true);
+    const rimCol = variant === 'basalt' ? '#d4b4f0' : '#f7be76';
+    const m = prepareHunyuanModel(scene, maxAniso, 'hang-below', 0, rimCol, 0.46);
+    if (variant === 'basalt') {
+      // Measure native Box3 so cliff_rock_base fits every compact island width cleanly and
+      // its top rim stays strictly beneath the walkable 0.38m deck (zero protrusion!).
+      const box = new THREE.Box3().setFromObject(m);
+      const sz = new THREE.Vector3();
+      box.getSize(sz);
+      const sx = (width * 1.12) / Math.max(sz.x, 0.1);
+      const szScale = (depth * 1.12) / Math.max(sz.z, 0.1);
+      const targetH = Math.max(thickness * 1.15, Math.min(width, depth) * 0.72);
+      const sy = targetH / Math.max(sz.y, 0.1);
+      m.scale.set(sx, sy, szScale);
+      alignObjectToSurface(m, thickness * 0.5 - 0.36, 'hang-below', true);
+    } else {
+      const sx = width * 0.58;
+      const sz = depth * 0.58;
+      const sy = Math.max(thickness * 0.88, Math.min(width, depth) * 0.46);
+      m.scale.set(sx, sy, sz);
+      alignObjectToSurface(m, thickness * 0.5 - 0.34, 'hang-below', true);
+    }
     return m;
-  }, [scene, maxAniso, width, thickness, depth]);
+  }, [scene, maxAniso, width, thickness, depth, variant]);
 
   return <primitive object={model} />;
+}
+
+/**
+ * Hunyuan3D-2 carved single ancient rune stone pillar (`stone_pillar.glb`, 14,000 tris),
+ * Box3 aligned strictly `hang-below` flush beneath the walkable top stepping cap!
+ */
+export function StonePillarColumnProp({
+  diameter,
+  height,
+  rotationY = 0,
+}: {
+  diameter: number;
+  height: number;
+  rotationY?: number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/stone_pillar.glb', DRACO_PATH);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'hang-below', 0, '#ffd494', 0.48);
+    // Fit exact target pillar diameter & height cleanly beneath y = -0.12
+    const box = new THREE.Box3().setFromObject(m);
+    const sz = new THREE.Vector3();
+    box.getSize(sz);
+    const sx = (diameter * 0.92) / Math.max(sz.x, 0.1);
+    const szScale = (diameter * 0.92) / Math.max(sz.z, 0.1);
+    const sy = height / Math.max(sz.y, 0.1);
+    m.scale.set(sx, sy, szScale);
+    alignObjectToSurface(m, -0.1, 'hang-below', true);
+    return m;
+  }, [scene, maxAniso, diameter, height]);
+
+  return (
+    <group rotation={[0, rotationY, 0]}>
+      <primitive object={model} />
+    </group>
+  );
+}
+
+/**
+ * Hunyuan3D-2 ancient mossy aqueduct archway landmark (`aqueduct_arch.glb`, 16,000 tris).
+ */
+export function AqueductArchProp({
+  position,
+  rotationY = 0,
+  scale = 1,
+}: {
+  position: [number, number, number];
+  rotationY?: number;
+  scale?: number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/aqueduct_arch.glb', DRACO_PATH);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#9be8d8', 0.5);
+    m.scale.setScalar(scale);
+    alignObjectToSurface(m, 0, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso, scale]);
+
+  return (
+    <group position={position} rotation={[0, rotationY, 0]}>
+      <primitive object={model} />
+    </group>
+  );
+}
+
+/**
+ * Hunyuan3D-2 frosted alpine snow-covered stone shrine landmark (`snow_shrine.glb`, 14,000 tris).
+ */
+export function SnowShrineProp({
+  position,
+  rotationY = 0,
+  scale = 1,
+}: {
+  position: [number, number, number];
+  rotationY?: number;
+  scale?: number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/snow_shrine.glb', DRACO_PATH);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#d6f0ff', 0.58);
+    m.scale.setScalar(scale);
+    alignObjectToSurface(m, 0, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso, scale]);
+
+  return (
+    <group position={position} rotation={[0, rotationY, 0]}>
+      <primitive object={model} />
+    </group>
+  );
+}
+
+/**
+ * Hunyuan3D-2 stylized mossy Ghibli flowering bush cluster (`foliage_bush.glb`, 14,000 tris).
+ */
+export function FoliageBushProp({
+  position,
+  rotationY = 0,
+  scale = 1,
+}: {
+  position: [number, number, number];
+  rotationY?: number;
+  scale?: number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/foliage_bush.glb', DRACO_PATH);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#ffe896', 0.54);
+    m.scale.setScalar(scale);
+    alignObjectToSurface(m, -0.04, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso, scale]);
+
+  return (
+    <group position={position} rotation={[0, rotationY, 0]}>
+      <primitive object={model} />
+    </group>
+  );
 }
 
 /**

@@ -9,9 +9,13 @@ import { networkTransport } from '../network/syncProtocol';
 import { soundEngine } from '../audio/soundEngine';
 import { computeFlushBridgePlacement } from '../graphics/alignmentUtils';
 import {
+  AqueductArchProp,
   BouncyMushroomProp,
   FloatingIslandUnderside,
+  FoliageBushProp,
   RuinArchProp,
+  SnowShrineProp,
+  StonePillarColumnProp,
   SummitTempleAltarProp,
   useScenicMaterialSet,
   WindmillTowerProp,
@@ -68,25 +72,30 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
   const cpActive = stage.checkpoint ? unlockedCheckpoints.includes(stage.checkpoint.id) : false;
 
   const hasLantern = Boolean(stage.checkpoint && !stage.isSummit);
-  const lanternX = x - w * 0.34;
-  const lanternZ = z + d * 0.28;
+  // Seated comfortably inside rounded 14-sided checkpoint plateaus (r = 0.356w < 0.48w) — zero edge overhang!
+  const lanternX = x - w * 0.28;
+  const lanternZ = z + d * 0.21;
   useObstacleRegistration(`${stage.id}_cp`, lanternX, y + 1.0, lanternZ, 0.56, hasLantern);
 
-  const hasArch =
-    stage.propTag === 'ruin_gate' ||
-    stage.propTag === 'ruin_arch' ||
-    stage.propTag === 'aqueduct_arch' ||
-    stage.propTag === 'snow_shrine';
+  const hasRuinArch = stage.propTag === 'ruin_gate' || stage.propTag === 'ruin_arch';
+  const hasAqueductArch = stage.propTag === 'aqueduct_arch';
+  const hasSnowShrine = stage.propTag === 'snow_shrine';
+  const hasAnyArch = hasRuinArch || hasAqueductArch || hasSnowShrine;
   const archX = x;
-  const archZ = z - d * 0.28;
-  const archScale = stage.propTag === 'ruin_gate' ? 1.06 : 0.84;
-  const pillarHalfSpan = 2.35 * archScale;
-  useObstacleRegistration(`${stage.id}_archL`, archX - pillarHalfSpan, y + 1.6, archZ, 0.68, hasArch && w >= 5.6);
-  useObstacleRegistration(`${stage.id}_archR`, archX + pillarHalfSpan, y + 1.6, archZ, 0.68, hasArch && w >= 5.6);
+  const archZ = z - d * 0.31;
+  const archScale = stage.propTag === 'ruin_gate' ? 1.02 : 0.78;
+  const pillarHalfSpan = 2.15 * archScale;
+  useObstacleRegistration(`${stage.id}_archL`, archX - pillarHalfSpan, y + 1.6, archZ, 0.65, hasAnyArch && w >= 5.6);
+  useObstacleRegistration(`${stage.id}_archR`, archX + pillarHalfSpan, y + 1.6, archZ, 0.65, hasAnyArch && w >= 5.6);
 
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
-  const islandVariant = stage.zone === 'tundra' || stage.zone === 'aqueduct' ? 'a' : 'b';
+  const islandVariant: 'a' | 'b' | 'basalt' =
+    stage.zone === 'pillars' || stage.zone === 'snowpeak'
+      ? 'basalt'
+      : stage.zone === 'tundra' || stage.zone === 'aqueduct'
+        ? 'a'
+        : 'b';
   const useRoundedPlateau = stage.zone !== 'celestial';
   const cylRadius = Math.max(w, d) * 0.52;
   const cylScaleX = w / (cylRadius * 2);
@@ -168,10 +177,16 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
         <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={islandVariant} />
       </RigidBody>
 
-      {/* Hunyuan3D-2 Carved Ruin Archway + Solid Side Pillar Colliders */}
-      {hasArch && w >= 5.6 && (
+      {/* Biome-Dedicated Hunyuan3D-2 Monument Landmarks (Ruin Arch / Aqueduct Gate / Snow Shrine) */}
+      {hasAnyArch && w >= 5.6 && (
         <group>
-          <RuinArchProp position={[archX, y, archZ]} rotationY={0} scale={archScale} />
+          {hasAqueductArch ? (
+            <AqueductArchProp position={[archX, y, archZ]} rotationY={0} scale={archScale * 0.92} />
+          ) : hasSnowShrine ? (
+            <SnowShrineProp position={[archX, y, archZ]} rotationY={0} scale={archScale * 0.95} />
+          ) : (
+            <RuinArchProp position={[archX, y, archZ]} rotationY={0} scale={archScale} />
+          )}
           <RigidBody type="fixed" position={[archX - pillarHalfSpan, y + 2.0, archZ]} colliders={false}>
             <CylinderCollider args={[2.0, 0.52]} />
           </RigidBody>
@@ -180,6 +195,26 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
           </RigidBody>
         </group>
       )}
+
+      {/* Hunyuan3D-2 Sculpted Flowering Moss Shrubs on Start Meadow & Lush Biome Platforms */}
+      {stage.propTag === 'start_meadow' && (
+        <group position={[x, y, z]}>
+          <FoliageBushProp position={[-2.95, 0, -2.95]} rotationY={0.4} scale={0.78} />
+          <FoliageBushProp position={[3.05, 0, -2.85]} rotationY={2.1} scale={0.72} />
+          <FoliageBushProp position={[3.2, 0, 2.2]} rotationY={4.0} scale={0.84} />
+        </group>
+      )}
+      {stage.propTag !== 'start_meadow' &&
+        !stage.isSummit &&
+        w >= 4.2 &&
+        (stage.zone === 'tundra' || stage.zone === 'aqueduct' || stage.zone === 'windmill') &&
+        stage.index % 2 === 0 && (
+          <FoliageBushProp
+            position={[x + (stage.index % 4 === 0 ? 1 : -1) * w * 0.34, y, z + d * 0.22]}
+            rotationY={stage.index * 1.4}
+            scale={0.58}
+          />
+        )}
 
       {/* Celestial Biome Fluted Sanctuary Columns */}
       {stage.propTag === 'temple_sanctuary' && w >= 5.6 && (
@@ -232,8 +267,9 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
 }
 
 /**
- * True 3D Carved Floating Stone Pillar (`pillar` stage type — compact 2.3m stepping column!).
- * Multi-tier faceted capital, carved collar ring, fluted column shaft & jagged floating rock tail.
+ * True 3D Carved Floating Stone Pillar (`pillar` stage type — compact 2.35m stepping column!).
+ * Combines a crisp walkable PBR capital plate with our Hunyuan3D-2 carved rune stone column (`stone_pillar.glb`)
+ * hanging seamlessly underneath!
  */
 function PillarPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet }) {
   const [x, y, z] = stage.position;
@@ -242,7 +278,6 @@ function PillarPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
   const yaw = stage.rotationY ?? 0;
 
   const deckMat = selectDeckMaterial(stage, mats);
-  const shaftMat = selectRimMaterial(stage, mats);
   const accentMat =
     stage.zone === 'celestial'
       ? mats.goldAccent
@@ -252,24 +287,18 @@ function PillarPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
 
   return (
     <RigidBody type="fixed" position={[x, y, z]} rotation={[0, yaw, 0]} colliders={false}>
-      <CylinderCollider position={[0, -0.45, 0]} args={[0.45, r * 0.96]} friction={0.88} restitution={0} />
+      <CylinderCollider position={[0, -0.45, 0]} args={[0.45, r * 0.98]} friction={0.88} restitution={0} />
 
-      {/* Top carved stepping capital plate */}
-      <mesh position={[0, -0.14, 0]} castShadow receiveShadow material={deckMat}>
-        <cylinderGeometry args={[r * 1.02, r * 0.92, 0.28, 8]} />
+      {/* Crisp flat walkable PBR capital plate */}
+      <mesh position={[0, -0.11, 0]} castShadow receiveShadow material={deckMat}>
+        <cylinderGeometry args={[r * 1.02, r * 0.94, 0.22, 8]} />
       </mesh>
-      {/* Recessed ornamental frieze collar */}
-      <mesh position={[0, -0.42, 0]} castShadow receiveShadow material={accentMat}>
-        <cylinderGeometry args={[r * 0.78, r * 0.84, 0.3, 8]} />
+      {/* Biome trim ring right beneath capital */}
+      <mesh position={[0, -0.27, 0]} castShadow receiveShadow material={accentMat}>
+        <cylinderGeometry args={[r * 0.88, r * 0.92, 0.14, 8]} />
       </mesh>
-      {/* Tapered fluted stone shaft */}
-      <mesh position={[0, -h * 0.38 - 0.45, 0]} castShadow receiveShadow material={shaftMat}>
-        <cylinderGeometry args={[r * 0.72, r * 0.46, h * 0.76, 8]} />
-      </mesh>
-      {/* Fractured floating rock root crystal underside */}
-      <mesh position={[0, -h * 0.88, 0]} rotation={[Math.PI, 0.3, 0]} castShadow material={mats.cliffRock}>
-        <coneGeometry args={[r * 0.52, h * 0.34, 7]} />
-      </mesh>
+      {/* Hunyuan3D-2 Carved Ancient Rune Stone Monolith Column hanging directly beneath! */}
+      <StonePillarColumnProp diameter={w * 0.96} height={h} rotationY={yaw} />
     </RigidBody>
   );
 }

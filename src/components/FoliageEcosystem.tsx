@@ -658,13 +658,12 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         }
       }
 
-      // 5. Single-Trunk Organic Ghibli Pines (strictly tucked inside wide islands / checkpoints)
+      // 5. Single-Trunk Organic Ghibli Pines (strictly clear of checkpoint lanterns & monument archways!)
       if (isStart) {
         const startTrees: [number, number, number][] = [
-          [-3.15, -1.9, 0.92],
-          [3.25, -1.7, 0.86],
-          [3.05, 2.65, 1.02],
-          [-2.95, 2.75, 0.84],
+          [-3.15, -2.05, 0.92],
+          [3.25, -1.85, 0.86],
+          [3.15, 2.55, 1.0],
         ];
         for (const [ox, oz, sc] of startTrees) {
           pines.push({
@@ -684,12 +683,19 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         w >= 5.2 &&
         (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill' || s.zone === 'snowpeak')
       ) {
-        const side = s.index % 2 === 0 ? -1 : 1;
-        const sc = 0.72 + rand() * 0.28;
+        // Place cleanly on the opposite (+X, +Z) flank from archways (-Z) and checkpoint lanterns (-X, +Z)!
+        const hasMonument =
+          s.propTag === 'ruin_gate' ||
+          s.propTag === 'ruin_arch' ||
+          s.propTag === 'aqueduct_arch' ||
+          s.propTag === 'snow_shrine';
+        const px = hasMonument || s.checkpoint ? x + w * 0.3 : x + (s.index % 2 === 0 ? -1 : 1) * w * 0.28;
+        const pz = hasMonument ? z + d * 0.24 : z - d * 0.22;
+        const sc = 0.72 + rand() * 0.24;
         pines.push({
-          x: x + side * w * 0.28,
+          x: px,
           y,
-          z: z - d * 0.24,
+          z: pz,
           sx: sc,
           sy: sc,
           sz: sc,

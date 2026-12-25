@@ -196,11 +196,12 @@ export function solvePartyChainConstraints(
       _dir.multiplyScalar(1 / dist);
 
       const maxLen = seg.effectiveLength;
-      const softStart = Math.max(1.2, maxLen - 0.28);
+      // Zero chain drag while slack! Only engage elastic constraint strictly as chain reaches taut length.
+      const softStart = seg.winchingBy !== null ? Math.max(1.2, maxLen - 0.16) : Math.max(1.2, maxLen - 0.08);
 
       if (dist <= softStart) {
         if (iter === 0) {
-          const softT = THREE.MathUtils.clamp((dist - (maxLen - 1.4)) / 1.15, 0, 0.30);
+          const softT = THREE.MathUtils.clamp((dist - (maxLen - 1.4)) / 1.32, 0, 0.28);
           seg.tension = seg.winchingBy !== null ? Math.max(0.68, softT) : softT;
           if (seg.tension > maxTension) maxTension = seg.tension;
         }

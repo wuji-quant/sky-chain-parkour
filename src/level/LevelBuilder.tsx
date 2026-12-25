@@ -423,11 +423,11 @@ function BridgePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
 
   return (
     <RigidBody type="fixed" position={geom.mid} quaternion={geom.quat} colliders={false}>
-      {/* Single buttery-smooth invisible walking ramp collider */}
+      {/* Single buttery-smooth zero-friction invisible ramp collider extended +0.26m flush into adjoining decks! */}
       <CuboidCollider
         position={[0, -geom.thickness * 0.5, 0]}
-        args={[geom.width * 0.5, geom.thickness * 0.5, geom.slopeLen * 0.5]}
-        friction={0.88}
+        args={[geom.width * 0.5, geom.thickness * 0.5, geom.slopeLen * 0.5 + 0.26]}
+        friction={0}
         restitution={0}
       />
 

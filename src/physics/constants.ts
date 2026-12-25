@@ -1,18 +1,21 @@
 export const PHYSICS = {
   GRAVITY: -26.5,
-  FALL_GRAVITY_MULTIPLIER: 1.28,
-  JUMP_VELOCITY: 12.3,
+  FALL_GRAVITY_MULTIPLIER: 1.24,
+  JUMP_VELOCITY: 12.4,
   JUMP_CUT_MULTIPLIER: 0.56,
-  RUN_SPEED: 7.7,
-  GROUND_ACCEL: 50.0,
-  GROUND_DECEL: 44.0,
-  BRACED_GROUND_DECEL: 150.0, // Strong anti-slip ground anchor while holding F / RMB
+  RUN_SPEED: 7.9,
+  GROUND_ACCEL: 56.0,
+  GROUND_DECEL: 48.0,
+  BRACED_GROUND_DECEL: 155.0, // Strong anti-slip ground anchor while holding F / RMB
   BRACED_SPEED_MULT: 0.28,
-  AIR_ACCEL: 31.0,
-  AIR_DECEL: 5.5,
+  AIR_ACCEL: 38.0, // Responsive mid-air steering control
+  AIR_DECEL: 5.0,
   MAX_FALL_SPEED: -35.0,
-  COYOTE_TIME: 0.12,
-  JUMP_BUFFER_TIME: 0.12,
+  COYOTE_TIME: 0.15,
+  JUMP_BUFFER_TIME: 0.15,
+  DETACH_WINDOW: 0.15, // Forced ground-detach grace period after every jump (zero slope snap!)
+  MAX_CLIMB_SLOPE_DEG: 48.0,
+  AUTOSTEP_MAX_HEIGHT: 0.35,
 
   PLAYER_RADIUS: 0.34,
   PLAYER_HALF_HEIGHT: 0.47,
@@ -20,11 +23,11 @@ export const PHYSICS = {
   WAIST_OFFSET_Y: 0.04,
 
   MAX_PARTY_SIZE: 4,
-  CHAIN_SOFT_START: 4.72,
+  CHAIN_SOFT_START: 4.92, // Strictly zero drag while chain is slack!
   CHAIN_MAX_LENGTH: 5.0,
   CHAIN_HARD_LIMIT: 6.45,
   CHAIN_WINCH_MIN_LENGTH: 1.65,
-  CHAIN_WINCH_REEL_SPEED: 2.75, // meters shortened per second while holding F / RMB
+  CHAIN_WINCH_REEL_SPEED: 2.75,
   CHAIN_WINCH_RELAX_SPEED: 3.4,
   CHAIN_LINKS_PER_SEGMENT: 24,
   CHAIN_VERLET_NODES: 14,
@@ -35,7 +38,7 @@ export const PHYSICS = {
   CRUMBLE_DELAY: 1.5,
   CRUMBLE_RESPAWN: 4.0,
 
-  BOUNCE_VELOCITY: 19.2,
+  BOUNCE_VELOCITY: 19.3,
   UPDRAFT_TARGET_VY: 12.6,
   UPDRAFT_ACCEL: 48.0,
 
@@ -93,7 +96,7 @@ export const ZONE_LABELS: Record<AltitudeZone, { zh: string; subtitle: string; c
   },
   celestial: {
     zh: '苍穹金色神殿',
-    subtitle: '550–662m+ · Celestial Golden Temple',
+    subtitle: '550–663m+ · Celestial Golden Temple',
     color: '#ffe585',
   },
 };

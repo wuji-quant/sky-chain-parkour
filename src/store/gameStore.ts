@@ -4,8 +4,11 @@ import { create } from 'zustand';
 import { AltitudeZone, getZoneForAltitude, PHYSICS } from '../physics/constants';
 import { PlayerAnimState, PlayerId } from '../network/syncProtocol';
 
+export type QualityTier = 'low' | 'high' | 'ultra';
+
 const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v3';
 const SENSITIVITY_KEY = 'skychain_mouse_sens_v2';
+const QUALITY_KEY = 'skychain_quality_v6';
 
 function loadNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -23,6 +26,24 @@ function saveNumber(key: string, val: number): void {
     window.localStorage.setItem(key, val.toFixed(2));
   } catch {
     // ignore storage errors
+  }
+}
+
+function loadQualityTier(): QualityTier {
+  try {
+    const raw = window.localStorage.getItem(QUALITY_KEY);
+    if (raw === 'low' || raw === 'high' || raw === 'ultra') return raw;
+  } catch {
+    // ignore
+  }
+  return 'high'; // Default: High (prioritizes rock-solid 60 FPS with crisp visuals)
+}
+
+function saveQualityTier(tier: QualityTier): void {
+  try {
+    window.localStorage.setItem(QUALITY_KEY, tier);
+  } catch {
+    // ignore
   }
 }
 
@@ -88,6 +109,7 @@ export interface PartyMemberRuntime {
   vel: THREE.Vector3;
   yaw: number;
   turnRate: number;
+  horizAccel: number;
   grounded: boolean;
   slopeDeg: number;
   bracing: boolean;
@@ -119,6 +141,7 @@ function createInitialParty(): PartyMemberRuntime[] {
     vel: new THREE.Vector3(),
     yaw: Math.PI,
     turnRate: 0,
+    horizAccel: 0,
     grounded: true,
     slopeDeg: 0,
     bracing: false,
@@ -145,17 +168,26 @@ function createInitialSegments(): ChainSegmentRuntime[] {
   }));
 }
 
+const initialBestAlt = typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 9999) : 0;
+const initialQuality = typeof window !== 'undefined' ? loadQualityTier() : 'high';
+
 /**
- * High-frequency mutable state updated inside R3F's 60Hz loop.
- * Supports 1-4 dynamic chained party members without React re-render overhead.
+ * High-frequency mutable runtime state updated inside R3F's 60Hz loop.
+ * HUD & F3 Perf Monitor read directly from here via DOM refs -> ZERO per-frame React re-renders!
  */
 export const runtimeRef = {
   tick: 0,
   partySize: 2,
   activeLeadIndex: 0,
+  activeChunkIdx: 0,
+  qualityTier: initialQuality as QualityTier,
   party: createInitialParty(),
   segments: createInitialSegments(),
+  altitude: 0,
+  bestAltitude: initialBestAlt,
+  elapsedSec: 0,
   maxChainDistance: 1.65,
+  chainEffectiveLength: PHYSICS.CHAIN_MAX_LENGTH as number,
   maxChainTension: 0,
   anyDangling: false,
   anyLedgeHang: false,
@@ -167,6 +199,14 @@ export const runtimeRef = {
   cameraPitch: 0.28,
   cameraDistance: 8.2,
   mouseSensitivity: typeof window !== 'undefined' ? loadNumber(SENSITIVITY_KEY, 1.0, 0.25, 2.5) : 1.0,
+  perf: {
+    fps: 60,
+    frameMs: 16.6,
+    drawCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+  },
   movingPlatforms: new Map<string, MovingPlatformRuntime>(),
   updraftVolumes: new Map<string, UpdraftVolumeRuntime>(),
   crosswindVolumes: new Map<string, CrosswindVolumeRuntime>(),
@@ -178,8 +218,7 @@ export const runtimeRef = {
 export const INITIAL_SPAWN: [number, number, number] = [0, 1.85, 0.8];
 
 export interface GameState {
-  altitude: number;
-  bestAltitude: number;
+  // Discrete / low-frequency UI state (NEVER mutated at 60Hz!)
   zone: AltitudeZone;
   activeChunkIdx: number;
   partySize: number; // 1..4
@@ -192,18 +231,17 @@ export interface GameState {
   activeCheckpointLabel: string;
   activeCheckpointPos: [number, number, number];
   unlockedCheckpoints: string[];
-  chainDistance: number;
-  chainEffectiveLength: number;
-  chainTension: number;
   anyDangling: boolean;
   anyLedgeHang: boolean;
   activeWinching: boolean;
   hoistingBy: PlayerId | null;
   summitReached: boolean;
   summitTimeSec: number | null;
-  elapsedSec: number;
   muted: boolean;
   showHelp: boolean;
+  showPerfOverlay: boolean;
+  qualityTier: QualityTier;
+  shadersWarmed: boolean;
   pointerLocked: boolean;
   pauseMenuOpen: boolean;
   hasLockedOnce: boolean;
@@ -215,7 +253,7 @@ export interface GameState {
   hardResetRequested: boolean;
   warpTarget: [number, number, number] | null;
 
-  updateTelemetry: (data: {
+  syncDiscreteTelemetry: (data: {
     altitude: number;
     chainDistance: number;
     chainEffectiveLength: number;
@@ -233,6 +271,9 @@ export interface GameState {
   toggleControlMode: () => void;
   toggleCasualCheckpoints: () => void;
   toggleEndlessMode: () => void;
+  setQualityTier: (tier: QualityTier) => void;
+  togglePerfOverlay: () => void;
+  markShadersWarmed: () => void;
   activateCheckpoint: (id: string, pos: [number, number, number], label: string) => void;
   triggerReset: (hard?: boolean) => void;
   requestWarp: (pos: [number, number, number], label?: string, checkpointId?: string) => void;
@@ -248,9 +289,9 @@ export interface GameState {
   clearToast: () => void;
 }
 
+let lastBestSavedAt = 0;
+
 export const useGameStore = create<GameState>((set, get) => ({
-  altitude: 0,
-  bestAltitude: typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 9999) : 0,
   zone: 'tundra',
   activeChunkIdx: 0,
   partySize: 2,
@@ -263,18 +304,17 @@ export const useGameStore = create<GameState>((set, get) => ({
   activeCheckpointLabel: '云海苔原起点 (0m)',
   activeCheckpointPos: INITIAL_SPAWN,
   unlockedCheckpoints: ['start'],
-  chainDistance: 1.65,
-  chainEffectiveLength: PHYSICS.CHAIN_MAX_LENGTH,
-  chainTension: 0,
   anyDangling: false,
   anyLedgeHang: false,
   activeWinching: false,
   hoistingBy: null,
   summitReached: false,
   summitTimeSec: null,
-  elapsedSec: 0,
   muted: false,
   showHelp: false,
+  showPerfOverlay: false,
+  qualityTier: initialQuality,
+  shadersWarmed: false,
   pointerLocked: false,
   pauseMenuOpen: false,
   hasLockedOnce: false,
@@ -286,7 +326,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   hardResetRequested: false,
   warpTarget: null,
 
-  updateTelemetry: ({
+  syncDiscreteTelemetry: ({
     altitude,
     chainDistance,
     chainEffectiveLength,
@@ -299,15 +339,28 @@ export const useGameStore = create<GameState>((set, get) => ({
   }) => {
     const prev = get();
     const clampedAlt = Math.max(0, altitude);
-    let nextBest = prev.bestAltitude;
-    if (clampedAlt > nextBest + 0.05) {
-      nextBest = clampedAlt;
-      saveNumber(BEST_ALTITUDE_KEY, nextBest);
+    runtimeRef.altitude = clampedAlt;
+    runtimeRef.maxChainDistance = chainDistance;
+    runtimeRef.chainEffectiveLength = chainEffectiveLength;
+    runtimeRef.maxChainTension = chainTension;
+
+    if (!prev.pauseMenuOpen) {
+      runtimeRef.elapsedSec += dt;
     }
+
+    if (clampedAlt > runtimeRef.bestAltitude + 0.05) {
+      runtimeRef.bestAltitude = clampedAlt;
+      const now = performance.now();
+      if (now - lastBestSavedAt > 1200) {
+        lastBestSavedAt = now;
+        saveNumber(BEST_ALTITUDE_KEY, clampedAlt);
+      }
+    }
+
     const nextZone = getZoneForAltitude(clampedAlt);
     const nextChunk = Math.max(0, Math.floor(clampedAlt / PHYSICS.CHUNK_HEIGHT));
+    runtimeRef.activeChunkIdx = nextChunk;
 
-    // In Endless Mode, auto-expand procedural tower chunks well ahead of the player
     let nextEndlessChunks = prev.endlessChunksGenerated;
     if (prev.endlessMode && clampedAlt > PHYSICS.SUMMIT_ALTITUDE - 90) {
       const needed = Math.max(2, Math.ceil((clampedAlt - PHYSICS.SUMMIT_ALTITUDE + 160) / 52));
@@ -316,21 +369,26 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
     }
 
-    set({
-      altitude: clampedAlt,
-      bestAltitude: nextBest,
-      zone: nextZone,
-      activeChunkIdx: nextChunk,
-      endlessChunksGenerated: nextEndlessChunks,
-      chainDistance,
-      chainEffectiveLength,
-      chainTension,
-      anyDangling,
-      anyLedgeHang,
-      activeWinching,
-      hoistingBy,
-      elapsedSec: prev.pauseMenuOpen ? prev.elapsedSec : prev.elapsedSec + dt,
-    });
+    // ONLY trigger Zustand set() when a discrete UI state actually changed -> ZERO React re-renders during steady play!
+    if (
+      nextZone !== prev.zone ||
+      nextChunk !== prev.activeChunkIdx ||
+      nextEndlessChunks !== prev.endlessChunksGenerated ||
+      anyDangling !== prev.anyDangling ||
+      anyLedgeHang !== prev.anyLedgeHang ||
+      activeWinching !== prev.activeWinching ||
+      hoistingBy !== prev.hoistingBy
+    ) {
+      set({
+        zone: nextZone,
+        activeChunkIdx: nextChunk,
+        endlessChunksGenerated: nextEndlessChunks,
+        anyDangling,
+        anyLedgeHang,
+        activeWinching,
+        hoistingBy,
+      });
+    }
   },
 
   addPartyMember: () => {
@@ -426,11 +484,26 @@ export const useGameStore = create<GameState>((set, get) => ({
       endlessMode: next,
       endlessChunksGenerated: next ? Math.max(2, s.endlessChunksGenerated) : s.endlessChunksGenerated,
       toastMessage: next
-        ? '无尽攀爬模式已开启：662m 神殿之上将持续生成无限高空关卡！'
-        : '已切回 662m 主线挑战模式',
+        ? '无尽攀爬模式已开启：663m 神殿之上将持续生成无限高空关卡！'
+        : '已切回 663m 主线挑战模式',
       toastNonce: s.toastNonce + 1,
     }));
   },
+
+  setQualityTier: (tier) => {
+    runtimeRef.qualityTier = tier;
+    saveQualityTier(tier);
+    const label = tier === 'low' ? '流畅 (优先极限帧率)' : tier === 'ultra' ? '极致 (开启 N8AO + 超密草海)' : '高清 (默认 · 稳 60 FPS)';
+    set((s) => ({
+      qualityTier: tier,
+      toastMessage: `画质档位已切换：${label}`,
+      toastNonce: s.toastNonce + 1,
+    }));
+  },
+
+  togglePerfOverlay: () => set((s) => ({ showPerfOverlay: !s.showPerfOverlay })),
+
+  markShadersWarmed: () => set({ shadersWarmed: true }),
 
   activateCheckpoint: (id, pos, label) => {
     const state = get();
@@ -455,11 +528,16 @@ export const useGameStore = create<GameState>((set, get) => ({
     const shouldHardReset = hard || !state.casualCheckpoints;
     const destPos = shouldHardReset ? INITIAL_SPAWN : state.activeCheckpointPos;
     const destAlt = Math.max(0, destPos[1]);
+    const destChunk = Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT));
+    runtimeRef.activeChunkIdx = destChunk;
+    if (shouldHardReset) {
+      runtimeRef.elapsedSec = 0;
+    }
     set((s) => ({
       resetNonce: s.resetNonce + 1,
       hardResetRequested: shouldHardReset,
       pauseMenuOpen: false,
-      activeChunkIdx: Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT)),
+      activeChunkIdx: destChunk,
       zone: getZoneForAltitude(destAlt),
       ...(shouldHardReset
         ? {
@@ -468,7 +546,6 @@ export const useGameStore = create<GameState>((set, get) => ({
             activeCheckpointPos: INITIAL_SPAWN,
             summitReached: false,
             summitTimeSec: null,
-            elapsedSec: 0,
           }
         : {}),
       toastMessage: shouldHardReset
@@ -480,11 +557,13 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   requestWarp: (pos, label, checkpointId) => {
     const destAlt = Math.max(0, pos[1]);
+    const destChunk = Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT));
+    runtimeRef.activeChunkIdx = destChunk;
     const isSummitTarget = checkpointId === 'summit' || destAlt >= PHYSICS.SUMMIT_ALTITUDE - 5;
     set((s) => ({
       warpTarget: pos,
       pauseMenuOpen: false,
-      activeChunkIdx: Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT)),
+      activeChunkIdx: destChunk,
       zone: getZoneForAltitude(destAlt),
       summitReached: isSummitTarget ? s.summitReached : false,
       ...(checkpointId && label
@@ -506,9 +585,9 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (state.summitReached) return;
     set((s) => ({
       summitReached: true,
-      summitTimeSec: s.elapsedSec,
+      summitTimeSec: runtimeRef.elapsedSec,
       endlessChunksGenerated: Math.max(2, s.endlessChunksGenerated),
-      toastMessage: '抵达 662m 苍穹金色神殿！可继续开启无尽攀爬模式！',
+      toastMessage: '抵达 663m 苍穹金色神殿！可继续开启无尽攀爬模式！',
       toastNonce: s.toastNonce + 1,
     }));
   },

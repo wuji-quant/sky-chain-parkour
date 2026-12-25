@@ -1,6 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useRapier } from '@react-three/rapier';
+import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { PHYSICS } from '../physics/constants';
 import { runtimeRef } from '../store/gameStore';
@@ -10,6 +11,7 @@ const NODES_PER_SEG = PHYSICS.CHAIN_VERLET_NODES; // 14 Verlet rope nodes per ch
 const LINKS_PER_SEG = PHYSICS.CHAIN_LINKS_PER_SEGMENT; // 24 rendered iron links per segment
 const MAX_TOTAL_LINKS = MAX_SEGMENTS * LINKS_PER_SEG;
 
+// Module-level zero-GC scratch pool (ZERO allocations inside useFrame!)
 const _p0 = new THREE.Vector3();
 const _p1 = new THREE.Vector3();
 const _delta = new THREE.Vector3();
@@ -24,11 +26,19 @@ const _rotMat = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _rollQuat = new THREE.Quaternion();
 const _scale = new THREE.Vector3(1, 1, 1);
-const _zeroScale = new THREE.Vector3(0, 0, 0);
 const _matrix = new THREE.Matrix4();
 const _emissiveCalm = new THREE.Color('#000000');
 const _emissiveTaut = new THREE.Color('#ff8a24');
 const _emissiveWinch = new THREE.Color('#ffe066');
+const _partyHandles = new Set<number>();
+const _floorHeights = new Float32Array(NODES_PER_SEG);
+const _downDir = { x: 0, y: -1, z: 0 };
+
+function filterNonPartyCollider(collider: { parent: () => { handle: number } | null; isSensor: () => boolean }) {
+  const p = collider.parent();
+  if (p && _partyHandles.has(p.handle)) return false;
+  return !collider.isSensor();
+}
 
 interface VerletRopeState {
   initialized: boolean;
@@ -45,17 +55,16 @@ function createRopes(): VerletRopeState[] {
 }
 
 /**
- * Multi-Segment Verlet / Position-Based Dynamics (PBD) Gravity Iron Chain Renderer.
+ * Zero-GC Multi-Segment Verlet / Position-Based Dynamics (PBD) Gravity Iron Chain Renderer:
  * - Supports 1..4 chained party members (0..3 active rope segments) in ONE InstancedMesh draw call.
- * - Simulates real downward gravity (-24 m/s^2), wind damping, 8-iteration PBD distance constraints
- *   honoring live winch `effectiveLength`, and per-node Rapier downward floor collision so heavy iron links
- *   genuinely drape and rest atop grass, planks, and stairs without EVER clipping underground.
+ * - Zero heap allocations inside useFrame (reused Ray, Float32Array, Set & Vector pool).
  */
 export function ChainVisual() {
   const { rapier, world } = useRapier();
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const materialRef = useRef<THREE.MeshStandardMaterial>(null);
   const ropesRef = useRef<VerletRopeState[]>(createRopes());
+  const rayRef = useRef<RAPIER.Ray | null>(null);
 
   const linkGeometry = useMemo(() => {
     const geom = new THREE.TorusGeometry(0.11, 0.032, 6, 12);
@@ -66,25 +75,28 @@ export function ChainVisual() {
   useFrame((state, delta) => {
     const inst = meshRef.current;
     if (!inst) return;
+
+    const partySize = runtimeRef.partySize;
+    const activeSegs = Math.max(0, partySize - 1);
+    if (activeSegs === 0) {
+      inst.count = 0;
+      return;
+    }
+
+    if (!rayRef.current) {
+      rayRef.current = new rapier.Ray({ x: 0, y: 0, z: 0 }, _downDir);
+    }
+    const ray = rayRef.current;
+
     const dt = Math.min(delta, 0.033);
     const dtSq = dt * dt;
     const tClock = state.clock.elapsedTime;
-    const partySize = runtimeRef.partySize;
-    const activeSegs = Math.max(0, partySize - 1);
-    const downDir = { x: 0, y: -1, z: 0 };
 
-    // Collect active player RigidBody handles to exclude from floor raycasts
-    const partyHandles = new Set<number>();
+    _partyHandles.clear();
     for (let i = 0; i < partySize; i++) {
       const b = runtimeRef.party[i].body;
-      if (b) partyHandles.add(b.handle);
+      if (b) _partyHandles.add(b.handle);
     }
-
-    const filterNonParty = (collider: { parent: () => { handle: number } | null; isSensor: () => boolean }) => {
-      const p = collider.parent();
-      if (p && partyHandles.has(p.handle)) return false;
-      return !collider.isSensor();
-    };
 
     let writeIdx = 0;
 
@@ -97,7 +109,6 @@ export function ChainVisual() {
       _p0.set(mA.pos.x, mA.pos.y + PHYSICS.WAIST_OFFSET_Y, mA.pos.z);
       _p1.set(mB.pos.x, mB.pos.y + PHYSICS.WAIST_OFFSET_Y, mB.pos.z);
 
-      // Re-initialize rope cleanly on first frame or after teleport/respawn
       if (!rope.initialized || rope.pos[0].distanceTo(_p0) > 6.5 || rope.pos[NODES_PER_SEG - 1].distanceTo(_p1) > 6.5) {
         for (let i = 0; i < NODES_PER_SEG; i++) {
           const frac = i / (NODES_PER_SEG - 1);
@@ -108,7 +119,6 @@ export function ChainVisual() {
         rope.initialized = true;
       }
 
-      // 1. Verlet integration step with real downward gravity + subtle sky breeze sway
       const damping = 0.945;
       const windX = Math.sin(tClock * 1.9 + s * 1.7) * 1.25;
       const windZ = Math.cos(tClock * 1.5 + s * 2.1) * 0.95;
@@ -125,15 +135,12 @@ export function ChainVisual() {
         const vy = (cur.y - prv.y) * damping;
         const vz = (cur.z - prv.z) * damping;
         prv.copy(cur);
-        // Heavy iron chain downward gravity (-24 m/s^2)
         cur.x += vx + windX * dtSq;
         cur.y += vy - 24.0 * dtSq;
         cur.z += vz + windZ * dtSq;
       }
 
-      // 2. Sample per-node floor height clearance ONCE per frame (cheap & crisp!)
-      const floorHeights = new Float32Array(NODES_PER_SEG);
-      floorHeights.fill(-9999);
+      _floorHeights.fill(-9999);
       const minAnchorY = Math.min(_p0.y, _p1.y);
       const excludeBody = mA.body ?? undefined;
 
@@ -141,16 +148,16 @@ export function ChainVisual() {
         const nd = rope.pos[i];
         const probeStartY = Math.max(nd.y, minAnchorY) + 0.65;
         const maxToi = Math.max(1.4, probeStartY - nd.y + 0.5);
-        const ray = new rapier.Ray({ x: nd.x, y: probeStartY, z: nd.z }, downDir);
-        const hit = world.castRay(ray, maxToi, true, undefined, undefined, undefined, excludeBody, filterNonParty);
+        ray.origin.x = nd.x;
+        ray.origin.y = probeStartY;
+        ray.origin.z = nd.z;
+        const hit = world.castRay(ray, maxToi, true, undefined, undefined, undefined, excludeBody, filterNonPartyCollider);
         if (hit) {
-          floorHeights[i] = probeStartY - hit.timeOfImpact + 0.11;
+          _floorHeights[i] = probeStartY - hit.timeOfImpact + 0.11;
         }
       }
 
-      // 3. PBD distance constraint iterations (honors live winch `effectiveLength`!)
       const directDist = _p0.distanceTo(_p1);
-      // Slight visual extra slack (~1.03x) ensures natural catenary belly when loose and crisp straight line when taut
       const ropeTotalLen = Math.max(directDist, Math.min(seg.effectiveLength * 1.02, directDist + 1.45));
       const restSegLen = ropeTotalLen / (NODES_PER_SEG - 1);
 
@@ -178,19 +185,17 @@ export function ChainVisual() {
           }
         }
 
-        // Enforce floor clearance inside the PBD solver so draped links never sink into decks/stairs!
         for (let i = 1; i < NODES_PER_SEG - 1; i++) {
-          if (rope.pos[i].y < floorHeights[i]) {
-            rope.pos[i].y = floorHeights[i];
-            // Ground friction dampens lateral sliding when iron chain rests on grass/stone
+          if (rope.pos[i].y < _floorHeights[i]) {
+            rope.pos[i].y = _floorHeights[i];
             rope.prev[i].x = THREE.MathUtils.lerp(rope.prev[i].x, rope.pos[i].x, 0.35);
             rope.prev[i].z = THREE.MathUtils.lerp(rope.prev[i].z, rope.pos[i].z, 0.35);
           }
         }
       }
 
-      // 4. Sample LINKS_PER_SEG evenly along the solved Verlet polyline and write to InstancedMesh
-      const stretchScale = directDist > seg.effectiveLength ? Math.min(1.35, directDist / Math.max(1.2, seg.effectiveLength)) : 1.0;
+      const stretchScale =
+        directDist > seg.effectiveLength ? Math.min(1.35, directDist / Math.max(1.2, seg.effectiveLength)) : 1.0;
 
       for (let li = 0; li < LINKS_PER_SEG; li++) {
         const u = ((li + 0.5) / LINKS_PER_SEG) * (NODES_PER_SEG - 1);
@@ -230,15 +235,9 @@ export function ChainVisual() {
       }
     }
 
-    // Hide unused link instances cleanly (e.g. when playing solo or 2-3 players)
-    for (let k = writeIdx; k < MAX_TOTAL_LINKS; k++) {
-      _matrix.compose(_p0, _quat, _zeroScale);
-      inst.setMatrixAt(k, _matrix);
-    }
-
+    inst.count = writeIdx;
     inst.instanceMatrix.needsUpdate = true;
 
-    // Tension / Winching forged-iron visual glow
     if (materialRef.current) {
       if (runtimeRef.activeWinching) {
         materialRef.current.emissive.copy(_emissiveWinch);

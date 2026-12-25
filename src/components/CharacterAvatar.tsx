@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
@@ -7,6 +7,7 @@ import { PHYSICS } from '../physics/constants';
 import { runtimeRef, useGameStore } from '../store/gameStore';
 import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
 import { HumanoidAnimator } from '../animation/HumanoidAnimator';
+import { SoftCapeController } from '../animation/SoftCape';
 import { FootstepDustParticles } from './FootstepDustParticles';
 
 const DRACO_PATH = '/draco/';
@@ -32,10 +33,11 @@ interface CharacterAvatarProps {
 }
 
 /**
- * True 25-Bone Rigged SkinnedMesh Ghibli Sky-Explorer (`adventurer_rigged.glb`)
- * cloned independently via `SkeletonUtils.clone` per squad member and driven at 60Hz by
- * our smooth Quaternion-SLERP CrossFade `HumanoidAnimator` (Idle, Walk/Run, Full Jump Cycle,
- * Ledge Hang/Shimmy/Mantle, Brace Pull, Dangle & Multi-Bone Flowing Cape/Scarf!).
+ * True 25-Bone Rigged SkinnedMesh Ghibli Sky-Explorer (`adventurer_rigged.glb`):
+ * - Driven at 60Hz by our 4-phase biomechanical `HumanoidAnimator` (Contact->Down->Passing->Up gait,
+ *   counter-rotation, braking recoil, turn banking, rhythmic mantle, & quaternion SLERP CrossFade).
+ * - Rigid GLB `CapeMat` sub-mesh hidden and seamlessly replaced by a 6-segment flexible
+ *   Spring-Bone cloth cape (`SoftCapeController`) attached directly to the `Chest` bone!
  */
 export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   const { gl } = useThree();
@@ -45,16 +47,20 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   const rootRef = useRef<THREE.Group>(null);
   const pal = SQUAD_PALETTES[memberIndex % SQUAD_PALETTES.length];
 
-  const { rigRoot, animator } = useMemo(() => {
+  const { rigRoot, animator, softCape } = useMemo(() => {
     const cloned = cloneSkinned(scene);
 
-    // Apply per-squad vibrant Ghibli material palette + sunset rim shader + crisp anisotropy!
     cloned.traverse((node) => {
       if (node instanceof THREE.Mesh) {
         node.castShadow = true;
         node.receiveShadow = true;
-        // SkinnedMesh bounding boxes expand during jumps/mantles — disable culling so limbs never pop out!
         node.frustumCulled = false;
+
+        // Hide the legacy rigid 3-bone CapeMat primitive cleanly so our 6-segment SoftCape replaces it!
+        if (!Array.isArray(node.material) && node.material?.name === 'CapeMat') {
+          node.visible = false;
+          return;
+        }
 
         const applyMat = (m: THREE.Material): THREE.Material => {
           if (!(m instanceof THREE.MeshStandardMaterial)) return m;
@@ -71,8 +77,7 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
             mat.color.set(pal.tunic);
             applyGhibliRimShader(mat, { rimColor: pal.rim, rimStrength: 0.58, rimPower: 2.3 });
           } else if (mat.name === 'CapeMat') {
-            mat.color.set(pal.cape);
-            applyGhibliRimShader(mat, { rimColor: pal.rim, rimStrength: 0.56, rimPower: 2.3 });
+            mat.visible = false;
           } else if (mat.name === 'ScarfMat') {
             mat.color.set(pal.scarf);
             applyGhibliRimShader(mat, { rimColor: '#fff5c8', rimStrength: 0.5, rimPower: 2.4 });
@@ -103,8 +108,25 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
     });
 
     const anim = new HumanoidAnimator(cloned);
-    return { rigRoot: cloned, animator: anim };
+    const cape = new SoftCapeController(pal.cape, pal.rim);
+
+    // Mount the 6-segment flexible cloth cape directly onto the articulated Chest bone!
+    const chestBone = anim.getBone('Chest');
+    if (chestBone) {
+      chestBone.add(cape.mesh);
+    } else {
+      cape.mesh.position.set(0, 1.16, 0);
+      cloned.add(cape.mesh);
+    }
+
+    return { rigRoot: cloned, animator: anim, softCape: cape };
   }, [scene, maxAniso, pal]);
+
+  useEffect(() => {
+    return () => {
+      softCape.dispose();
+    };
+  }, [softCape]);
 
   const smoothYawRef = useRef(Math.PI);
 
@@ -121,15 +143,17 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
     smoothYawRef.current += diff * Math.min(1, dt * 15);
     rootRef.current.rotation.y = smoothYawRef.current;
 
-    // Gentle head look-at toward camera horizontal view direction when idle/walking
     let headLook = runtimeRef.cameraYaw + Math.PI - smoothYawRef.current;
     while (headLook > Math.PI) headLook -= Math.PI * 2;
     while (headLook < -Math.PI) headLook += Math.PI * 2;
     headLook = THREE.MathUtils.clamp(headLook, -0.58, 0.58);
 
+    const hSpd = Math.hypot(m.vel.x, m.vel.z);
+
     animator.update({
       anim: m.anim,
-      horizSpeed: Math.hypot(m.vel.x, m.vel.z),
+      horizSpeed: hSpd,
+      horizAccel: m.horizAccel,
       vy: m.vel.y,
       grounded: m.grounded,
       turnRate: m.turnRate,
@@ -143,6 +167,16 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
       dt,
       seedOffset: memberIndex * 1.73,
     });
+
+    softCape.update({
+      horizSpeed: hSpd,
+      vy: m.vel.y,
+      grounded: m.grounded,
+      turnRate: m.turnRate,
+      time: state.clock.elapsedTime,
+      dt,
+      seedOffset: memberIndex * 1.73,
+    });
   });
 
   return (
@@ -152,9 +186,6 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   );
 }
 
-/**
- * Dynamically renders 1..4 active rigged squad travelers + shared landing dust/grass-leaf burst system.
- */
 export function PartyAvatars() {
   const partySize = useGameStore((s) => s.partySize);
   return (

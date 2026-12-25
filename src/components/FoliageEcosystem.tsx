@@ -6,7 +6,13 @@ import type { LevelStage } from '../level/levelData';
 import { PHYSICS } from '../physics/constants';
 import { runtimeRef } from '../store/gameStore';
 import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
-import { StylizedGhibliBush, StylizedGhibliTree, StylizedTreeVariant } from './StylizedLeafTrees';
+import {
+  InstancedBushPlacement,
+  InstancedForestLayer,
+  InstancedTreePlacement,
+  StylizedTreeVariant,
+} from './StylizedLeafTrees';
+import { ChunkLushGrassSea } from './LushGrassSea';
 
 const DRACO_PATH = '/draco/';
 
@@ -19,6 +25,10 @@ const sharedPlayerPositions = [
   new THREE.Vector3(9999, 9999, 9999),
 ];
 const sharedPlayerPosUniform = { value: sharedPlayerPositions };
+const sharedGrassUniforms = {
+  uWindTime: sharedWindUniform,
+  uPlayerPos: sharedPlayerPosUniform,
+};
 
 function patchInteractiveWindShader(
   mat: THREE.MeshStandardMaterial,
@@ -46,7 +56,6 @@ function patchInteractiveWindShader(
 
     const playerInteractGLSL = playerBend
       ? `
-        // Interactive Grass/Flower Bending: blades organically part away from all 1-4 players' boots!
         vec3 instOrigin = vec3(0.0);
         #ifdef USE_INSTANCING
           instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
@@ -59,7 +68,6 @@ function patchInteractiveWindShader(
             float bend = smoothstep(1.12, 0.14, d2);
             if (bend > 0.001) {
               vec2 pushDir = d2 > 0.02 ? diff.xz / d2 : vec2(1.0, 0.0);
-              // Transform world push direction into local instanced space (approximate yaw via inst columns)
               transformed.x += pushDir.x * bend * 0.42 * wWeight;
               transformed.z += pushDir.y * bend * 0.42 * wWeight;
               transformed.y -= bend * 0.16 * wWeight;
@@ -120,51 +128,6 @@ function mergeNonIndexedGeoms(parts: THREE.BufferGeometry[]): THREE.BufferGeomet
   merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return merged;
-}
-
-function buildGrassTuftGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const cRoot = new THREE.Color('#285e32');
-  const cMid = new THREE.Color('#5da846');
-  const cTip = new THREE.Color('#c6e868');
-  const tmp = new THREE.Color();
-
-  const bladeConfigs = [
-    { ang: 0.0, h: 0.58, lean: 0.17, w: 0.075 },
-    { ang: 1.05, h: 0.48, lean: 0.22, w: 0.068 },
-    { ang: 2.1, h: 0.64, lean: 0.15, w: 0.078 },
-    { ang: 3.15, h: 0.46, lean: 0.24, w: 0.066 },
-    { ang: 4.2, h: 0.54, lean: 0.19, w: 0.072 },
-    { ang: 5.25, h: 0.42, lean: 0.21, w: 0.064 },
-  ];
-
-  for (const b of bladeConfigs) {
-    const g = new THREE.PlaneGeometry(b.w, b.h, 1, 3).toNonIndexed();
-    const p = g.attributes.position;
-    const cols = new Float32Array(p.count * 3);
-    for (let i = 0; i < p.count; i++) {
-      let vx = p.getX(i);
-      const vy = p.getY(i) + b.h * 0.5;
-      const t = THREE.MathUtils.clamp(vy / b.h, 0, 1);
-      vx *= 1.0 - t * 0.88;
-      const vz = t * t * b.lean;
-      p.setXYZ(i, vx, vy, vz);
-
-      if (t < 0.55) {
-        tmp.copy(cRoot).lerp(cMid, t / 0.55);
-      } else {
-        tmp.copy(cMid).lerp(cTip, (t - 0.55) / 0.45);
-      }
-      cols[i * 3] = tmp.r;
-      cols[i * 3 + 1] = tmp.g;
-      cols[i * 3 + 2] = tmp.b;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    g.rotateY(b.ang);
-    g.computeVertexNormals();
-    parts.push(g);
-  }
-  return mergeNonIndexedGeoms(parts);
 }
 
 function buildWildflowerGeometry(): THREE.BufferGeometry {
@@ -260,8 +223,8 @@ function buildHangingVineGeometry(): THREE.BufferGeometry {
 
   addPart(new THREE.CylinderGeometry(0.022, 0.012, 2.35, 5), '#386b35', 0, -1.17, 0);
   addPart(new THREE.CylinderGeometry(0.016, 0.009, 1.45, 4), '#44783c', 0.14, -0.75, 0.08, 0.05, 0, -0.08);
-  for (let i = 0; i < 16; i++) {
-    const t = i / 15;
+  for (let i = 0; i < 14; i++) {
+    const t = i / 13;
     const ly = -0.12 - t * 2.12;
     const ang = i * 1.95;
     const dist = 0.075 + (1 - t) * 0.05;
@@ -282,8 +245,6 @@ function buildHangingVineGeometry(): THREE.BufferGeometry {
 }
 
 let _sharedCache: {
-  grassGeom: THREE.BufferGeometry;
-  grassMat: THREE.MeshStandardMaterial;
   flowerGeom: THREE.BufferGeometry;
   flowerMat: THREE.MeshStandardMaterial;
   boulderGeom: THREE.BufferGeometry;
@@ -294,22 +255,6 @@ let _sharedCache: {
 
 function getSharedFoliageAssets() {
   if (_sharedCache) return _sharedCache;
-
-  const grassMat = patchInteractiveWindShader(
-    applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        vertexColors: true,
-        roughness: 0.8,
-        side: THREE.DoubleSide,
-      }),
-      { rimColor: '#ffea94', rimStrength: 0.54, rimPower: 2.3 }
-    ),
-    0.14,
-    2.5,
-    false,
-    true // REAL-TIME PLAYER FOOT GRASS BENDING!
-  );
 
   const flowerMat = patchInteractiveWindShader(
     applyGhibliRimShader(
@@ -323,7 +268,7 @@ function getSharedFoliageAssets() {
     0.12,
     2.3,
     false,
-    true // REAL-TIME PLAYER FOOT FLOWER BENDING!
+    true
   );
 
   const boulderMat = applyGhibliRimShader(
@@ -353,8 +298,6 @@ function getSharedFoliageAssets() {
   );
 
   _sharedCache = {
-    grassGeom: buildGrassTuftGeometry(),
-    grassMat,
     flowerGeom: buildWildflowerGeometry(),
     flowerMat,
     boulderGeom: buildBoulderGeometry(),
@@ -366,7 +309,7 @@ function getSharedFoliageAssets() {
 }
 
 /**
- * Single global ticker syncing wind time + ALL 1–4 player boot coordinates into grass/flower shaders!
+ * Single global ticker syncing wind time + ALL 1–4 player boot coordinates into grass sea & flower shaders!
  */
 export function FoliageWindTicker() {
   useFrame((state) => {
@@ -414,44 +357,72 @@ function populateInstanced(mesh: THREE.InstancedMesh | null, items: InstanceItem
       mesh.setColorAt(i, _col);
     }
   }
+  mesh.count = items.length;
   mesh.instanceMatrix.needsUpdate = true;
   if (applyColor && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 }
 
-function extractFirstMesh(scene: THREE.Object3D, maxAniso: number, rimColor: string) {
-  let foundGeom: THREE.BufferGeometry | null = null;
-  let foundMat: THREE.MeshStandardMaterial | null = null;
+// Globally cached rim-rock extracted geometry+material (aligned so TOP sits cleanly at y = 0!)
+const _rimCache = new Map<string, { geom: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }>();
+
+function getAlignedRimRockAsset(scene: THREE.Object3D, key: string, maxAniso: number, rimColor: string) {
+  const cached = _rimCache.get(key);
+  if (cached) return cached;
+
+  let foundMesh: THREE.Mesh | null = null;
+  scene.updateMatrixWorld(true);
   scene.traverse((node) => {
-    if (!foundGeom && node instanceof THREE.Mesh && node.geometry) {
-      foundGeom = node.geometry;
-      const orig = node.material as THREE.MeshStandardMaterial | undefined;
-      if (orig && orig.isMeshStandardMaterial) {
-        const mat = orig.clone();
-        if (mat.map) {
-          mat.map.anisotropy = maxAniso;
-          mat.map.colorSpace = THREE.SRGBColorSpace;
-        }
-        mat.roughness = 0.78;
-        mat.metalness = 0.04;
-        applyGhibliRimShader(mat, { rimColor, rimStrength: 0.45, rimPower: 2.4 });
-        foundMat = mat;
-      }
+    if (!foundMesh && node instanceof THREE.Mesh && node.geometry) {
+      foundMesh = node;
     }
   });
-  return { geom: foundGeom, mat: foundMat };
+  if (!foundMesh) return null;
+
+  const mesh = foundMesh as THREE.Mesh;
+  const geom = mesh.geometry.clone();
+  geom.applyMatrix4(mesh.matrixWorld);
+  geom.computeBoundingBox();
+  const bb = geom.boundingBox!;
+  const center = new THREE.Vector3();
+  bb.getCenter(center);
+  // Align TOP of boulder strictly to local y = 0 so placing at `y - 0.025` makes tops sit 2.5cm below walkable deck!
+  // -> ZERO foot-sinking into rim rocks while still seamlessly wrapping & concealing the circular plateau rim!
+  geom.translate(-center.x, -bb.max.y, -center.z);
+  geom.computeBoundingBox();
+
+  const orig = mesh.material as THREE.MeshStandardMaterial | undefined;
+  const mat = orig && orig.isMeshStandardMaterial ? orig.clone() : new THREE.MeshStandardMaterial({ color: '#7d8a68' });
+  if (mat.map) {
+    mat.map.anisotropy = maxAniso;
+    mat.map.colorSpace = THREE.SRGBColorSpace;
+  }
+  mat.roughness = 0.78;
+  mat.metalness = 0.04;
+  applyGhibliRimShader(mat, { rimColor, rimStrength: 0.45, rimPower: 2.4 });
+
+  const entry = { geom, mat };
+  _rimCache.set(key, entry);
+  return entry;
 }
 
 const FLOWER_COLORS = ['#fff8dc', '#ffd257', '#ff99b4', '#94e4ff', '#e4b8ff', '#ffb878'];
 
 /**
- * Chunk-Scoped Cinema 3D Ecosystem (active only within ±65m of player altitude!):
- * - High-density 3D grass tufts & wildflowers with real-time player-foot bending Shader
- * - Sculpted L4 Hunyuan3D-2 `rim_moss_rock_a/b` InstancedMesh densely hugging EVERY island rim
- *   to completely eliminate straight polygon plateau hard edges!
- * - Cascading 3D hanging cliff vines & mossy pebbles
- * - Airy Alpha-Tested Painterly Ghibli Trees (`StylizedGhibliTree`) & Fluffy Bushes (`StylizedGhibliBush`)
+ * Production Zero-Stutter Instanced 3D Ecosystem:
+ * - Single-Draw-Call Zelda/Ghibli GPU-Instanced Lush Grass Sea (`ChunkLushGrassSea`)
+ * - 100% Instanced Ghibli Alpha-Card Forest & Fluffy Bushes + Solid Smooth Tree Trunk Colliders
+ * - Flush-Aligned Rim Moss Boulders (tops sit strictly 2-3cm below walkable floor -> ZERO foot clipping!)
+ * - Instanced Wildflowers, Hanging Cliff Vines & Pebbles (castShadow disabled on small decor for 60 FPS!)
  */
-export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
+export function ChunkFoliageEcosystem({
+  stages,
+  groundMap,
+  active,
+}: {
+  stages: LevelStage[];
+  groundMap: THREE.Texture;
+  active: boolean;
+}) {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
   const assets = useMemo(() => getSharedFoliageAssets(), []);
@@ -459,10 +430,15 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
   const rimRockA = useGLTF('/assets/models/rim_moss_rock_a.glb', DRACO_PATH);
   const rimRockB = useGLTF('/assets/models/rim_moss_rock_b.glb', DRACO_PATH);
 
-  const rimAssetsA = useMemo(() => extractFirstMesh(rimRockA.scene, maxAniso, '#d4f288'), [rimRockA.scene, maxAniso]);
-  const rimAssetsB = useMemo(() => extractFirstMesh(rimRockB.scene, maxAniso, '#ffd694'), [rimRockB.scene, maxAniso]);
+  const rimAssetsA = useMemo(
+    () => getAlignedRimRockAsset(rimRockA.scene, 'rimA', maxAniso, '#d4f288'),
+    [rimRockA.scene, maxAniso]
+  );
+  const rimAssetsB = useMemo(
+    () => getAlignedRimRockAsset(rimRockB.scene, 'rimB', maxAniso, '#ffd694'),
+    [rimRockB.scene, maxAniso]
+  );
 
-  const grassRef = useRef<THREE.InstancedMesh>(null);
   const flowerRef = useRef<THREE.InstancedMesh>(null);
   const boulderRef = useRef<THREE.InstancedMesh>(null);
   const vineRef = useRef<THREE.InstancedMesh>(null);
@@ -470,26 +446,13 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
   const rimBRef = useRef<THREE.InstancedMesh>(null);
 
   const buckets = useMemo(() => {
-    const grass: InstanceItem[] = [];
     const flowers: InstanceItem[] = [];
     const boulders: InstanceItem[] = [];
     const vines: InstanceItem[] = [];
     const rimRocksA: InstanceItem[] = [];
     const rimRocksB: InstanceItem[] = [];
-    const heroTrees: {
-      key: string;
-      variant: StylizedTreeVariant;
-      position: [number, number, number];
-      scale: number;
-      rotationY: number;
-      frosted: boolean;
-    }[] = [];
-    const heroBushes: {
-      key: string;
-      position: [number, number, number];
-      scale: number;
-      rotationY: number;
-    }[] = [];
+    const heroTrees: InstancedTreePlacement[] = [];
+    const heroBushes: InstancedBushPlacement[] = [];
 
     for (const s of stages) {
       if (s.type !== 'static' && s.type !== 'pillar' && s.type !== 'bounce' && s.type !== 'updraft') {
@@ -504,19 +467,6 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
       const isStart = s.propTag === 'start_meadow';
       const isSummit = Boolean(s.isSummit);
       const isPillar = s.type === 'pillar';
-
-      const grassTint =
-        s.zone === 'tundra'
-          ? '#a8f288'
-          : s.zone === 'aqueduct'
-            ? '#7fd9a2'
-            : s.zone === 'windmill'
-              ? '#e6cc75'
-              : s.zone === 'pillars'
-                ? '#b3bd82'
-                : s.zone === 'snowpeak'
-                  ? '#cce6f5'
-                  : '#f2e09b';
 
       const boulderTint =
         s.zone === 'snowpeak'
@@ -538,28 +488,29 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
               ? '#e3d07a'
               : '#78cc66';
 
-      // 1. Sculpted Rim-Hugging Mossy Cliff Rocks overlapping the plateau edge cleanly (ZERO sharp circular disc seam!)
+      // 1. Flush-Aligned Rim-Hugging Mossy Cliff Rocks:
+      // Tops sit cleanly 2–3cm BELOW walkable deck surface (y - 0.02..0.04) so boots NEVER sink into rocks,
+      // while organically wrapping the 28-sided rim skirt!
       if (!isSummit && !isPillar && s.zone !== 'celestial') {
-        const rimCount = isStart ? 24 : Math.min(16, Math.max(8, Math.round((w + d) * 1.3)));
+        const rimCount = isStart ? 24 : Math.min(16, Math.max(8, Math.round((w + d) * 1.25)));
         for (let i = 0; i < rimCount; i++) {
           const ang = (i / rimCount) * Math.PI * 2 + (rand() - 0.5) * 0.16;
-          // Keep direct front jump takeoff lane (-Z) slightly lower so player steps cleanly onto pillar
           const isFrontJumpLane = isStart && Math.sin(ang) < -0.78 && Math.abs(Math.cos(ang)) < 0.34;
-          const distScale = isFrontJumpLane ? 1.05 : 0.99 + (rand() - 0.5) * 0.05;
+          const distScale = isFrontJumpLane ? 1.06 : 0.99 + (rand() - 0.5) * 0.03;
           const bx = x + Math.cos(ang) * rxMax * distScale;
           const bz = z + Math.sin(ang) * rzMax * distScale;
-          const sc = (isStart ? 0.92 : 0.68) + rand() * 0.4;
+          const sc = (isStart ? 0.96 : 0.72) + rand() * 0.34;
           const item: InstanceItem = {
             x: bx,
-            // Seated flush/slightly above plateau lip (+0.08..+0.20) so mossy boulder tops seamlessly wrap the geometric edge!
-            y: y + (isFrontJumpLane ? -0.14 : 0.08 + rand() * 0.14),
+            // Top of boulder is local y=0 -> seated strictly 1–2.5cm below walkable floor (zero foot sinking, zero edge gap!)
+            y: y - (isFrontJumpLane ? 0.1 : 0.008 + rand() * 0.014),
             z: bz,
-            sx: sc * (1.05 + rand() * 0.3),
-            sy: sc * (0.76 + rand() * 0.28),
-            sz: sc * (1.05 + rand() * 0.3),
+            sx: sc * (1.08 + rand() * 0.28),
+            sy: sc * (0.84 + rand() * 0.26),
+            sz: sc * (1.08 + rand() * 0.28),
             ry: -ang + Math.PI * 0.5 + (rand() - 0.5) * 0.6,
-            rx: (rand() - 0.5) * 0.12,
-            rz: (rand() - 0.5) * 0.12,
+            rx: (rand() - 0.5) * 0.05,
+            rz: (rand() - 0.5) * 0.05,
             color: '#ffffff',
           };
           if (i % 2 === 0) rimRocksA.push(item);
@@ -567,19 +518,19 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         }
       }
 
-      // 2. Interior Scattered Pebbles & Small Stone Accents
+      // 2. Subtle Flat Ground Pebbles (max 8cm tall -> zero trip/clip look)
       if (!isSummit) {
-        const pebbleCount = isPillar ? 3 : isStart ? 14 : 6;
+        const pebbleCount = isPillar ? 3 : isStart ? 12 : 5;
         for (let i = 0; i < pebbleCount; i++) {
           const ang = rand() * Math.PI * 2;
-          const rr = 0.22 + rand() * 0.68;
-          const sc = 0.14 + rand() * 0.22;
+          const rr = 0.25 + rand() * 0.62;
+          const sc = 0.12 + rand() * 0.16;
           boulders.push({
             x: x + Math.cos(ang) * rxMax * rr,
-            y: y - 0.04,
+            y: y - 0.03,
             z: z + Math.sin(ang) * rzMax * rr,
-            sx: sc * 1.3,
-            sy: sc * 0.55,
+            sx: sc * 1.25,
+            sy: sc * 0.42,
             sz: sc,
             ry: rand() * Math.PI * 2,
             color: boulderTint,
@@ -587,50 +538,15 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         }
       }
 
-      // 3. Lush High-Density 3D Grass Tufts (interactive bending when players run through!)
-      const grassMult =
-        s.zone === 'tundra'
-          ? 1.0
-          : s.zone === 'aqueduct'
-            ? 0.72
-            : s.zone === 'windmill'
-              ? 0.6
-              : s.zone === 'pillars'
-                ? 0.36
-                : s.zone === 'snowpeak'
-                  ? 0.22
-                  : 0.16;
-
-      if (!isSummit && s.type !== 'bounce') {
-        const tuftCount = Math.round((isStart ? 68 : isPillar ? 5 : Math.max(12, w * d * 1.1)) * grassMult);
-        for (let i = 0; i < tuftCount; i++) {
-          const ang = rand() * Math.PI * 2;
-          const rr = isStart ? 0.15 + Math.pow(rand(), 0.68) * 0.82 : 0.2 + Math.pow(rand(), 0.72) * 0.75;
-          const gx = x + Math.cos(ang) * rxMax * rr;
-          const gz = z + Math.sin(ang) * rzMax * rr;
-          const sc = 0.62 + rand() * 0.68;
-          grass.push({
-            x: gx,
-            y: y - 0.02,
-            z: gz,
-            sx: sc,
-            sy: sc * (0.82 + rand() * 0.45),
-            sz: sc,
-            ry: rand() * Math.PI * 2,
-            color: grassTint,
-          });
-        }
-      }
-
-      // 4. Rich 3D Wildflowers (100% real 3D geometry over pure flower-free 2K meadow grass!)
+      // 3. Vibrant 3D Wildflowers rising organically out of the lush GPU grass sea
       if (!isSummit && !isPillar && (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill')) {
-        const flowerCount = isStart ? 34 : Math.round(6 + rand() * 7);
+        const flowerCount = isStart ? 38 : Math.round(7 + rand() * 7);
         for (let i = 0; i < flowerCount; i++) {
           const ang = rand() * Math.PI * 2;
-          const rr = 0.22 + rand() * 0.72;
+          const rr = 0.2 + rand() * 0.72;
           const fx = x + Math.cos(ang) * rxMax * rr;
           const fz = z + Math.sin(ang) * rzMax * rr;
-          const sc = 0.7 + rand() * 0.56;
+          const sc = 0.68 + rand() * 0.54;
           flowers.push({
             x: fx,
             y: y - 0.02,
@@ -644,9 +560,9 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         }
       }
 
-      // 5. Dense Cascading 3D Hanging Cliff Vines & Ivy draping over rim rocks!
+      // 4. Cascading 3D Hanging Cliff Vines draping over rim rocks
       if (!isSummit) {
-        const vineCount = isPillar ? 3 : isStart ? 14 : Math.max(5, Math.round((w + d) * 0.65));
+        const vineCount = isPillar ? 3 : isStart ? 14 : Math.max(5, Math.round((w + d) * 0.62));
         for (let i = 0; i < vineCount; i++) {
           const ang = (i / vineCount) * Math.PI * 2 + rand() * 0.4;
           const vx = x + Math.cos(ang) * (rxMax * 1.07);
@@ -665,11 +581,11 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         }
       }
 
-      // 6. Airy Alpha-Tested Painterly Ghibli Trees & Fluffy Bushes (ZERO clay blobs!)
+      // 5. Instanced Airy Ghibli Alpha-Card Trees (with automatic smooth trunk colliders!) & Fluffy Bushes
       if (isStart) {
         heroTrees.push(
-          { key: `${s.id}_t0`, variant: 'pine', position: [x - 3.25, y, z - 2.05], scale: 0.92, rotationY: 0.6, frosted: false },
-          { key: `${s.id}_t1`, variant: 'sakura', position: [x + 3.15, y, z - 1.75], scale: 0.88, rotationY: 2.3, frosted: false }
+          { key: `${s.id}_t0`, variant: 'pine', position: [x - 3.35, y, z - 2.15], scale: 0.92, rotationY: 0.6, frosted: false },
+          { key: `${s.id}_t1`, variant: 'sakura', position: [x + 3.25, y, z - 1.85], scale: 0.88, rotationY: 2.3, frosted: false }
         );
         heroBushes.push(
           { key: `${s.id}_b0`, position: [x - 2.85, y, z - 3.05], scale: 0.85, rotationY: 0.5 },
@@ -721,11 +637,10 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
       }
     }
 
-    return { grass, flowers, boulders, vines, rimRocksA, rimRocksB, heroTrees, heroBushes };
+    return { flowers, boulders, vines, rimRocksA, rimRocksB, heroTrees, heroBushes };
   }, [stages]);
 
   useEffect(() => {
-    populateInstanced(grassRef.current, buckets.grass, true);
     populateInstanced(flowerRef.current, buckets.flowers, true);
     populateInstanced(boulderRef.current, buckets.boulders, true);
     populateInstanced(vineRef.current, buckets.vines, true);
@@ -735,14 +650,10 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
 
   return (
     <group name="chunk-foliage-ecosystem">
-      {buckets.grass.length > 0 && (
-        <instancedMesh
-          ref={grassRef}
-          args={[assets.grassGeom, assets.grassMat, buckets.grass.length]}
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
+      {/* 1. Single-Draw-Call Zelda/Ghibli GPU-Instanced Lush Grass Sea */}
+      <ChunkLushGrassSea stages={stages} groundMap={groundMap} sharedUniforms={sharedGrassUniforms} />
+
+      {/* 2. Small Ground Decor (NO castShadow -> massive GPU savings!) */}
       {buckets.flowers.length > 0 && (
         <instancedMesh
           ref={flowerRef}
@@ -754,7 +665,6 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         <instancedMesh
           ref={boulderRef}
           args={[assets.boulderGeom, assets.boulderMat, buckets.boulders.length]}
-          castShadow
           receiveShadow
           frustumCulled={false}
         />
@@ -767,45 +677,26 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         />
       )}
 
-      {/* Dense Sculpted Rim-Hugging Mossy Cliff Rocks hiding all polygon island hard edges! */}
-      {rimAssetsA.geom && rimAssetsA.mat && buckets.rimRocksA.length > 0 && (
+      {/* 3. Flush-Aligned Rim Moss Boulders (receiveShadow only, zero foot sinking!) */}
+      {rimAssetsA && buckets.rimRocksA.length > 0 && (
         <instancedMesh
           ref={rimARef}
           args={[rimAssetsA.geom, rimAssetsA.mat, buckets.rimRocksA.length]}
-          castShadow
           receiveShadow
           frustumCulled={false}
         />
       )}
-      {rimAssetsB.geom && rimAssetsB.mat && buckets.rimRocksB.length > 0 && (
+      {rimAssetsB && buckets.rimRocksB.length > 0 && (
         <instancedMesh
           ref={rimBRef}
           args={[rimAssetsB.geom, rimAssetsB.mat, buckets.rimRocksB.length]}
-          castShadow
           receiveShadow
           frustumCulled={false}
         />
       )}
 
-      {/* Airy Alpha-Tested Painterly Ghibli Trees & Fluffy Bushes */}
-      {buckets.heroTrees.map((tr) => (
-        <StylizedGhibliTree
-          key={tr.key}
-          variant={tr.variant}
-          position={tr.position}
-          scale={tr.scale}
-          rotationY={tr.rotationY}
-          frosted={tr.frosted}
-        />
-      ))}
-      {buckets.heroBushes.map((b) => (
-        <StylizedGhibliBush
-          key={b.key}
-          position={b.position}
-          scale={b.scale}
-          rotationY={b.rotationY}
-        />
-      ))}
+      {/* 4. Instanced Forest & Bushes + Automatic Tree Trunk Colliders */}
+      <InstancedForestLayer trees={buckets.heroTrees} bushes={buckets.heroBushes} active={active} />
     </group>
   );
 }

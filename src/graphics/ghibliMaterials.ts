@@ -7,6 +7,8 @@ export interface GhibliRimOptions {
   sunDirection?: THREE.Vector3;
   /** When > 0, replaces stretched UVs with seamless World-Space Triplanar sampling on albedo map! */
   triplanarScale?: number;
+  /** Organic meadow soil / mossy stone-path micro-variation blending (matches GPU Grass Sea roots!) */
+  meadowGroundBlend?: boolean;
 }
 
 export interface StylizedFoliageOptions {
@@ -20,13 +22,54 @@ export interface StylizedFoliageOptions {
 
 const DEFAULT_SUN_DIR = new THREE.Vector3(0.56, 0.34, -0.75).normalize();
 
-/** Shared clock uniform ticked once per frame for all stylized foliage wind shaders */
+/** Shared clock uniform ticked once per frame for all stylized foliage & grass wind shaders */
 export const foliageWindTimeUniform = { value: 0 };
 
 /**
- * Injects Studio Ghibli golden-hour sunset rim-lighting AND optional World-Space Triplanar Mapping
- * cleanly into MeshStandardMaterial via onBeforeCompile.
- * Triplanar mapping eliminates vertical texture stretching on cliffs, stone pedestals & columns!
+ * Shared GLSL organic meadow ground tint function used by BOTH:
+ * 1) `grassTop` plateau material (`meadowGroundBlend: true`)
+ * 2) `LushGrassSea` root color blending (`vHeight = 0.0`)
+ * Guarantees 100% seamless zero-seam root-to-terrain color matching!
+ */
+export const MEADOW_GROUND_BLEND_GLSL = `
+float ghibliHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float ghibliValueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(ghibliHash21(i), ghibliHash21(i + vec2(1.0, 0.0)), u.x),
+    mix(ghibliHash21(i + vec2(0.0, 1.0)), ghibliHash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+float ghibliFbm2(vec2 p) {
+  float v = 0.0;
+  v += 0.62 * ghibliValueNoise(p);
+  v += 0.38 * ghibliValueNoise(p * 2.17 + vec2(5.2, 1.3));
+  return v;
+}
+vec3 evaluateMeadowGroundVariation(vec3 baseTexCol, vec3 wp) {
+  float macroPatch = ghibliFbm2(wp.xz * 0.22);
+  float soilMask = smoothstep(0.60, 0.78, ghibliFbm2(wp.xz * 0.36 + vec2(7.1, -3.4)));
+  float sunlitPatch = smoothstep(0.35, 0.78, macroPatch);
+  // Subtle meandering dirt/moss path + warm sunlit vs cool emerald meadow patches
+  vec3 richMoss = baseTexCol * vec3(0.76, 0.90, 0.72);
+  vec3 warmMeadow = baseTexCol * vec3(1.12, 1.08, 0.84);
+  vec3 softLoam = vec3(0.34, 0.27, 0.17) * (0.85 + 0.3 * macroPatch);
+  vec3 col = mix(richMoss, warmMeadow, sunlitPatch);
+  col = mix(col, softLoam, soilMask * 0.42);
+  return col;
+}
+`;
+
+/**
+ * Injects Studio Ghibli golden-hour sunset rim-lighting, optional World-Space Triplanar Mapping,
+ * and optional organic meadow soil/moss ground blending cleanly into MeshStandardMaterial.
  */
 export function applyGhibliRimShader(
   material: THREE.MeshStandardMaterial,
@@ -37,6 +80,7 @@ export function applyGhibliRimShader(
   const rimStrength = options.rimStrength ?? 0.52;
   const sunDir = (options.sunDirection ?? DEFAULT_SUN_DIR).clone().normalize();
   const triScale = options.triplanarScale ?? 0;
+  const meadowBlend = Boolean(options.meadowGroundBlend);
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uGhibliRimColor = { value: rimColor };
@@ -77,10 +121,10 @@ uniform float uGhibliRimStrength;
 uniform vec3 uGhibliSunDir;
 uniform float uTriScale;
 varying vec3 vGhibliWorldNormal;
-varying vec3 vGhibliWorldPos;`
+varying vec3 vGhibliWorldPos;
+${meadowBlend ? MEADOW_GROUND_BLEND_GLSL : ''}`
     );
 
-    // Optional seamless World-Space Triplanar Albedo sampling (zero stretched cylinder/box UVs!)
     if (triScale > 0) {
       frag = frag.replace(
         '#include <map_fragment>',
@@ -91,6 +135,13 @@ vec4 triX = texture2D(map, vGhibliWorldPos.zy * uTriScale);
 vec4 triY = texture2D(map, vGhibliWorldPos.xz * uTriScale);
 vec4 triZ = texture2D(map, vGhibliWorldPos.xy * uTriScale);
 vec4 sampledDiffuseColor = triX * triW.x + triY * triW.y + triZ * triW.z;
+${
+  meadowBlend
+    ? `if (vGhibliWorldNormal.y > 0.55) {
+  sampledDiffuseColor.rgb = evaluateMeadowGroundVariation(sampledDiffuseColor.rgb, vGhibliWorldPos);
+}`
+    : ''
+}
 diffuseColor *= sampledDiffuseColor;
 #endif`
       );
@@ -111,17 +162,11 @@ gl_FragColor.rgb += uGhibliRimColor * (gFresnel * gSunWrap * gUpWrap * uGhibliRi
   };
 
   material.customProgramCacheKey = () =>
-    `ghibli-rim-${rimColor.getHexString()}-${rimPower.toFixed(1)}-${rimStrength.toFixed(2)}-tri${triScale.toFixed(3)}`;
+    `ghibli-rim-${rimColor.getHexString()}-${rimPower.toFixed(1)}-${rimStrength.toFixed(2)}-tri${triScale.toFixed(3)}-mb${meadowBlend ? 1 : 0}`;
   material.needsUpdate = true;
   return material;
 }
 
-/**
- * Stylized Anime / Ghibli Foliage Shader:
- * - Soft GPU wind-sway vertex motion weighted toward upper canopy leaves
- * - Warm backlit Subsurface Scattering (SSS) translucency when sun shines through leaves
- * - Golden sunset rim highlight
- */
 export function applyStylizedFoliageShader(
   material: THREE.MeshStandardMaterial,
   options: StylizedFoliageOptions = {}
@@ -158,7 +203,11 @@ varying float vFolHeightWeight;`
         `#include <begin_vertex>
 float folH = clamp((transformed.y - 0.5) * 0.35, 0.0, 1.0);
 vFolHeightWeight = folH;
-vec4 folWp0 = modelMatrix * vec4(transformed, 1.0);
+vec4 folWp0 = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  folWp0 = instanceMatrix * folWp0;
+#endif
+folWp0 = modelMatrix * folWp0;
 float folPhase = uWindTime * uFolWindFreq + folWp0.x * 0.45 + folWp0.z * 0.38 + transformed.y * 0.9;
 transformed.x += sin(folPhase) * uFolWindAmp * folH;
 transformed.z += cos(folPhase * 0.83) * uFolWindAmp * 0.72 * folH;`
@@ -195,7 +244,6 @@ varying float vFolHeightWeight;`
         '#include <dithering_fragment>',
         `vec3 fN = normalize(vFolWorldNormal);
 vec3 fV = normalize(cameraPosition - vFolWorldPos);
-// Backlit leaf translucency (strongest when sun shines behind foliage toward viewer)
 float backLight = pow(clamp(dot(fV, -uFolSunDir), 0.0, 1.0), 2.8);
 float wrapSun = smoothstep(-0.45, 0.85, dot(fN, uFolSunDir)) * 0.55 + 0.45;
 float fRim = pow(1.0 - clamp(dot(fN, fV), 0.0, 1.0), 2.4);

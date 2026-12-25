@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { AtmosphereController, PlayerContactShadows } from './components/AtmosphereController';
 import { LevelBuilder } from './level/LevelBuilder';
 import { PlayerController } from './components/PlayerController';
-import { CharacterAvatar } from './components/CharacterAvatar';
+import { PartyAvatars } from './components/CharacterAvatar';
 import { ChainVisual } from './components/ChainVisual';
 import { FollowCamera } from './components/FollowCamera';
 import { HUD } from './components/HUD';
@@ -37,8 +37,7 @@ export default function App() {
             <PlayerContactShadows />
           </Physics>
 
-          <CharacterAvatar playerId="A" />
-          <CharacterAvatar playerId="B" />
+          <PartyAvatars />
         </Suspense>
       </Canvas>
 

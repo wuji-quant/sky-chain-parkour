@@ -3,21 +3,16 @@ import { useFrame } from '@react-three/fiber';
 import { CapsuleCollider, RapierRigidBody, RigidBody, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
 import { getZoneForAltitude, PHYSICS } from '../physics/constants';
-import { solveChainConstraint } from '../physics/chainConstraint';
+import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
 import { CHECKPOINT_LIST } from '../level/levelData';
 import { INITIAL_SPAWN, runtimeRef, useGameStore } from '../store/gameStore';
 import { networkTransport, PlayerAnimState } from '../network/syncProtocol';
 import { soundEngine } from '../audio/soundEngine';
 
-const _posA = new THREE.Vector3();
-const _posB = new THREE.Vector3();
-const _velA = new THREE.Vector3();
-const _velB = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
-const _wishA = new THREE.Vector3();
-const _wishB = new THREE.Vector3();
+const _wish = new THREE.Vector3();
 const _windVec = new THREE.Vector3();
 
 const FOOT_RAY_OFFSETS: [number, number][] = [
@@ -28,26 +23,28 @@ const FOOT_RAY_OFFSETS: [number, number][] = [
   [0, -0.24],
 ];
 
+const MAX_P = PHYSICS.MAX_PARTY_SIZE;
+
 declare global {
   interface Window {
     __SKYCHAIN__?: {
       getState: () => {
         altitude: number;
-        altitudeA: number;
-        altitudeB: number;
         zone: string;
+        partySize: number;
+        activeLeadIndex: number;
         controlMode: string;
         casualCheckpoints: boolean;
+        endlessMode: boolean;
         chainDistance: number;
         chainTension: number;
-        groundedA: boolean;
-        groundedB: boolean;
-        posA: [number, number, number];
-        posB: [number, number, number];
+        anyDangling: boolean;
+        activeWinching: boolean;
         checkpoints: typeof CHECKPOINT_LIST;
       };
       warpToCheckpoint: (id: string) => boolean;
       warpToPos: (x: number, y: number, z: number) => void;
+      setPartySize: (size: number) => void;
       toggleMode: () => void;
       reset: (hard?: boolean) => void;
     };
@@ -56,73 +53,123 @@ declare global {
 
 export function PlayerController() {
   const { rapier, world } = useRapier();
-  const bodyARef = useRef<RapierRigidBody>(null);
-  const bodyBRef = useRef<RapierRigidBody>(null);
-  const aiRef = useRef(new CompanionAIController());
+  const partySize = useGameStore((s) => s.partySize);
+  const muted = useGameStore((s) => s.muted);
+
+  const bodyRefs = useRef<(RapierRigidBody | null)[]>([null, null, null, null]);
+  const aiControllersRef = useRef<CompanionAIController[]>(
+    Array.from({ length: MAX_P }, () => new CompanionAIController())
+  );
 
   const keysRef = useRef<Set<string>>(new Set());
-  const coyoteARef = useRef(0);
-  const coyoteBRef = useRef(0);
-  const jumpBufARef = useRef(0);
-  const jumpBufBRef = useRef(0);
-  const jumpCutPendingARef = useRef(false);
-  const jumpCutPendingBRef = useRef(false);
-  const prevGroundedARef = useRef(true);
-  const prevVyARef = useRef(0);
+  const rmbHeldRef = useRef(false);
+  const coyoteRef = useRef<number[]>([0, 0, 0, 0]);
+  const jumpBufRef = useRef<number[]>([0, 0, 0, 0]);
+  const jumpCutRef = useRef<boolean[]>([false, false, false, false]);
+  const prevGroundedRef = useRef<boolean[]>([true, true, true, true]);
+  const prevVyRef = useRef<number[]>([0, 0, 0, 0]);
   const hudAccumRef = useRef(0);
   const handledResetNonceRef = useRef(0);
+  const prevPartySizeRef = useRef(partySize);
 
-  const muted = useGameStore((s) => s.muted);
   useEffect(() => {
     soundEngine.setMuted(muted);
   }, [muted]);
 
-  // Register live RapierRigidBody references for FollowCamera Spring Arm & ChainVisual floor clearance
+  // Spawn newly added party members cleanly near the tail member when `+` is clicked live!
   useEffect(() => {
-    const syncBodies = () => {
-      runtimeRef.bodyA = bodyARef.current;
-      runtimeRef.bodyB = bodyBRef.current;
-    };
-    syncBodies();
-    const id = window.setTimeout(syncBodies, 120);
-    return () => {
-      window.clearTimeout(id);
-      runtimeRef.bodyA = null;
-      runtimeRef.bodyB = null;
-    };
-  }, []);
+    runtimeRef.partySize = partySize;
+    const prev = prevPartySizeRef.current;
+    prevPartySizeRef.current = partySize;
 
-  const teleportPair = (target: [number, number, number]) => {
-    const bA = bodyARef.current;
-    const bB = bodyBRef.current;
-    if (!bA || !bB) return;
+    if (partySize > prev) {
+      // Allow freshly mounted RigidBody one microtask to bind, then snap safely behind tail
+      const timer = window.setTimeout(() => {
+        for (let idx = prev; idx < partySize; idx++) {
+          const b = bodyRefs.current[idx];
+          const anchorIdx = Math.max(0, idx - 1);
+          const anchorPos = runtimeRef.party[anchorIdx].pos;
+          // Offset gently in a spiral beside anchor so spawned teammate stands safely on solid platform
+          const ang = idx * 1.45;
+          const sx = anchorPos.x + Math.cos(ang) * 1.35;
+          const sy = anchorPos.y + 0.35;
+          const sz = anchorPos.z + Math.sin(ang) * 1.35;
+          if (b) {
+            b.setTranslation({ x: sx, y: sy, z: sz }, true);
+            b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          }
+          runtimeRef.party[idx].pos.set(sx, sy, sz);
+          runtimeRef.party[idx].vel.set(0, 0, 0);
+          runtimeRef.party[idx].body = b;
+          aiControllersRef.current[idx].reset();
+          if (idx > 0) {
+            runtimeRef.segments[idx - 1].effectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
+          }
+        }
+        networkTransport.sendLevelEvent({
+          tick: runtimeRef.tick,
+          type: 'party_resize',
+          partySize,
+        });
+      }, 40);
+      return () => window.clearTimeout(timer);
+    } else if (partySize < prev) {
+      for (let idx = partySize; idx < MAX_P; idx++) {
+        runtimeRef.party[idx].body = null;
+        runtimeRef.party[idx].dangling = false;
+        runtimeRef.party[idx].bracing = false;
+      }
+    }
+  }, [partySize]);
 
-    const ax = target[0] - 0.95;
-    const ay = target[1];
-    const az = target[2];
-    const bx = target[0] + 0.95;
-    const by = target[1];
-    const bz = target[2];
+  const teleportParty = (target: [number, number, number]) => {
+    const n = runtimeRef.partySize;
+    for (let i = 0; i < n; i++) {
+      const b = bodyRefs.current[i];
+      // Compact semi-circle / row formation so all 1-4 players spawn safely on any checkpoint
+      const offsetX = n === 1 ? 0 : (i - (n - 1) * 0.5) * 1.25;
+      const offsetZ = (i % 2) * 0.45;
+      const px = target[0] + offsetX;
+      const py = target[1];
+      const pz = target[2] + offsetZ;
 
-    bA.setTranslation({ x: ax, y: ay, z: az }, true);
-    bB.setTranslation({ x: bx, y: by, z: bz }, true);
-    bA.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    bB.setLinvel({ x: 0, y: 0, z: 0 }, true);
-
-    runtimeRef.posA.set(ax, ay, az);
-    runtimeRef.posB.set(bx, by, bz);
-    runtimeRef.velA.set(0, 0, 0);
-    runtimeRef.velB.set(0, 0, 0);
-    coyoteARef.current = PHYSICS.COYOTE_TIME;
-    coyoteBRef.current = PHYSICS.COYOTE_TIME;
-    jumpBufARef.current = 0;
-    jumpBufBRef.current = 0;
-    prevGroundedARef.current = true;
-    aiRef.current.reset();
+      if (b) {
+        b.setTranslation({ x: px, y: py, z: pz }, true);
+        b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      }
+      runtimeRef.party[i].pos.set(px, py, pz);
+      runtimeRef.party[i].vel.set(0, 0, 0);
+      runtimeRef.party[i].grounded = true;
+      runtimeRef.party[i].dangling = false;
+      runtimeRef.party[i].bracing = false;
+      coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
+      jumpBufRef.current[i] = 0;
+      prevGroundedRef.current[i] = true;
+      aiControllersRef.current[i].reset();
+    }
+    for (let s = 0; s < MAX_P - 1; s++) {
+      runtimeRef.segments[s].effectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
+      runtimeRef.segments[s].tension = 0;
+      runtimeRef.segments[s].winchingBy = null;
+    }
   };
 
+  // Keyboard & Right Mouse Button (RMB) Active Winch bindings
   useEffect(() => {
     const unlockAudio = () => soundEngine.unlock();
+
+    const onMouseDown = (e: MouseEvent) => {
+      soundEngine.unlock();
+      if (e.button === 2) {
+        rmbHeldRef.current = true;
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 2) {
+        rmbHeldRef.current = false;
+      }
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       soundEngine.unlock();
@@ -151,27 +198,41 @@ export function PlayerController() {
       }
 
       if (!e.repeat) {
+        const s = useGameStore.getState();
+        const leadIdx = Math.min(s.activeLeadIndex, s.partySize - 1);
         if (code === 'Space') {
-          jumpBufARef.current = PHYSICS.JUMP_BUFFER_TIME;
+          jumpBufRef.current[leadIdx] = PHYSICS.JUMP_BUFFER_TIME;
         }
         if (code === 'Enter' || code === 'ShiftRight' || code === 'Numpad0') {
-          jumpBufBRef.current = PHYSICS.JUMP_BUFFER_TIME;
+          const p2Idx = leadIdx === 0 ? 1 : 0;
+          if (p2Idx < s.partySize) {
+            jumpBufRef.current[p2Idx] = PHYSICS.JUMP_BUFFER_TIME;
+          }
+        }
+        if (code === 'KeyQ') {
+          s.cycleLeadMember();
+        }
+        if (code === 'BracketRight' || code === 'Equal') {
+          s.addPartyMember();
+        }
+        if (code === 'BracketLeft' || code === 'Minus') {
+          s.removePartyMember();
         }
         if (code === 'KeyR') {
-          useGameStore.getState().triggerReset(e.shiftKey);
+          s.triggerReset(e.shiftKey);
         }
         if (code === 'KeyH') {
-          useGameStore.getState().toggleHelp();
+          s.toggleHelp();
         }
         if (code === 'KeyM') {
-          useGameStore.getState().toggleMuted();
+          s.toggleMuted();
         }
-        // Digit 1..8 quick checkpoint jump when Casual Checkpoints mode is active
-        if (code.startsWith('Digit') && useGameStore.getState().casualCheckpoints) {
+        // Digit 1..9 quick jump to main biome checkpoints when Casual Checkpoints is ON
+        if (code.startsWith('Digit') && s.casualCheckpoints) {
           const idx = Number.parseInt(code.slice(5), 10) - 1;
           const cp = CHECKPOINT_LIST[idx];
           if (cp) {
-            useGameStore.getState().requestWarp(cp.spawnPos, cp.label, cp.id);
+            s.requestWarp(cp.spawnPos, cp.label, cp.id);
           }
         }
       }
@@ -181,24 +242,34 @@ export function PlayerController() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
+      const s = useGameStore.getState();
+      const leadIdx = Math.min(s.activeLeadIndex, s.partySize - 1);
       if (e.code === 'Space') {
-        jumpCutPendingARef.current = true;
+        jumpCutRef.current[leadIdx] = true;
       }
       if (e.code === 'Enter' || e.code === 'ShiftRight' || e.code === 'Numpad0') {
-        jumpCutPendingBRef.current = true;
+        const p2Idx = leadIdx === 0 ? 1 : 0;
+        if (p2Idx < s.partySize) {
+          jumpCutRef.current[p2Idx] = true;
+        }
       }
     };
 
     const onBlur = () => {
       keysRef.current.clear();
+      rmbHeldRef.current = false;
     };
 
     window.addEventListener('pointerdown', unlockAudio);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
@@ -211,17 +282,16 @@ export function PlayerController() {
         const s = useGameStore.getState();
         return {
           altitude: s.altitude,
-          altitudeA: s.altitudeA,
-          altitudeB: s.altitudeB,
           zone: s.zone,
+          partySize: s.partySize,
+          activeLeadIndex: s.activeLeadIndex,
           controlMode: s.controlMode,
           casualCheckpoints: s.casualCheckpoints,
-          chainDistance: runtimeRef.chainDistance,
-          chainTension: runtimeRef.chainTension,
-          groundedA: runtimeRef.groundedA,
-          groundedB: runtimeRef.groundedB,
-          posA: [runtimeRef.posA.x, runtimeRef.posA.y, runtimeRef.posA.z],
-          posB: [runtimeRef.posB.x, runtimeRef.posB.y, runtimeRef.posB.z],
+          endlessMode: s.endlessMode,
+          chainDistance: runtimeRef.maxChainDistance,
+          chainTension: runtimeRef.maxChainTension,
+          anyDangling: runtimeRef.anyDangling,
+          activeWinching: runtimeRef.activeWinching,
           checkpoints: CHECKPOINT_LIST,
         };
       },
@@ -234,6 +304,7 @@ export function PlayerController() {
       warpToPos: (x: number, y: number, z: number) => {
         useGameStore.getState().requestWarp([x, y, z]);
       },
+      setPartySize: (size: number) => useGameStore.getState().setPartySize(size),
       toggleMode: () => useGameStore.getState().toggleControlMode(),
       reset: (hard = false) => useGameStore.getState().triggerReset(hard),
     };
@@ -246,14 +317,11 @@ export function PlayerController() {
     const startY = pos.y - 0.34;
     const maxToi = 0.63;
     const dir = { x: 0, y: -1, z: 0 };
-
     for (let i = 0; i < FOOT_RAY_OFFSETS.length; i++) {
       const [ox, oz] = FOOT_RAY_OFFSETS[i];
       const ray = new rapier.Ray({ x: pos.x + ox, y: startY, z: pos.z + oz }, dir);
       const hit = world.castRay(ray, maxToi, true, undefined, undefined, undefined, selfBody);
-      if (hit && hit.timeOfImpact <= maxToi) {
-        return true;
-      }
+      if (hit && hit.timeOfImpact <= maxToi) return true;
     }
     return false;
   };
@@ -269,8 +337,7 @@ export function PlayerController() {
       { x: pos.x + dirX * dist, y: pos.y - 0.08, z: pos.z + dirZ * dist },
       { x: 0, y: -1, z: 0 }
     );
-    const hit = world.castRay(ray, 2.4, true, undefined, undefined, undefined, selfBody);
-    return hit !== null;
+    return world.castRay(ray, 2.4, true, undefined, undefined, undefined, selfBody) !== null;
   };
 
   const isInUpdraft = (pos: THREE.Vector3): boolean => {
@@ -278,9 +345,7 @@ export function PlayerController() {
       if (pos.y >= up.baseY - 0.6 && pos.y <= up.baseY + up.height + 1.6) {
         const dx = pos.x - up.center.x;
         const dz = pos.z - up.center.z;
-        if (dx * dx + dz * dz <= up.radius * up.radius) {
-          return true;
-        }
+        if (dx * dx + dz * dz <= up.radius * up.radius) return true;
       }
     }
     return false;
@@ -317,11 +382,7 @@ export function PlayerController() {
     return false;
   };
 
-  const applyMovingPlatformCarry = (
-    body: RapierRigidBody,
-    pos: THREE.Vector3,
-    grounded: boolean
-  ) => {
+  const applyMovingPlatformCarry = (body: RapierRigidBody, pos: THREE.Vector3, grounded: boolean) => {
     if (!grounded) return;
     const footY = pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
     for (const mp of runtimeRef.movingPlatforms.values()) {
@@ -355,23 +416,23 @@ export function PlayerController() {
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.04);
-    const bodyA = bodyARef.current;
-    const bodyB = bodyBRef.current;
-    if (!bodyA || !bodyB) return;
-
-    runtimeRef.bodyA = bodyA;
-    runtimeRef.bodyB = bodyB;
-
     const store = useGameStore.getState();
+    const n = store.partySize;
+    runtimeRef.partySize = n;
 
-    // Handle explicit Reset (`R` / `Shift+R`)
+    // Ensure all active rigidbody references exist
+    for (let i = 0; i < n; i++) {
+      const b = bodyRefs.current[i];
+      if (!b) return;
+      runtimeRef.party[i].body = b;
+    }
+
+    // Handle explicit Reset
     if (store.resetNonce !== handledResetNonceRef.current) {
       handledResetNonceRef.current = store.resetNonce;
       const spawn =
-        store.hardResetRequested || !store.casualCheckpoints
-          ? INITIAL_SPAWN
-          : store.activeCheckpointPos;
-      teleportPair(spawn);
+        store.hardResetRequested || !store.casualCheckpoints ? INITIAL_SPAWN : store.activeCheckpointPos;
+      teleportParty(spawn);
       networkTransport.sendLevelEvent({
         tick: runtimeRef.tick,
         type: 'respawn',
@@ -380,289 +441,314 @@ export function PlayerController() {
       return;
     }
 
-    // Handle Warp request
+    // Handle Warp
     if (store.warpTarget) {
       const target = store.warpTarget;
       store.consumeWarp();
-      teleportPair(target);
+      teleportParty(target);
       return;
     }
 
-    // Freeze simulation input while ESC pause menu is open
     if (store.pauseMenuOpen) {
-      bodyA.setLinvel({ x: 0, y: 0, z: 0 }, true);
-      bodyB.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      for (let i = 0; i < n; i++) {
+        bodyRefs.current[i]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      }
       return;
     }
 
     runtimeRef.tick += 1;
 
-    // 1. Read latest rigidbody poses & velocities
-    const tA = bodyA.translation();
-    const tB = bodyB.translation();
-    const vA = bodyA.linvel();
-    const vB = bodyB.linvel();
-    _posA.set(tA.x, tA.y, tA.z);
-    _posB.set(tB.x, tB.y, tB.z);
-    _velA.set(vA.x, vA.y, vA.z);
-    _velB.set(vB.x, vB.y, vB.z);
-
-    // 2. Ground checks (5-ray downward probe)
-    const groundedA = _velA.y <= 1.2 && probeGround(_posA, bodyA);
-    const groundedB = _velB.y <= 1.2 && probeGround(_posB, bodyB);
-
-    if (groundedA && !prevGroundedARef.current && prevVyARef.current < -3.5) {
-      soundEngine.playLand(prevVyARef.current);
-    }
-    prevGroundedARef.current = groundedA;
-    prevVyARef.current = _velA.y;
-
-    applyMovingPlatformCarry(bodyA, _posA, groundedA);
-    applyMovingPlatformCarry(bodyB, _posB, groundedB);
-    checkCrumbleStep(_posA, groundedA);
-    checkCrumbleStep(_posB, groundedB);
-
-    coyoteARef.current = groundedA ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteARef.current - dt);
-    coyoteBRef.current = groundedB ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteBRef.current - dt);
-    jumpBufARef.current = Math.max(0, jumpBufARef.current - dt);
-    jumpBufBRef.current = Math.max(0, jumpBufBRef.current - dt);
-
-    // 3. Camera-relative movement axes on XZ plane
+    const leadIdx = Math.min(store.activeLeadIndex, n - 1);
+    const localP2Idx = store.controlMode === 'local' && n >= 2 ? (leadIdx === 0 ? 1 : 0) : -1;
     const camYaw = runtimeRef.cameraYaw;
     _forward.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
     _right.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
-
     const keys = keysRef.current;
+    const nowSec = state.clock.elapsedTime;
 
-    const inAX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-    const inAZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
-    _wishA.set(0, 0, 0).addScaledVector(_right, inAX).addScaledVector(_forward, inAZ);
-    if (_wishA.lengthSq() > 1e-4) {
-      _wishA.normalize();
-      runtimeRef.yawA = Math.atan2(_wishA.x, _wishA.z);
+    // 1. Read poses, ground checks, moving platform carry, and crumble triggers for all 1..N members
+    const justJumped = new Array<boolean>(n).fill(false);
+    const wantWinchArr = new Array<boolean>(n).fill(false);
+
+    for (let i = 0; i < n; i++) {
+      const b = bodyRefs.current[i]!;
+      const m = runtimeRef.party[i];
+      const t = b.translation();
+      const v = b.linvel();
+      m.pos.set(t.x, t.y, t.z);
+      m.vel.set(v.x, v.y, v.z);
+
+      const grounded = m.vel.y <= 1.2 && probeGround(m.pos, b);
+      if (i === leadIdx && grounded && !prevGroundedRef.current[i] && prevVyRef.current[i] < -3.5) {
+        soundEngine.playLand(prevVyRef.current[i]);
+      }
+      prevGroundedRef.current[i] = grounded;
+      prevVyRef.current[i] = m.vel.y;
+      m.grounded = grounded;
+
+      applyMovingPlatformCarry(b, m.pos, grounded);
+      checkCrumbleStep(m.pos, grounded);
+
+      coyoteRef.current[i] = grounded ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteRef.current[i] - dt);
+      jumpBufRef.current[i] = Math.max(0, jumpBufRef.current[i] - dt);
     }
 
-    let aJustJumped = false;
-    if (jumpBufARef.current > 0 && coyoteARef.current > 0) {
-      _velA.y = PHYSICS.JUMP_VELOCITY;
-      coyoteARef.current = 0;
-      jumpBufARef.current = 0;
-      jumpCutPendingARef.current = false;
-      aJustJumped = true;
-      soundEngine.playJump();
-    } else if (jumpCutPendingARef.current) {
-      jumpCutPendingARef.current = false;
-      if (_velA.y > 4.5 && !isInUpdraft(_posA)) {
-        _velA.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
+    // Sibling snapshot for AI spacing
+    const siblings = Array.from({ length: n }, (_, i) => ({ id: i, pos: runtimeRef.party[i].pos }));
+
+    // 2. Drive inputs (Lead Player, optional Local P2, and Smart Queued AI for remaining members)
+    const userWinchInput = keys.has('KeyF') || rmbHeldRef.current || keys.has('ShiftLeft') || keys.has('KeyE');
+
+    for (let i = 0; i < n; i++) {
+      const m = runtimeRef.party[i];
+      const b = bodyRefs.current[i]!;
+      let speedScale = 1.0;
+      _wish.set(0, 0, 0);
+
+      if (i === leadIdx) {
+        const inX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+        const inZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+        _wish.addScaledVector(_right, inX).addScaledVector(_forward, inZ);
+        if (_wish.lengthSq() > 1e-4) {
+          _wish.normalize();
+          m.yaw = Math.atan2(_wish.x, _wish.z);
+        }
+        wantWinchArr[i] = userWinchInput;
+      } else if (i === localP2Idx) {
+        const inX = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+        const inZ = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
+        _wish.addScaledVector(_right, inX).addScaledVector(_forward, inZ);
+        if (_wish.lengthSq() > 1e-4) {
+          _wish.normalize();
+          m.yaw = Math.atan2(_wish.x, _wish.z);
+        }
+        wantWinchArr[i] = keys.has('ControlRight');
+      } else {
+        // Follow nearest upstream teammate toward leadIdx in queue order
+        const targetLeaderIdx = i > leadIdx ? i - 1 : i + 1;
+        const leader = runtimeRef.party[targetLeaderIdx];
+        const toLX = leader.pos.x - m.pos.x;
+        const toLZ = leader.pos.z - m.pos.z;
+        const len = Math.hypot(toLX, toLZ) || 1;
+        const gNear = probeAheadAtDist(m.pos, toLX / len, toLZ / len, 0.72, b);
+        const gMid = probeAheadAtDist(m.pos, toLX / len, toLZ / len, 1.4, b);
+
+        // Check if either direct chain neighbor is currently dangling below
+        const neighborDangling =
+          (i > 0 && runtimeRef.party[i - 1].dangling) ||
+          (i < n - 1 && runtimeRef.party[i + 1].dangling);
+
+        const aiOut = aiControllersRef.current[i].update({
+          selfIndex: i,
+          leaderPos: leader.pos,
+          leaderVel: leader.vel,
+          leaderGrounded: leader.grounded,
+          leaderJustJumped: justJumped[targetLeaderIdx],
+          selfPos: m.pos,
+          selfVel: m.vel,
+          selfGrounded: m.grounded,
+          groundNearAhead: gNear,
+          groundMidAhead: gMid,
+          anyNeighborDangling: neighborDangling,
+          siblings,
+          obstacles: runtimeRef.obstaclePosts.values(),
+          dt,
+        });
+
+        _wish.set(aiOut.moveDirX, 0, aiOut.moveDirZ);
+        speedScale = aiOut.speedScale;
+        wantWinchArr[i] = aiOut.wantWinch;
+
+        if (_wish.lengthSq() > 1e-4 && speedScale > 0.05) {
+          m.yaw = Math.atan2(_wish.x, _wish.z);
+        }
+        if (aiOut.wantJump) {
+          jumpBufRef.current[i] = PHYSICS.JUMP_BUFFER_TIME;
+        }
       }
-    }
 
-    let hoistB = false;
-    let speedScaleB = 1.0;
-
-    if (store.controlMode === 'local') {
-      const inBX = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
-      const inBZ = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
-      _wishB.set(0, 0, 0).addScaledVector(_right, inBX).addScaledVector(_forward, inBZ);
-      if (_wishB.lengthSq() > 1e-4) {
-        _wishB.normalize();
-        runtimeRef.yawB = Math.atan2(_wishB.x, _wishB.z);
+      // Jump & Variable Jump Height
+      const inUp = isInUpdraft(m.pos);
+      m.inUpdraft = inUp;
+      if (jumpBufRef.current[i] > 0 && coyoteRef.current[i] > 0) {
+        m.vel.y = PHYSICS.JUMP_VELOCITY;
+        coyoteRef.current[i] = 0;
+        jumpBufRef.current[i] = 0;
+        jumpCutRef.current[i] = false;
+        justJumped[i] = true;
+        if (i === leadIdx) soundEngine.playJump();
+      } else if (jumpCutRef.current[i]) {
+        jumpCutRef.current[i] = false;
+        if ((i === leadIdx || i === localP2Idx) && m.vel.y > 4.5 && !inUp) {
+          m.vel.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
+        }
       }
-      hoistB = keys.has('ControlRight');
-    } else {
-      const toAX = _posA.x - _posB.x;
-      const toAZ = _posA.z - _posB.z;
-      const len = Math.hypot(toAX, toAZ) || 1;
-      const groundNearAhead = probeAheadAtDist(_posB, toAX / len, toAZ / len, 0.75, bodyB);
-      const groundMidAhead = probeAheadAtDist(_posB, toAX / len, toAZ / len, 1.45, bodyB);
 
-      const aiOut = aiRef.current.update({
-        posA: _posA,
-        posB: _posB,
-        velA: _velA,
-        velB: _velB,
-        groundedA,
-        groundedB,
-        aJustJumped,
-        groundNearAheadOfB: groundNearAhead,
-        groundMidAheadOfB: groundMidAhead,
-        obstacles: runtimeRef.obstaclePosts.values(),
-        dt,
-      });
-
-      _wishB.set(aiOut.moveDirX, 0, aiOut.moveDirZ);
-      speedScaleB = aiOut.speedScale;
-      hoistB = aiOut.wantHoist;
-
-      if (_wishB.lengthSq() > 1e-4 && speedScaleB > 0.05) {
-        runtimeRef.yawB = Math.atan2(_wishB.x, _wishB.z);
-      }
-      if (aiOut.wantJump) {
-        jumpBufBRef.current = PHYSICS.JUMP_BUFFER_TIME;
-      }
-    }
-
-    if (jumpBufBRef.current > 0 && coyoteBRef.current > 0) {
-      _velB.y = PHYSICS.JUMP_VELOCITY;
-      coyoteBRef.current = 0;
-      jumpBufBRef.current = 0;
-      jumpCutPendingBRef.current = false;
-    } else if (jumpCutPendingBRef.current) {
-      jumpCutPendingBRef.current = false;
-      if (store.controlMode === 'local' && _velB.y > 4.5 && !isInUpdraft(_posB)) {
-        _velB.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
-      }
-    }
-
-    // 4. Horizontal motion with crisp Air Control
-    const applyHorizontalMotion = (
-      vel: THREE.Vector3,
-      wish: THREE.Vector3,
-      grounded: boolean,
-      maxSpeed: number
-    ) => {
-      const hasInput = wish.lengthSq() > 1e-4 && maxSpeed > 0.01;
-      const targetVx = hasInput ? wish.x * maxSpeed : 0;
-      const targetVz = hasInput ? wish.z * maxSpeed : 0;
-      const rate = grounded
-        ? hasInput
-          ? PHYSICS.GROUND_ACCEL
-          : PHYSICS.GROUND_DECEL
+      // Horizontal acceleration (with strong anti-slip braking when bracing with F / RMB!)
+      const isBracingGround = m.grounded && wantWinchArr[i] && n > 1;
+      const effectiveSpeed = PHYSICS.RUN_SPEED * speedScale * (isBracingGround ? PHYSICS.BRACED_SPEED_MULT : 1.0);
+      const hasInput = _wish.lengthSq() > 1e-4 && effectiveSpeed > 0.01;
+      const targetVx = hasInput ? _wish.x * effectiveSpeed : 0;
+      const targetVz = hasInput ? _wish.z * effectiveSpeed : 0;
+      const rate = m.grounded
+        ? isBracingGround
+          ? PHYSICS.BRACED_GROUND_DECEL
+          : hasInput
+            ? PHYSICS.GROUND_ACCEL
+            : PHYSICS.GROUND_DECEL
         : hasInput
           ? PHYSICS.AIR_ACCEL
           : PHYSICS.AIR_DECEL;
+
       const maxStep = rate * dt;
-      const dvx = targetVx - vel.x;
-      const dvz = targetVz - vel.z;
+      const dvx = targetVx - m.vel.x;
+      const dvz = targetVz - m.vel.z;
       const dvLen = Math.hypot(dvx, dvz);
       if (dvLen <= maxStep) {
-        vel.x = targetVx;
-        vel.z = targetVz;
+        m.vel.x = targetVx;
+        m.vel.z = targetVz;
       } else if (dvLen > 1e-5) {
-        vel.x += (dvx / dvLen) * maxStep;
-        vel.z += (dvz / dvLen) * maxStep;
+        m.vel.x += (dvx / dvLen) * maxStep;
+        m.vel.z += (dvz / dvLen) * maxStep;
       }
-    };
 
-    applyHorizontalMotion(_velA, _wishA, groundedA, PHYSICS.RUN_SPEED);
-    applyHorizontalMotion(_velB, _wishB, groundedB, PHYSICS.RUN_SPEED * speedScaleB);
-
-    // Directional Crosswind Zones (pushes players smoothly sideways!)
-    const inCrosswindA = sampleCrosswind(_posA, _windVec);
-    if (inCrosswindA) {
-      _velA.x += _windVec.x * dt;
-      _velA.z += _windVec.z * dt;
-    }
-    const inCrosswindB = sampleCrosswind(_posB, _windVec);
-    if (inCrosswindB) {
-      _velB.x += _windVec.x * dt;
-      _velB.z += _windVec.z * dt;
-    }
-
-    const speedA = Math.hypot(_velA.x, _velA.z);
-    if (groundedA && speedA > 2.4) {
-      soundEngine.playFootstep(getZoneForAltitude(Math.max(0, _posA.y)));
-    }
-
-    // 5. Snappy Gravity, Updrafts & Elastic Bouncy Mushroom Pads
-    const updraftA = isInUpdraft(_posA);
-    const updraftB = isInUpdraft(_posB);
-
-    const applyVerticalForces = (vel: THREE.Vector3, grounded: boolean, inUpdraft: boolean) => {
-      if (inUpdraft) {
-        const diff = PHYSICS.UPDRAFT_TARGET_VY - vel.y;
-        vel.y += Math.sign(diff) * Math.min(Math.abs(diff), PHYSICS.UPDRAFT_ACCEL * dt);
-        return;
+      // Directional Crosswind push
+      const inCW = sampleCrosswind(m.pos, _windVec);
+      m.inCrosswind = inCW;
+      if (inCW) {
+        const cwScale = isBracingGround ? 0.35 : 1.0;
+        m.vel.x += _windVec.x * dt * cwScale;
+        m.vel.z += _windVec.z * dt * cwScale;
       }
-      if (!grounded) {
-        const gMult = vel.y < 0 ? PHYSICS.FALL_GRAVITY_MULTIPLIER : 1.0;
-        vel.y = Math.max(PHYSICS.MAX_FALL_SPEED, vel.y + PHYSICS.GRAVITY * gMult * dt);
-      } else if (vel.y < -0.5) {
-        vel.y = -0.5;
+
+      // Snappy Gravity & Updraft Wind Lift
+      if (inUp) {
+        const diff = PHYSICS.UPDRAFT_TARGET_VY - m.vel.y;
+        m.vel.y += Math.sign(diff) * Math.min(Math.abs(diff), PHYSICS.UPDRAFT_ACCEL * dt);
+      } else if (!m.grounded) {
+        const gMult = m.vel.y < 0 ? PHYSICS.FALL_GRAVITY_MULTIPLIER : 1.0;
+        m.vel.y = Math.max(PHYSICS.MAX_FALL_SPEED, m.vel.y + PHYSICS.GRAVITY * gMult * dt);
+      } else if (m.vel.y < -0.5) {
+        m.vel.y = -0.5;
       }
-    };
 
-    applyVerticalForces(_velA, groundedA, updraftA);
-    applyVerticalForces(_velB, groundedB, updraftB);
-
-    const nowSec = state.clock.elapsedTime;
-    if (checkBouncePad(_posA, _velA, nowSec)) {
-      coyoteARef.current = 0;
-      soundEngine.playBounce();
-    }
-    if (checkBouncePad(_posB, _velB, nowSec)) {
-      coyoteBRef.current = 0;
-      soundEngine.playBounce();
+      // Elastic Bouncy Mushroom Launch
+      if (checkBouncePad(m.pos, m.vel, nowSec)) {
+        coyoteRef.current[i] = 0;
+        if (i === leadIdx) soundEngine.playBounce();
+      }
     }
 
-    // 6. Soft Player-to-Player Separation (prevents Character A & B body overlap)
-    const sepX = _posB.x - _posA.x;
-    const sepZ = _posB.z - _posA.z;
-    const sepDist = Math.hypot(sepX, sepZ);
+    // 3. Pairwise soft body anti-overlap separation across all party members
     const minBodyDist = PHYSICS.PLAYER_RADIUS * 2.25;
-    if (sepDist < minBodyDist && sepDist > 1e-4 && Math.abs(_posA.y - _posB.y) < 1.35) {
-      const push = (minBodyDist - sepDist) * 8.5 * dt;
-      const nx = sepX / sepDist;
-      const nz = sepZ / sepDist;
-      _velA.x -= nx * push;
-      _velA.z -= nz * push;
-      _velB.x += nx * push;
-      _velB.z += nz * push;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = runtimeRef.party[i];
+        const b = runtimeRef.party[j];
+        if (Math.abs(a.pos.y - b.pos.y) > 1.35) continue;
+        const sx = b.pos.x - a.pos.x;
+        const sz = b.pos.z - a.pos.z;
+        const d = Math.hypot(sx, sz);
+        if (d < minBodyDist && d > 1e-4) {
+          const push = (minBodyDist - d) * 8.0 * dt;
+          const nx = sx / d;
+          const nz = sz / d;
+          a.vel.x -= nx * push;
+          a.vel.z -= nz * push;
+          b.vel.x += nx * push;
+          b.vel.z += nz * push;
+        }
+      }
     }
 
-    // 7. Smooth Physics-Layer Chain Constraint
-    const hoistA = keys.has('ShiftLeft') || keys.has('KeyE');
-    const chainRes = solveChainConstraint({
-      posA: _posA,
-      posB: _posB,
-      velA: _velA,
-      velB: _velB,
-      groundedA,
-      groundedB,
-      hoistA,
-      hoistB,
-      dt,
+    // 4. Multi-Link Iterative PartyChain Constraint & Active F/RMB Winch Solver!
+    const chainInputs: PartyMemberChainInput[] = [];
+    for (let i = 0; i < n; i++) {
+      const m = runtimeRef.party[i];
+      chainInputs.push({ pos: m.pos, vel: m.vel, grounded: m.grounded, wantWinch: wantWinchArr[i] });
+    }
+    const chainRes = solvePartyChainConstraints(chainInputs, runtimeRef.segments, dt);
+
+    // Apply solved velocities, hard position clamps, & sync animation flags
+    let allBelowVoid = true;
+    let anyDeepFall = false;
+    let maxPartyY = -999;
+
+    for (let i = 0; i < n; i++) {
+      const m = runtimeRef.party[i];
+      const b = bodyRefs.current[i]!;
+      m.vel.add(chainRes.deltaVels[i]);
+      b.setLinvel({ x: m.vel.x, y: m.vel.y, z: m.vel.z }, true);
+
+      const fix = chainRes.posFixes[i];
+      if (fix) {
+        b.setTranslation({ x: fix.x, y: fix.y, z: fix.z }, true);
+        m.pos.copy(fix);
+      }
+
+      m.dangling = chainRes.danglingFlags[i];
+      m.bracing = chainRes.bracingFlags[i];
+      m.anim = ((): PlayerAnimState => {
+        if (m.bracing) return 'brace';
+        if (m.dangling) return 'dangle';
+        if (!m.grounded) return m.vel.y > 0.5 ? 'jump' : 'fall';
+        return Math.hypot(m.vel.x, m.vel.z) > 0.4 ? 'run' : 'idle';
+      })();
+
+      if (m.pos.y >= PHYSICS.VOID_RESET_Y) allBelowVoid = false;
+      if (m.pos.y < -32) anyDeepFall = true;
+      if (m.pos.y > maxPartyY) maxPartyY = m.pos.y;
+
+      networkTransport.sendPlayerSnapshot({
+        id: i,
+        tick: runtimeRef.tick,
+        position: { x: m.pos.x, y: m.pos.y, z: m.pos.z },
+        velocity: { x: m.vel.x, y: m.vel.y, z: m.vel.z },
+        yaw: m.yaw,
+        grounded: m.grounded,
+        bracing: m.bracing,
+        animState: m.anim,
+      });
+    }
+
+    runtimeRef.maxChainDistance = chainRes.maxDistance;
+    runtimeRef.maxChainTension = chainRes.maxTension;
+    runtimeRef.anyDangling = chainRes.anyDangling;
+    runtimeRef.activeWinching = chainRes.activeWinching;
+    runtimeRef.hoistingBy = chainRes.hoistingBy;
+    runtimeRef.focusAltitudeY = Math.max(0, runtimeRef.party[leadIdx].pos.y);
+
+    // Broadcast multi-link chain snapshot
+    networkTransport.sendChainSnapshot({
+      tick: runtimeRef.tick,
+      partySize: n,
+      maxTension: chainRes.maxTension,
+      segments: runtimeRef.segments.slice(0, Math.max(0, n - 1)).map((s) => ({
+        fromId: s.fromId,
+        toId: s.toId,
+        distance: s.distance,
+        effectiveLength: s.effectiveLength,
+        tension: s.tension,
+        winchingBy: s.winchingBy,
+      })),
     });
 
-    _velA.add(chainRes.deltaVelA);
-    _velB.add(chainRes.deltaVelB);
-
-    bodyA.setLinvel({ x: _velA.x, y: _velA.y, z: _velA.z }, true);
-    bodyB.setLinvel({ x: _velB.x, y: _velB.y, z: _velB.z }, true);
-
-    if (chainRes.positionFixA) {
-      bodyA.setTranslation(
-        { x: chainRes.positionFixA.x, y: chainRes.positionFixA.y, z: chainRes.positionFixA.z },
-        true
-      );
-      _posA.copy(chainRes.positionFixA);
+    // Audio cues for footsteps, chain winch strain & altitude wind
+    const lead = runtimeRef.party[leadIdx];
+    const leadSpeed = Math.hypot(lead.vel.x, lead.vel.z);
+    if (lead.grounded && leadSpeed > 2.4 && !lead.bracing) {
+      soundEngine.playFootstep(getZoneForAltitude(Math.max(0, lead.pos.y)));
     }
-    if (chainRes.positionFixB) {
-      bodyB.setTranslation(
-        { x: chainRes.positionFixB.x, y: chainRes.positionFixB.y, z: chainRes.positionFixB.z },
-        true
-      );
-      _posB.copy(chainRes.positionFixB);
+    if (chainRes.maxTension > 0.56 || chainRes.activeWinching) {
+      soundEngine.playChainTension(chainRes.maxTension, chainRes.activeWinching);
     }
+    const anyUpdraft = runtimeRef.party.slice(0, n).some((m) => m.inUpdraft);
+    soundEngine.updateAmbience(Math.max(0, lead.pos.y), leadSpeed + (lead.inCrosswind ? 4.5 : 0), anyUpdraft);
 
-    if (chainRes.tension > 0.56 || chainRes.hoistingBy) {
-      soundEngine.playChainTension(chainRes.tension, Boolean(chainRes.hoistingBy));
-    }
-
-    soundEngine.updateAmbience(
-      Math.max(0, _posA.y),
-      speedA + (inCrosswindA ? 4.5 : 0),
-      updraftA || updraftB
-    );
-
-    // 8. Void auto-recovery
-    if (
-      (_posA.y < PHYSICS.VOID_RESET_Y && _posB.y < PHYSICS.VOID_RESET_Y) ||
-      _posA.y < -28 ||
-      _posB.y < -28
-    ) {
+    // 5. Void fall auto-recovery
+    if (allBelowVoid || anyDeepFall) {
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
-      teleportPair(spawn);
+      teleportParty(spawn);
       store.showToast(
         store.casualCheckpoints
           ? `坠入云海，已返回 ${store.activeCheckpointLabel}`
@@ -671,84 +757,36 @@ export function PlayerController() {
       return;
     }
 
-    // 9. Sync high-frequency runtimeRef
-    const deriveAnim = (grounded: boolean, vel: THREE.Vector3, dangling: boolean): PlayerAnimState => {
-      if (dangling) return 'dangle';
-      if (!grounded) return vel.y > 0.5 ? 'jump' : 'fall';
-      return Math.hypot(vel.x, vel.z) > 0.4 ? 'run' : 'idle';
-    };
-
-    runtimeRef.posA.copy(_posA);
-    runtimeRef.posB.copy(_posB);
-    runtimeRef.velA.copy(_velA);
-    runtimeRef.velB.copy(_velB);
-    runtimeRef.groundedA = groundedA;
-    runtimeRef.groundedB = groundedB;
-    runtimeRef.inUpdraftA = updraftA;
-    runtimeRef.inUpdraftB = updraftB;
-    runtimeRef.inCrosswindA = inCrosswindA;
-    runtimeRef.inCrosswindB = inCrosswindB;
-    runtimeRef.danglingA = chainRes.danglingA;
-    runtimeRef.danglingB = chainRes.danglingB;
-    runtimeRef.animA = deriveAnim(groundedA, _velA, chainRes.danglingA);
-    runtimeRef.animB = deriveAnim(groundedB, _velB, chainRes.danglingB);
-    runtimeRef.chainDistance = chainRes.distance;
-    runtimeRef.chainTension = chainRes.tension;
-    runtimeRef.hoistingBy = chainRes.hoistingBy;
-
-    // 10. Broadcast network snapshots
-    networkTransport.sendPlayerSnapshot({
-      id: 'A',
-      tick: runtimeRef.tick,
-      position: { x: _posA.x, y: _posA.y, z: _posA.z },
-      velocity: { x: _velA.x, y: _velA.y, z: _velA.z },
-      yaw: runtimeRef.yawA,
-      grounded: groundedA,
-      animState: runtimeRef.animA,
-    });
-    networkTransport.sendPlayerSnapshot({
-      id: 'B',
-      tick: runtimeRef.tick,
-      position: { x: _posB.x, y: _posB.y, z: _posB.z },
-      velocity: { x: _velB.x, y: _velB.y, z: _velB.z },
-      yaw: runtimeRef.yawB,
-      grounded: groundedB,
-      animState: runtimeRef.animB,
-    });
-    networkTransport.sendChainSnapshot({
-      tick: runtimeRef.tick,
-      distance: chainRes.distance,
-      tension: chainRes.tension,
-      hoistingBy: chainRes.hoistingBy,
-    });
-
-    // 11. Checkpoint & Summit detection + 15Hz HUD telemetry
+    // 6. 15Hz HUD telemetry & Checkpoint/Summit detection
     hudAccumRef.current += dt;
     if (hudAccumRef.current >= 0.066) {
       const stepDt = hudAccumRef.current;
       hudAccumRef.current = 0;
 
-      const footAltA = _posA.y - PHYSICS.PLAYER_FOOT_OFFSET;
-      const footAltB = _posB.y - PHYSICS.PLAYER_FOOT_OFFSET;
-
+      const highestFootAlt = Math.max(0, maxPartyY - PHYSICS.PLAYER_FOOT_OFFSET);
       store.updateTelemetry({
-        altitudeA: footAltA,
-        altitudeB: footAltB,
-        chainDistance: chainRes.distance,
-        chainTension: chainRes.tension,
+        altitude: highestFootAlt,
+        chainDistance: chainRes.maxDistance,
+        chainEffectiveLength: chainRes.minEffectiveLength,
+        chainTension: chainRes.maxTension,
+        anyDangling: chainRes.anyDangling,
+        activeWinching: chainRes.activeWinching,
         hoistingBy: chainRes.hoistingBy,
         dt: stepDt,
       });
 
       for (const cp of CHECKPOINT_LIST) {
         if (cp.id === 'start') continue;
-        const nearA =
-          Math.hypot(_posA.x - cp.spawnPos[0], _posA.z - cp.spawnPos[2]) < 5.2 &&
-          Math.abs(footAltA - cp.altitude) < 2.8;
-        const nearB =
-          Math.hypot(_posB.x - cp.spawnPos[0], _posB.z - cp.spawnPos[2]) < 5.2 &&
-          Math.abs(footAltB - cp.altitude) < 2.8;
-        if (nearA || nearB) {
+        let touched = false;
+        for (let i = 0; i < n; i++) {
+          const mp = runtimeRef.party[i].pos;
+          const footY = mp.y - PHYSICS.PLAYER_FOOT_OFFSET;
+          if (Math.hypot(mp.x - cp.spawnPos[0], mp.z - cp.spawnPos[2]) < 5.2 && Math.abs(footY - cp.altitude) < 2.8) {
+            touched = true;
+            break;
+          }
+        }
+        if (touched) {
           if (cp.id === 'summit') {
             if (!store.summitReached) {
               store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
@@ -777,44 +815,29 @@ export function PlayerController() {
   });
 
   return (
-    <group name="players-root">
-      {/* Player A Capsule RigidBody with CCD enabled */}
-      <RigidBody
-        ref={bodyARef}
-        type="dynamic"
-        ccd
-        position={[INITIAL_SPAWN[0] - 0.95, INITIAL_SPAWN[1], INITIAL_SPAWN[2]]}
-        lockRotations
-        gravityScale={0}
-        linearDamping={0.12}
-        colliders={false}
-        userData={{ playerId: 'A' }}
-      >
-        <CapsuleCollider
-          args={[PHYSICS.PLAYER_HALF_HEIGHT, PHYSICS.PLAYER_RADIUS]}
-          friction={0}
-          restitution={0}
-        />
-      </RigidBody>
-
-      {/* Player B Capsule RigidBody with CCD enabled */}
-      <RigidBody
-        ref={bodyBRef}
-        type="dynamic"
-        ccd
-        position={[INITIAL_SPAWN[0] + 0.95, INITIAL_SPAWN[1], INITIAL_SPAWN[2]]}
-        lockRotations
-        gravityScale={0}
-        linearDamping={0.12}
-        colliders={false}
-        userData={{ playerId: 'B' }}
-      >
-        <CapsuleCollider
-          args={[PHYSICS.PLAYER_HALF_HEIGHT, PHYSICS.PLAYER_RADIUS]}
-          friction={0}
-          restitution={0}
-        />
-      </RigidBody>
+    <group name="party-rigidbodies">
+      {Array.from({ length: partySize }, (_, idx) => (
+        <RigidBody
+          key={idx}
+          ref={(el) => {
+            bodyRefs.current[idx] = el;
+          }}
+          type="dynamic"
+          ccd
+          position={[INITIAL_SPAWN[0] + (idx - 0.5) * 1.4, INITIAL_SPAWN[1], INITIAL_SPAWN[2] + (idx % 2) * 0.4]}
+          lockRotations
+          gravityScale={0}
+          linearDamping={0.12}
+          colliders={false}
+          userData={{ playerId: idx }}
+        >
+          <CapsuleCollider
+            args={[PHYSICS.PLAYER_HALF_HEIGHT, PHYSICS.PLAYER_RADIUS]}
+            friction={0}
+            restitution={0}
+          />
+        </RigidBody>
+      ))}
     </group>
   );
 }

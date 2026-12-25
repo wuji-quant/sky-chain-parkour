@@ -124,9 +124,9 @@ class ProceduralSoundEngine {
   updateAmbience(altitude: number, speed: number, inUpdraft: boolean): void {
     if (!this.ctx || !this.windFilter || !this.windGain || !this.updraftGain || !this.updraftFilter) return;
     const now = this.ctx.currentTime;
-    const altNorm = Math.min(1, Math.max(0, altitude / 155));
-    const targetFreq = 260 + altNorm * 520 + Math.min(speed * 18, 160);
-    const targetGain = 0.055 + altNorm * 0.085 + Math.min(speed * 0.004, 0.04);
+    const altNorm = Math.min(1, Math.max(0, altitude / 660));
+    const targetFreq = 260 + altNorm * 560 + Math.min(speed * 18, 160);
+    const targetGain = 0.055 + altNorm * 0.09 + Math.min(speed * 0.004, 0.04);
 
     this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.25);
     this.windGain.gain.setTargetAtTime(targetGain, now, 0.25);
@@ -146,33 +146,30 @@ class ProceduralSoundEngine {
     const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
 
-    if (zone === 'forest') {
-      // Soft lush grass rustle
+    if (zone === 'tundra') {
       filter.type = 'bandpass';
       filter.frequency.value = 1100 + Math.random() * 350;
       filter.Q.value = 0.9;
       gain.gain.setValueAtTime(0.08, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-    } else if (zone === 'ruins') {
-      // Crisp ancient stone step
-      filter.type = 'highpass';
-      filter.frequency.value = 680 + Math.random() * 240;
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    } else if (zone === 'gale') {
-      // Gritty windswept cliff gravel & timber step
+    } else if (zone === 'snowpeak') {
+      // Crisp alpine snow crunch
       filter.type = 'bandpass';
-      filter.frequency.value = 920 + Math.random() * 280;
-      filter.Q.value = 1.4;
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
-    } else {
-      // Bright marble temple footstep
+      filter.frequency.value = 2100 + Math.random() * 420;
+      filter.Q.value = 0.85;
+      gain.gain.setValueAtTime(0.085, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    } else if (zone === 'celestial') {
       filter.type = 'bandpass';
       filter.frequency.value = 1650 + Math.random() * 300;
       filter.Q.value = 2.2;
       gain.gain.setValueAtTime(0.08, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    } else {
+      filter.type = 'highpass';
+      filter.frequency.value = 720 + Math.random() * 260;
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
     }
 
     src.connect(filter);
@@ -233,24 +230,27 @@ class ProceduralSoundEngine {
   playChainTension(tension: number, hoisting: boolean): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    const minInterval = hoisting ? 0.16 : 0.24;
+    const minInterval = hoisting ? 0.13 : 0.24;
     if (now - this.lastChainSoundTime < minInterval) return;
     this.lastChainSoundTime = now;
 
-    // Metallic FM clink harmonic (authentic forged iron ring!)
-    const baseFreq = (hoisting ? 1480 : 1120) + tension * 520 + (Math.random() - 0.5) * 140;
+    // Metallic FM clink + taut winch ratchet harmonics
+    const baseFreq = (hoisting ? 1320 : 1120) + tension * 560 + (Math.random() - 0.5) * 140;
     const osc1 = this.ctx.createOscillator();
     const osc2 = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 
-    osc1.type = 'triangle';
+    osc1.type = hoisting ? 'sawtooth' : 'triangle';
     osc2.type = 'sine';
     osc1.frequency.setValueAtTime(baseFreq, now);
-    osc2.frequency.setValueAtTime(baseFreq * 2.41, now); // inharmonic metallic overtone
+    if (hoisting) {
+      osc1.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.09);
+    }
+    osc2.frequency.setValueAtTime(baseFreq * 2.41, now);
 
     const vol = Math.min(0.11, 0.03 + tension * 0.08);
     gain.gain.setValueAtTime(vol, now);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + (hoisting ? 0.11 : 0.14));
 
     osc1.connect(gain);
     osc2.connect(gain);

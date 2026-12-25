@@ -4,8 +4,8 @@ export interface Vec3Tuple {
   z: number;
 }
 
-export type PlayerId = 'A' | 'B';
-export type PlayerAnimState = 'idle' | 'run' | 'jump' | 'fall' | 'dangle';
+export type PlayerId = number; // 0..3 dynamic party index
+export type PlayerAnimState = 'idle' | 'run' | 'jump' | 'fall' | 'dangle' | 'brace';
 
 export interface PlayerStateSnapshot {
   id: PlayerId;
@@ -14,22 +14,33 @@ export interface PlayerStateSnapshot {
   velocity: Vec3Tuple;
   yaw: number;
   grounded: boolean;
+  bracing: boolean;
   animState: PlayerAnimState;
+}
+
+export interface ChainSegmentSnapshot {
+  fromId: PlayerId;
+  toId: PlayerId;
+  distance: number;
+  effectiveLength: number;
+  tension: number;
+  winchingBy: PlayerId | null;
 }
 
 export interface ChainStateSnapshot {
   tick: number;
-  distance: number;
-  tension: number;
-  hoistingBy: PlayerId | null;
+  partySize: number;
+  maxTension: number;
+  segments: ChainSegmentSnapshot[];
 }
 
 export interface LevelEventPacket {
   tick: number;
-  type: 'crumble_trigger' | 'checkpoint_activate' | 'summit_reached' | 'respawn';
+  type: 'crumble_trigger' | 'checkpoint_activate' | 'summit_reached' | 'respawn' | 'party_resize';
   platformId?: string;
   checkpointId?: string;
   altitude?: number;
+  partySize?: number;
 }
 
 export type NetworkEnvelope =
@@ -38,8 +49,7 @@ export type NetworkEnvelope =
   | { kind: 'event'; payload: LevelEventPacket };
 
 /**
- * Clean transport interface reserved for future WebRTC / WebSocket co-op sync.
- * Physics & rendering read/write through standardized snapshots without coupling to transport.
+ * Clean transport interface reserved for future WebRTC / WebSocket co-op sync (1-4+ players).
  */
 export interface INetworkTransport {
   readonly mode: 'offline' | 'host' | 'client';
@@ -48,8 +58,7 @@ export interface INetworkTransport {
   sendLevelEvent(event: LevelEventPacket): void;
   subscribe(handler: (envelope: NetworkEnvelope) => void): () => void;
   getLatestSnapshots(): {
-    A: PlayerStateSnapshot | null;
-    B: PlayerStateSnapshot | null;
+    players: Map<PlayerId, PlayerStateSnapshot>;
     chain: ChainStateSnapshot | null;
   };
 }
@@ -57,13 +66,11 @@ export interface INetworkTransport {
 class LocalLoopbackTransport implements INetworkTransport {
   readonly mode = 'offline' as const;
   private listeners = new Set<(envelope: NetworkEnvelope) => void>();
-  private latestA: PlayerStateSnapshot | null = null;
-  private latestB: PlayerStateSnapshot | null = null;
+  private latestPlayers = new Map<PlayerId, PlayerStateSnapshot>();
   private latestChain: ChainStateSnapshot | null = null;
 
   sendPlayerSnapshot(snapshot: PlayerStateSnapshot): void {
-    if (snapshot.id === 'A') this.latestA = snapshot;
-    else this.latestB = snapshot;
+    this.latestPlayers.set(snapshot.id, snapshot);
     if (this.listeners.size > 0) {
       this.emit({ kind: 'player', payload: snapshot });
     }
@@ -91,8 +98,7 @@ class LocalLoopbackTransport implements INetworkTransport {
 
   getLatestSnapshots() {
     return {
-      A: this.latestA,
-      B: this.latestB,
+      players: this.latestPlayers,
       chain: this.latestChain,
     };
   }

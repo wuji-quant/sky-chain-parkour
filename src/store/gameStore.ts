@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import type { RapierRigidBody } from '@react-three/rapier';
 import { create } from 'zustand';
-import { AltitudeZone, getZoneForAltitude } from '../physics/constants';
+import { AltitudeZone, getZoneForAltitude, PHYSICS } from '../physics/constants';
 import { PlayerAnimState, PlayerId } from '../network/syncProtocol';
 
-const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v2';
+const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v3';
 const SENSITIVITY_KEY = 'skychain_mouse_sens_v2';
 
 function loadNumber(key: string, fallback: number, min: number, max: number): number {
@@ -73,36 +73,75 @@ export interface ObstaclePostRuntime {
   radius: number;
 }
 
+export interface PartyMemberRuntime {
+  id: number;
+  body: RapierRigidBody | null;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  grounded: boolean;
+  bracing: boolean;
+  dangling: boolean;
+  inUpdraft: boolean;
+  inCrosswind: boolean;
+  anim: PlayerAnimState;
+}
+
+export interface ChainSegmentRuntime {
+  fromId: number;
+  toId: number;
+  distance: number;
+  effectiveLength: number;
+  tension: number;
+  winchingBy: number | null;
+}
+
+function createInitialParty(): PartyMemberRuntime[] {
+  return Array.from({ length: PHYSICS.MAX_PARTY_SIZE }, (_, idx) => ({
+    id: idx,
+    body: null,
+    pos: new THREE.Vector3((idx - 0.5) * 1.65, 1.85, 0.8),
+    vel: new THREE.Vector3(),
+    yaw: Math.PI,
+    grounded: true,
+    bracing: false,
+    dangling: false,
+    inUpdraft: false,
+    inCrosswind: false,
+    anim: 'idle' as PlayerAnimState,
+  }));
+}
+
+function createInitialSegments(): ChainSegmentRuntime[] {
+  return Array.from({ length: PHYSICS.MAX_PARTY_SIZE - 1 }, (_, idx) => ({
+    fromId: idx,
+    toId: idx + 1,
+    distance: 1.65,
+    effectiveLength: PHYSICS.CHAIN_MAX_LENGTH,
+    tension: 0,
+    winchingBy: null,
+  }));
+}
+
 /**
  * High-frequency mutable state updated inside R3F's 60Hz loop.
- * Never triggers React DOM re-renders directly.
+ * Supports 1-4 dynamic chained party members without React re-render overhead.
  */
 export const runtimeRef = {
   tick: 0,
-  bodyA: null as RapierRigidBody | null,
-  bodyB: null as RapierRigidBody | null,
-  posA: new THREE.Vector3(-0.95, 1.85, 0),
-  posB: new THREE.Vector3(0.95, 1.85, 0),
-  velA: new THREE.Vector3(),
-  velB: new THREE.Vector3(),
-  yawA: Math.PI,
-  yawB: Math.PI,
-  groundedA: true,
-  groundedB: true,
-  animA: 'idle' as PlayerAnimState,
-  animB: 'idle' as PlayerAnimState,
-  inUpdraftA: false,
-  inUpdraftB: false,
-  inCrosswindA: false,
-  inCrosswindB: false,
-  danglingA: false,
-  danglingB: false,
-  chainDistance: 1.9,
-  chainTension: 0,
+  partySize: 2,
+  activeLeadIndex: 0,
+  party: createInitialParty(),
+  segments: createInitialSegments(),
+  maxChainDistance: 1.65,
+  maxChainTension: 0,
+  anyDangling: false,
+  activeWinching: false,
   hoistingBy: null as PlayerId | null,
+  focusAltitudeY: 0,
   cameraYaw: 0,
   cameraPitch: 0.28,
-  cameraDistance: 8.0,
+  cameraDistance: 8.2,
   mouseSensitivity: typeof window !== 'undefined' ? loadNumber(SENSITIVITY_KEY, 1.0, 0.25, 2.5) : 1.0,
   movingPlatforms: new Map<string, MovingPlatformRuntime>(),
   updraftVolumes: new Map<string, UpdraftVolumeRuntime>(),
@@ -112,20 +151,28 @@ export const runtimeRef = {
   obstaclePosts: new Map<string, ObstaclePostRuntime>(),
 };
 
+export const INITIAL_SPAWN: [number, number, number] = [0, 1.85, 0.8];
+
 export interface GameState {
   altitude: number;
-  altitudeA: number;
-  altitudeB: number;
   bestAltitude: number;
   zone: AltitudeZone;
+  activeChunkIdx: number;
+  partySize: number; // 1..4
+  activeLeadIndex: number; // 0..partySize-1
   controlMode: 'ai' | 'local';
   casualCheckpoints: boolean;
+  endlessMode: boolean;
+  endlessChunksGenerated: number;
   activeCheckpointId: string;
   activeCheckpointLabel: string;
   activeCheckpointPos: [number, number, number];
   unlockedCheckpoints: string[];
   chainDistance: number;
+  chainEffectiveLength: number;
   chainTension: number;
+  anyDangling: boolean;
+  activeWinching: boolean;
   hoistingBy: PlayerId | null;
   summitReached: boolean;
   summitTimeSec: number | null;
@@ -144,15 +191,22 @@ export interface GameState {
   warpTarget: [number, number, number] | null;
 
   updateTelemetry: (data: {
-    altitudeA: number;
-    altitudeB: number;
+    altitude: number;
     chainDistance: number;
+    chainEffectiveLength: number;
     chainTension: number;
+    anyDangling: boolean;
+    activeWinching: boolean;
     hoistingBy: PlayerId | null;
     dt: number;
   }) => void;
+  addPartyMember: () => void;
+  removePartyMember: () => void;
+  setPartySize: (size: number) => void;
+  cycleLeadMember: () => void;
   toggleControlMode: () => void;
   toggleCasualCheckpoints: () => void;
+  toggleEndlessMode: () => void;
   activateCheckpoint: (id: string, pos: [number, number, number], label: string) => void;
   triggerReset: (hard?: boolean) => void;
   requestWarp: (pos: [number, number, number], label?: string, checkpointId?: string) => void;
@@ -168,22 +222,26 @@ export interface GameState {
   clearToast: () => void;
 }
 
-export const INITIAL_SPAWN: [number, number, number] = [0, 1.85, 0.8];
-
 export const useGameStore = create<GameState>((set, get) => ({
   altitude: 0,
-  altitudeA: 0,
-  altitudeB: 0,
-  bestAltitude: typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 999) : 0,
-  zone: 'forest',
+  bestAltitude: typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 9999) : 0,
+  zone: 'tundra',
+  activeChunkIdx: 0,
+  partySize: 2,
+  activeLeadIndex: 0,
   controlMode: 'ai',
   casualCheckpoints: true,
+  endlessMode: false,
+  endlessChunksGenerated: 0,
   activeCheckpointId: 'start',
-  activeCheckpointLabel: '起始草坪浮岛 (0m)',
+  activeCheckpointLabel: '云海苔原起点 (0m)',
   activeCheckpointPos: INITIAL_SPAWN,
   unlockedCheckpoints: ['start'],
-  chainDistance: 1.9,
+  chainDistance: 1.65,
+  chainEffectiveLength: PHYSICS.CHAIN_MAX_LENGTH,
   chainTension: 0,
+  anyDangling: false,
+  activeWinching: false,
   hoistingBy: null,
   summitReached: false,
   summitTimeSec: null,
@@ -201,39 +259,124 @@ export const useGameStore = create<GameState>((set, get) => ({
   hardResetRequested: false,
   warpTarget: null,
 
-  updateTelemetry: ({ altitudeA, altitudeB, chainDistance, chainTension, hoistingBy, dt }) => {
+  updateTelemetry: ({
+    altitude,
+    chainDistance,
+    chainEffectiveLength,
+    chainTension,
+    anyDangling,
+    activeWinching,
+    hoistingBy,
+    dt,
+  }) => {
     const prev = get();
-    const clampedA = Math.max(0, altitudeA);
-    const clampedB = Math.max(0, altitudeB);
-    const currentAlt = Math.max(clampedA, clampedB);
+    const clampedAlt = Math.max(0, altitude);
     let nextBest = prev.bestAltitude;
-    if (currentAlt > nextBest + 0.05) {
-      nextBest = currentAlt;
+    if (clampedAlt > nextBest + 0.05) {
+      nextBest = clampedAlt;
       saveNumber(BEST_ALTITUDE_KEY, nextBest);
     }
-    const nextZone = getZoneForAltitude(currentAlt);
+    const nextZone = getZoneForAltitude(clampedAlt);
+    const nextChunk = Math.max(0, Math.floor(clampedAlt / PHYSICS.CHUNK_HEIGHT));
+
+    // In Endless Mode, auto-expand procedural tower chunks well ahead of the player
+    let nextEndlessChunks = prev.endlessChunksGenerated;
+    if (prev.endlessMode && clampedAlt > PHYSICS.SUMMIT_ALTITUDE - 90) {
+      const needed = Math.max(2, Math.ceil((clampedAlt - PHYSICS.SUMMIT_ALTITUDE + 160) / 52));
+      if (needed > nextEndlessChunks) {
+        nextEndlessChunks = needed;
+      }
+    }
+
     set({
-      altitude: currentAlt,
-      altitudeA: clampedA,
-      altitudeB: clampedB,
+      altitude: clampedAlt,
       bestAltitude: nextBest,
       zone: nextZone,
+      activeChunkIdx: nextChunk,
+      endlessChunksGenerated: nextEndlessChunks,
       chainDistance,
+      chainEffectiveLength,
       chainTension,
+      anyDangling,
+      activeWinching,
       hoistingBy,
-      elapsedSec: prev.summitReached || prev.pauseMenuOpen ? prev.elapsedSec : prev.elapsedSec + dt,
+      elapsedSec: prev.pauseMenuOpen ? prev.elapsedSec : prev.elapsedSec + dt,
     });
   },
 
+  addPartyMember: () => {
+    const s = get();
+    if (s.partySize >= PHYSICS.MAX_PARTY_SIZE) {
+      s.showToast(`队伍已达上限 (${PHYSICS.MAX_PARTY_SIZE} 人串链)`);
+      return;
+    }
+    const next = s.partySize + 1;
+    runtimeRef.partySize = next;
+    set((prev) => ({
+      partySize: next,
+      toastMessage: `已增加队友：当前 ${next} 人串链爬升`,
+      toastNonce: prev.toastNonce + 1,
+    }));
+  },
+
+  removePartyMember: () => {
+    const s = get();
+    if (s.partySize <= 1) {
+      s.showToast('当前已为 1 人独行模式');
+      return;
+    }
+    const next = s.partySize - 1;
+    const nextLead = Math.min(s.activeLeadIndex, next - 1);
+    runtimeRef.partySize = next;
+    runtimeRef.activeLeadIndex = nextLead;
+    set((prev) => ({
+      partySize: next,
+      activeLeadIndex: nextLead,
+      toastMessage: next === 1 ? '已切换为 1 人独行模式（无锁链）' : `已减少队尾成员：当前 ${next} 人串链`,
+      toastNonce: prev.toastNonce + 1,
+    }));
+  },
+
+  setPartySize: (size) => {
+    const clamped = Math.min(PHYSICS.MAX_PARTY_SIZE, Math.max(1, Math.round(size)));
+    const s = get();
+    const nextLead = Math.min(s.activeLeadIndex, clamped - 1);
+    runtimeRef.partySize = clamped;
+    runtimeRef.activeLeadIndex = nextLead;
+    set((prev) => ({
+      partySize: clamped,
+      activeLeadIndex: nextLead,
+      toastMessage: `当前队伍人数：${clamped} 人`,
+      toastNonce: prev.toastNonce + 1,
+    }));
+  },
+
+  cycleLeadMember: () => {
+    const s = get();
+    if (s.partySize <= 1) return;
+    const nextLead = (s.activeLeadIndex + 1) % s.partySize;
+    runtimeRef.activeLeadIndex = nextLead;
+    set((prev) => ({
+      activeLeadIndex: nextLead,
+      toastMessage: `已切换主控角色：#${nextLead + 1} 号旅人`,
+      toastNonce: prev.toastNonce + 1,
+    }));
+  },
+
   toggleControlMode: () => {
-    const next = get().controlMode === 'ai' ? 'local' : 'ai';
-    set((s) => ({
+    const s = get();
+    if (s.partySize < 2) {
+      s.showToast('请先点击 [+ 队友] 增加至 2 人以上再切换双人同键盘');
+      return;
+    }
+    const next = s.controlMode === 'ai' ? 'local' : 'ai';
+    set((prev) => ({
       controlMode: next,
       toastMessage:
         next === 'local'
-          ? '双人同键盘模式：方向键 + Enter/右Shift 控制角色 B'
-          : 'AI 队友模式：角色 B 智能跟随、避障并协助起跳',
-      toastNonce: s.toastNonce + 1,
+          ? '本地双控：WASD 控 #1，方向键 + Enter 控 #2（其余 AI 跟随）'
+          : 'AI 协同模式：其余队员由智能队列 AI 接管（按 Q 切换主控）',
+      toastNonce: prev.toastNonce + 1,
     }));
   },
 
@@ -244,6 +387,18 @@ export const useGameStore = create<GameState>((set, get) => ({
       toastMessage: next
         ? '休闲存档点：已开启（按 R 回到最近存档点）'
         : '硬核模式：已关闭存档点（按 R 回到 0m 起点）',
+      toastNonce: s.toastNonce + 1,
+    }));
+  },
+
+  toggleEndlessMode: () => {
+    const next = !get().endlessMode;
+    set((s) => ({
+      endlessMode: next,
+      endlessChunksGenerated: next ? Math.max(2, s.endlessChunksGenerated) : s.endlessChunksGenerated,
+      toastMessage: next
+        ? '无尽攀爬模式已开启：662m 神殿之上将持续生成无限高空关卡！'
+        : '已切回 662m 主线挑战模式',
       toastNonce: s.toastNonce + 1,
     }));
   },
@@ -276,7 +431,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       ...(shouldHardReset
         ? {
             activeCheckpointId: 'start',
-            activeCheckpointLabel: '起始草坪浮岛 (0m)',
+            activeCheckpointLabel: '云海苔原起点 (0m)',
             activeCheckpointPos: INITIAL_SPAWN,
             summitReached: false,
             summitTimeSec: null,
@@ -291,7 +446,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   requestWarp: (pos, label, checkpointId) => {
-    const isSummitTarget = checkpointId === 'summit' || pos[1] >= 195;
+    const isSummitTarget = checkpointId === 'summit' || pos[1] >= PHYSICS.SUMMIT_ALTITUDE - 5;
     set((s) => ({
       warpTarget: pos,
       pauseMenuOpen: false,
@@ -316,7 +471,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       summitReached: true,
       summitTimeSec: s.elapsedSec,
-      toastMessage: '抵达金色云巅神庙 (205m)！恭喜双人登顶！',
+      endlessChunksGenerated: Math.max(2, s.endlessChunksGenerated),
+      toastMessage: '抵达 662m 苍穹金色神殿！可继续开启无尽攀爬模式！',
       toastNonce: s.toastNonce + 1,
     }));
   },
@@ -328,7 +484,6 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       pointerLocked: locked,
       hasLockedOnce: s.hasLockedOnce || locked,
-      // Auto-open minimal pause/settings menu when user presses ESC to leave Pointer Lock
       pauseMenuOpen: locked ? false : s.hasLockedOnce ? true : s.pauseMenuOpen,
     })),
 

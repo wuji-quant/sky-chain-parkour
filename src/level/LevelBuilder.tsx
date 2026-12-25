@@ -58,17 +58,17 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
   useObstacleRegistration(`${stage.id}_archR`, archX + pillarHalfSpan, y + 1.6, archZ, 0.72, hasArch);
 
   const deckMat =
-    stage.zone === 'temple'
+    stage.zone === 'celestial'
       ? mats.temple
-      : stage.zone === 'gale'
+      : stage.zone === 'pillars' || stage.zone === 'windmill' || stage.zone === 'snowpeak'
         ? mats.cliffRock
-        : stage.zone === 'ruins' || stage.propTag === 'ruin_gate'
+        : stage.zone === 'aqueduct' || stage.propTag === 'ruin_gate'
           ? mats.stone
           : mats.grassTop;
 
-  const rimMat = stage.zone === 'temple' ? mats.temple : mats.cliffRock;
-  const islandVariant = stage.zone === 'forest' ? 'a' : 'b';
-  const useRoundedPlateau = stage.zone !== 'temple';
+  const rimMat = stage.zone === 'celestial' ? mats.temple : mats.cliffRock;
+  const islandVariant = stage.zone === 'tundra' ? 'a' : 'b';
+  const useRoundedPlateau = stage.zone !== 'celestial';
   const cylRadius = Math.max(w, d) * 0.52;
   const cylScaleX = w / (cylRadius * 2);
   const cylScaleZ = d / (cylRadius * 2);
@@ -181,7 +181,7 @@ function BouncePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
     };
   }, [stage.id, x, y, z, bounce.radius, bounce.power]);
 
-  const deckMat = stage.zone === 'temple' ? mats.temple : stage.zone === 'ruins' ? mats.stone : mats.grassTop;
+  const deckMat = stage.zone === 'celestial' ? mats.temple : stage.zone === 'aqueduct' ? mats.stone : mats.grassTop;
   const plateauMats = useMemo(() => [mats.cliffRock, deckMat, mats.cliffRock], [mats.cliffRock, deckMat]);
 
   return (
@@ -191,7 +191,7 @@ function BouncePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
         <mesh position={[0, h / 2 - 0.20, 0]} castShadow receiveShadow material={plateauMats}>
           <cylinderGeometry args={[w * 0.50, w * 0.45, 0.40, 14]} />
         </mesh>
-        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'forest' ? 'a' : 'b'} />
+        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'tundra' ? 'a' : 'b'} />
       </RigidBody>
 
       {/* Solid low mushroom cap collider + Hunyuan3D-2 organic bouncy mushroom */}
@@ -361,8 +361,10 @@ function SeesawPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
       }
     };
 
-    checkLever(runtimeRef.posA, runtimeRef.groundedA);
-    checkLever(runtimeRef.posB, runtimeRef.groundedB);
+    for (let i = 0; i < runtimeRef.partySize; i++) {
+      const m = runtimeRef.party[i];
+      checkLever(m.pos, m.grounded);
+    }
 
     const springRestore = -angleRef.current * 2.2;
     const damp = -angVelRef.current * 3.4;
@@ -421,7 +423,7 @@ function WindmillWalkPlatform({ stage, mats }: { stage: LevelStage; mats: Materi
   const [x, y, z] = stage.position;
   const cfg = stage.windmillWalk ?? { bladeSpan: 12.2, bladeWidth: 2.5, speed: 0.4 };
   const h = stage.size[1];
-  const isTemple = stage.zone === 'temple';
+  const isTemple = stage.zone === 'celestial';
 
   useFrame((state) => {
     const body = wheelRef.current;
@@ -453,8 +455,10 @@ function WindmillWalkPlatform({ stage, mats }: { stage: LevelStage; mats: Materi
       }
     };
 
-    carryRider(runtimeRef.bodyA, runtimeRef.posA, runtimeRef.groundedA);
-    carryRider(runtimeRef.bodyB, runtimeRef.posB, runtimeRef.groundedB);
+    for (let i = 0; i < runtimeRef.partySize; i++) {
+      const m = runtimeRef.party[i];
+      carryRider(m.body, m.pos, m.grounded);
+    }
   });
 
   return (
@@ -535,7 +539,7 @@ function PendulumPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSe
     }
   });
 
-  const deckMat = stage.zone === 'temple' ? mats.temple : stage.zone === 'gale' ? mats.cliffRock : mats.stone;
+  const deckMat = stage.zone === 'celestial' ? mats.temple : stage.zone === 'pillars' ? mats.cliffRock : mats.stone;
 
   return (
     <group>
@@ -794,11 +798,11 @@ function UpdraftPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet
   });
 
   const baseMat =
-    stage.zone === 'temple'
+    stage.zone === 'celestial'
       ? mats.temple
-      : stage.zone === 'gale'
+      : stage.zone === 'pillars' || stage.zone === 'snowpeak'
         ? mats.cliffRock
-        : stage.zone === 'ruins'
+        : stage.zone === 'aqueduct' || stage.zone === 'windmill'
           ? mats.stone
           : mats.grassTop;
 
@@ -809,7 +813,7 @@ function UpdraftPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet
         <mesh position={[0, h / 2 - 0.18, 0]} castShadow receiveShadow material={baseMat}>
           <boxGeometry args={[w, 0.36, d]} />
         </mesh>
-        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'forest' ? 'a' : 'b'} />
+        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'tundra' ? 'a' : 'b'} />
       </RigidBody>
 
       <group position={[colX, y, colZ]}>

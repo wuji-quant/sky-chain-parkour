@@ -14,7 +14,6 @@ const _rayOrigin = new THREE.Vector3();
 const _desiredPos = new THREE.Vector3();
 const _currentLook = new THREE.Vector3(0, 2.2, 0);
 
-// 5-point bundled Spring Arm rays (center + 4 lateral padding probes) prevent clipping into thin pillars/arches
 const SPRING_ARM_OFFSETS: [number, number][] = [
   [0, 0],
   [0.28, 0],
@@ -24,11 +23,8 @@ const SPRING_ARM_OFFSETS: [number, number][] = [
 ];
 
 /**
- * FPS-Grade Pointer Lock Third-Person Camera with Rapier Spring Arm Anti-Clipping Raycast.
- * - Single click on canvas enters Pointer Lock immediately for silky 360-deg mouse look.
- * - ESC releases Pointer Lock and opens the minimal Pause/Settings menu.
- * - Mouse wheel smoothly adjusts follow distance (4.5m .. 14.5m).
- * - Multi-ray Spring Arm pulls camera inward instantly whenever pillars, arches, or cliff walls obstruct sight.
+ * FPS-Grade Pointer Lock Third-Person Camera with 5-Ray Spring Arm Anti-Clipping
+ * supporting dynamic 1..4 chained party framing.
  */
 export function FollowCamera() {
   const { camera, gl } = useThree();
@@ -45,12 +41,10 @@ export function FollowCamera() {
         try {
           const maybePromise = dom.requestPointerLock?.() as unknown as Promise<void> | undefined;
           if (maybePromise && typeof maybePromise.catch === 'function') {
-            maybePromise.catch(() => {
-              // Ignore rejection when user cancels rapidly
-            });
+            maybePromise.catch(() => {});
           }
         } catch {
-          // Headless environments may not allow pointer lock
+          // ignore
         }
       }
     };
@@ -64,16 +58,11 @@ export function FollowCamera() {
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== dom) return;
       const sens = 0.0024 * runtimeRef.mouseSensitivity;
-      // Guard against occasional large browser spike frames on initial lock
       const mx = THREE.MathUtils.clamp(e.movementX, -140, 140);
       const my = THREE.MathUtils.clamp(e.movementY, -140, 140);
 
       runtimeRef.cameraYaw -= mx * sens;
-      runtimeRef.cameraPitch = THREE.MathUtils.clamp(
-        runtimeRef.cameraPitch + my * sens,
-        -0.36,
-        1.14
-      );
+      runtimeRef.cameraPitch = THREE.MathUtils.clamp(runtimeRef.cameraPitch + my * sens, -0.36, 1.14);
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -82,20 +71,15 @@ export function FollowCamera() {
     };
 
     const onPointerLockChange = () => {
-      const locked = document.pointerLockElement === dom;
-      useGameStore.getState().setPointerLocked(locked);
+      useGameStore.getState().setPointerLocked(document.pointerLockElement === dom);
     };
 
-    // Custom event dispatched by HUD "继续游戏" button to re-enter Pointer Lock cleanly
-    const onResumeLockEvent = () => {
-      requestLock();
-    };
-
+    const onResumeLockEvent = () => requestLock();
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
     dom.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
-    dom.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
     dom.addEventListener('contextmenu', onContextMenu);
     document.addEventListener('pointerlockchange', onPointerLockChange);
     window.addEventListener('skychain:lock-pointer', onResumeLockEvent);
@@ -103,7 +87,7 @@ export function FollowCamera() {
     return () => {
       dom.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
-      dom.removeEventListener('wheel', onWheel);
+      window.removeEventListener('wheel', onWheel);
       dom.removeEventListener('contextmenu', onContextMenu);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('skychain:lock-pointer', onResumeLockEvent);
@@ -112,40 +96,53 @@ export function FollowCamera() {
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
+    const n = runtimeRef.partySize;
+    const leadIdx = Math.min(runtimeRef.activeLeadIndex, n - 1);
+    const lead = runtimeRef.party[leadIdx];
 
-    // Shoulder-height weighted pivot (primary on Player A, gentle framing of Companion B)
-    _pivot.set(
-      runtimeRef.posA.x * 0.8 + runtimeRef.posB.x * 0.2,
-      runtimeRef.posA.y * 0.84 + runtimeRef.posB.y * 0.16 + 0.92,
-      runtimeRef.posA.z * 0.8 + runtimeRef.posB.z * 0.2
-    );
+    // Weight 82% on lead character, 18% smoothly averaged across teammates
+    let avgX = lead.pos.x;
+    let avgY = lead.pos.y;
+    let avgZ = lead.pos.z;
+    if (n > 1) {
+      let sx = 0, sy = 0, sz = 0;
+      for (let i = 0; i < n; i++) {
+        sx += runtimeRef.party[i].pos.x;
+        sy += runtimeRef.party[i].pos.y;
+        sz += runtimeRef.party[i].pos.z;
+      }
+      avgX = lead.pos.x * 0.82 + (sx / n) * 0.18;
+      avgY = lead.pos.y * 0.85 + (sy / n) * 0.15;
+      avgZ = lead.pos.z * 0.82 + (sz / n) * 0.18;
+    }
+
+    _pivot.set(avgX, avgY + 0.92, avgZ);
 
     const yaw = runtimeRef.cameraYaw;
     const pitch = runtimeRef.cameraPitch;
     const targetDist = runtimeRef.cameraDistance;
 
-    // Unit vector pointing from pivot toward camera
     const cosPitch = Math.cos(pitch);
     _armDir.set(Math.sin(yaw) * cosPitch, Math.sin(pitch), Math.cos(yaw) * cosPitch).normalize();
 
-    // Compute camera basis vectors for padded multi-ray Spring Arm probe
     _camRight.crossVectors(_worldUp, _armDir).normalize();
     if (_camRight.lengthSq() < 1e-4) _camRight.set(1, 0, 0);
     _camUp.crossVectors(_armDir, _camRight).normalize();
 
-    // Spring Arm Collision Raycast against all non-player Rapier colliders
+    // Exclude ALL active party rigidbodies from Spring Arm collision probe
+    const partyHandles = new Set<number>();
+    for (let i = 0; i < n; i++) {
+      const b = runtimeRef.party[i].body;
+      if (b) partyHandles.add(b.handle);
+    }
+
     let minSafeDist = targetDist;
     const maxRayLen = targetDist + 0.5;
     const rayDirObj = { x: _armDir.x, y: _armDir.y, z: _armDir.z };
-    const bodyA = runtimeRef.bodyA;
-    const bodyB = runtimeRef.bodyB;
 
     for (let i = 0; i < SPRING_ARM_OFFSETS.length; i++) {
       const [ox, oy] = SPRING_ARM_OFFSETS[i];
-      _rayOrigin
-        .copy(_pivot)
-        .addScaledVector(_camRight, ox)
-        .addScaledVector(_camUp, oy);
+      _rayOrigin.copy(_pivot).addScaledVector(_camRight, ox).addScaledVector(_camUp, oy);
 
       const ray = new rapier.Ray({ x: _rayOrigin.x, y: _rayOrigin.y, z: _rayOrigin.z }, rayDirObj);
       const hit = world.castRay(
@@ -155,24 +152,20 @@ export function FollowCamera() {
         undefined,
         undefined,
         undefined,
-        bodyA ?? undefined,
+        lead.body ?? undefined,
         (collider) => {
           const parent = collider.parent();
-          if (bodyA && parent && parent.handle === bodyA.handle) return false;
-          if (bodyB && parent && parent.handle === bodyB.handle) return false;
+          if (parent && partyHandles.has(parent.handle)) return false;
           return !collider.isSensor();
         }
       );
 
       if (hit && hit.timeOfImpact > 0.2) {
         const candidate = Math.max(1.65, hit.timeOfImpact - 0.45);
-        if (candidate < minSafeDist) {
-          minSafeDist = candidate;
-        }
+        if (candidate < minSafeDist) minSafeDist = candidate;
       }
     }
 
-    // Fast pull-in on obstruction (zero interior clipping!), velvety ease-out when clear
     const armRate = minSafeDist < currentArmDistRef.current ? 28.0 : 7.0;
     currentArmDistRef.current = THREE.MathUtils.lerp(
       currentArmDistRef.current,
@@ -187,10 +180,8 @@ export function FollowCamera() {
       _currentLook.copy(_pivot);
       initializedRef.current = true;
     } else {
-      const posAlpha = 1 - Math.exp(-16.0 * dt);
-      const lookAlpha = 1 - Math.exp(-18.0 * dt);
-      camera.position.lerp(_desiredPos, posAlpha);
-      _currentLook.lerp(_pivot, lookAlpha);
+      camera.position.lerp(_desiredPos, 1 - Math.exp(-16.0 * dt));
+      _currentLook.lerp(_pivot, 1 - Math.exp(-18.0 * dt));
     }
 
     camera.lookAt(_currentLook);

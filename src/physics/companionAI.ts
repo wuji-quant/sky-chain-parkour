@@ -2,15 +2,18 @@ import * as THREE from 'three';
 import type { ObstaclePostRuntime } from '../store/gameStore';
 
 export interface CompanionAIInput {
-  posA: THREE.Vector3;
-  posB: THREE.Vector3;
-  velA: THREE.Vector3;
-  velB: THREE.Vector3;
-  groundedA: boolean;
-  groundedB: boolean;
-  aJustJumped: boolean;
-  groundNearAheadOfB: boolean;
-  groundMidAheadOfB: boolean;
+  selfIndex: number;
+  leaderPos: THREE.Vector3;
+  leaderVel: THREE.Vector3;
+  leaderGrounded: boolean;
+  leaderJustJumped: boolean;
+  selfPos: THREE.Vector3;
+  selfVel: THREE.Vector3;
+  selfGrounded: boolean;
+  groundNearAhead: boolean;
+  groundMidAhead: boolean;
+  anyNeighborDangling: boolean;
+  siblings: { id: number; pos: THREE.Vector3 }[];
   obstacles: Iterable<ObstaclePostRuntime>;
   dt: number;
 }
@@ -20,15 +23,14 @@ export interface CompanionAIOutput {
   moveDirZ: number;
   speedScale: number;
   wantJump: boolean;
-  wantHoist: boolean;
+  wantWinch: boolean;
 }
 
 /**
- * Obstacle-Aware Companion B AI:
- * - Follow hysteresis prevents nervous pacing when A stands still.
- * - Radial obstacle avoidance prevents Companion B from ever parking inside or pushing into checkpoint posts,
- *   arch pillars, windmill bases, or temple columns.
- * - Dual-probe chasm jump prediction + calm grounded anchor & hoist when A falls off a cliff.
+ * Multi-Member Queued AI Companion:
+ * - Follows upstream teammate cleanly in queue formation (0 <- 1 <- 2 <- 3).
+ * - Radial avoidance against BOTH solid posts/pillars AND sibling party members (prevents stacking).
+ * - Dual-probe chasm jumping + calm grounded anchor & active winch assist when a neighbor dangles.
  */
 export class CompanionAIController {
   private jumpCooldown = 0;
@@ -47,29 +49,32 @@ export class CompanionAIController {
 
   update(input: CompanionAIInput): CompanionAIOutput {
     const {
-      posA,
-      posB,
-      velA,
-      velB,
-      groundedA,
-      groundedB,
-      aJustJumped,
-      groundNearAheadOfB,
-      groundMidAheadOfB,
+      selfIndex,
+      leaderPos,
+      leaderVel,
+      leaderGrounded,
+      leaderJustJumped,
+      selfPos,
+      selfVel,
+      selfGrounded,
+      groundNearAhead,
+      groundMidAhead,
+      anyNeighborDangling,
+      siblings,
       obstacles,
       dt,
     } = input;
 
     this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
 
-    const dx = posA.x - posB.x;
-    const dy = posA.y - posB.y;
-    const dz = posA.z - posB.z;
+    const dx = leaderPos.x - selfPos.x;
+    const dy = leaderPos.y - selfPos.y;
+    const dz = leaderPos.z - selfPos.z;
     const horizDist = Math.hypot(dx, dz);
     const totalDist = Math.hypot(dx, dy, dz);
 
-    // 1. ANCHOR & RESCUE MODE: Player A slipped off a chasm while B is solidly grounded
-    if (groundedB && !groundedA && dy < -1.15) {
+    // 1. RESCUE & BRACED ANCHOR: Stay rock-steady & help winch if adjacent leader or neighbor fell!
+    if (selfGrounded && ((!leaderGrounded && dy < -1.1) || anyNeighborDangling)) {
       this.delayedJumpTimer = -1;
       this.isFollowing = false;
       return {
@@ -77,73 +82,89 @@ export class CompanionAIController {
         moveDirZ: 0,
         speedScale: 0,
         wantJump: false,
-        wantHoist: totalDist > 2.6,
+        wantWinch: totalDist > 2.4 || anyNeighborDangling,
       };
     }
 
-    // Queue intelligent follow-jump when Player A leaps across a chasm or upward
-    const aSpeed = Math.hypot(velA.x, velA.z);
-    if (aJustJumped && groundedB && (horizDist > 1.5 || aSpeed > 2.1) && this.delayedJumpTimer < 0) {
-      this.delayedJumpTimer = 0.14;
+    // Queue staggered jump when leader leaps forward across a gap or climbs up
+    const leaderSpeed = Math.hypot(leaderVel.x, leaderVel.z);
+    if (leaderJustJumped && selfGrounded && (horizDist > 1.45 || leaderSpeed > 2.0) && this.delayedJumpTimer < 0) {
+      this.delayedJumpTimer = 0.13 + (selfIndex % 2) * 0.04;
     }
 
     let wantJump = false;
     if (this.delayedJumpTimer >= 0) {
       this.delayedJumpTimer -= dt;
-      if (this.delayedJumpTimer <= 0 && groundedB && this.jumpCooldown <= 0) {
-        if (dy > 0.32 || !groundMidAheadOfB || horizDist > 2.45) {
+      if (this.delayedJumpTimer <= 0 && selfGrounded && this.jumpCooldown <= 0) {
+        if (dy > 0.3 || !groundMidAhead || horizDist > 2.35) {
           wantJump = true;
           this.jumpCooldown = 0.42;
         }
       }
     }
 
-    // Compute radial repulsion from nearby solid posts/pillars (lanterns, arches, columns)
+    // Radial repulsion from solid obstacle posts (lanterns, arch pillars)
     let repX = 0;
     let repZ = 0;
-    let insideObstacleZone = false;
+    let needsNudge = false;
     for (const obs of obstacles) {
-      if (Math.abs(posB.y - obs.y) > 3.6) continue;
-      const ox = posB.x - obs.x;
-      const oz = posB.z - obs.z;
+      if (Math.abs(selfPos.y - obs.y) > 3.6) continue;
+      const ox = selfPos.x - obs.x;
+      const oz = selfPos.z - obs.z;
       const distSq = ox * ox + oz * oz;
       const safeRad = obs.radius + 0.78;
       if (distSq < safeRad * safeRad && distSq > 1e-5) {
         const d = Math.sqrt(distSq);
         const push = (safeRad - d) / safeRad;
-        repX += (ox / d) * push * 1.85;
-        repZ += (oz / d) * push * 1.85;
-        insideObstacleZone = true;
+        repX += (ox / d) * push * 1.9;
+        repZ += (oz / d) * push * 1.9;
+        needsNudge = true;
       }
     }
 
-    // Hysteresis deadzone prevents jittery pacing (unless nudging clear of an obstacle post)
+    // Gentle anti-crowding repulsion from other squad members so 3-4 players never clump into one spot
+    for (const sib of siblings) {
+      if (sib.id === selfIndex) continue;
+      if (Math.abs(selfPos.y - sib.pos.y) > 1.6) continue;
+      const sx = selfPos.x - sib.pos.x;
+      const sz = selfPos.z - sib.pos.z;
+      const distSq = sx * sx + sz * sz;
+      const minComfort = 1.25;
+      if (distSq < minComfort * minComfort && distSq > 1e-5) {
+        const d = Math.sqrt(distSq);
+        const push = (minComfort - d) / minComfort;
+        repX += (sx / d) * push * 1.25;
+        repZ += (sz / d) * push * 1.25;
+        needsNudge = true;
+      }
+    }
+
+    // Hysteresis deadzone prevents nervous jittering when standing on compact pillars
     if (this.isFollowing) {
-      if (horizDist < 1.8 && Math.abs(dy) < 0.95 && !insideObstacleZone) {
+      if (horizDist < 1.65 && Math.abs(dy) < 0.9 && !needsNudge) {
         this.isFollowing = false;
       }
-    } else if (horizDist > 2.3 || Math.abs(dy) > 1.15 || insideObstacleZone) {
+    } else if (horizDist > 2.15 || Math.abs(dy) > 1.1 || needsNudge) {
       this.isFollowing = true;
     }
 
-    if (!this.isFollowing && groundedB) {
+    if (!this.isFollowing && selfGrounded) {
       this.stuckTimer = 0;
       return {
         moveDirX: 0,
         moveDirZ: 0,
         speedScale: 0,
         wantJump: false,
-        wantHoist: false,
+        wantWinch: false,
       };
     }
 
     const invHoriz = horizDist > 1e-4 ? 1 / horizDist : 0;
-    let rawDirX = horizDist > 1.55 ? dx * invHoriz : 0;
-    let rawDirZ = horizDist > 1.55 ? dz * invHoriz : 0;
-
-    // Blend obstacle repulsion cleanly around posts/pillars
+    let rawDirX = horizDist > 1.45 ? dx * invHoriz : 0;
+    let rawDirZ = horizDist > 1.45 ? dz * invHoriz : 0;
     rawDirX += repX;
     rawDirZ += repZ;
+
     const rawLen = Math.hypot(rawDirX, rawDirZ);
     if (rawLen > 1e-4) {
       rawDirX /= rawLen;
@@ -157,38 +178,38 @@ export class CompanionAIController {
     const dirX = this.smoothDirX / sLen;
     const dirZ = this.smoothDirZ / sLen;
 
-    let speedScale = insideObstacleZone
-      ? 0.65
-      : THREE.MathUtils.clamp((horizDist - 1.55) / 1.9, 0.3, 1.0);
-    if (totalDist > 3.75) {
-      speedScale = 1.06;
+    let speedScale = needsNudge
+      ? 0.62
+      : THREE.MathUtils.clamp((horizDist - 1.45) / 1.85, 0.3, 1.0);
+    if (totalDist > 3.65) {
+      speedScale = 1.08;
     }
 
-    // 2. LEDGE, GAP & STEP-CLIMB JUMPING
-    if (groundedB && this.jumpCooldown <= 0) {
+    // 2. LEDGE, GAP & CLIMB JUMPING
+    if (selfGrounded && this.jumpCooldown <= 0) {
       const needClimbJump = dy > 0.72 && horizDist < 5.6;
       const needGapJump =
-        (!groundNearAheadOfB || !groundMidAheadOfB) &&
-        horizDist > 2.2 &&
-        (dy > -1.35 || !groundedA);
+        (!groundNearAhead || !groundMidAhead) &&
+        horizDist > 2.0 &&
+        (dy > -1.35 || !leaderGrounded);
 
-      const horizSpeedB = Math.hypot(velB.x, velB.z);
-      if (horizDist > 2.5 && horizSpeedB < 0.85 && !insideObstacleZone) {
+      const horizSpeedSelf = Math.hypot(selfVel.x, selfVel.z);
+      if (horizDist > 2.3 && horizSpeedSelf < 0.85 && !needsNudge) {
         this.stuckTimer += dt;
       } else {
         this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2.5);
       }
-      const needUnstuckJump = this.stuckTimer > 0.3;
+      const needUnstuckJump = this.stuckTimer > 0.28;
 
       if (needClimbJump || needGapJump || needUnstuckJump) {
         wantJump = true;
-        this.jumpCooldown = 0.44;
+        this.jumpCooldown = 0.42;
         this.stuckTimer = 0;
       }
     }
 
-    if (!groundedB) {
-      speedScale = horizDist > 0.85 ? 1.0 : 0.35;
+    if (!selfGrounded) {
+      speedScale = horizDist > 0.8 ? 1.0 : 0.35;
     }
 
     return {
@@ -196,7 +217,7 @@ export class CompanionAIController {
       moveDirZ: dirZ,
       speedScale,
       wantJump,
-      wantHoist: false,
+      wantWinch: false,
     };
   }
 }

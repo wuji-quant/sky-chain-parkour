@@ -155,7 +155,7 @@ export interface GameState {
   toggleCasualCheckpoints: () => void;
   activateCheckpoint: (id: string, pos: [number, number, number], label: string) => void;
   triggerReset: (hard?: boolean) => void;
-  requestWarp: (pos: [number, number, number], label?: string) => void;
+  requestWarp: (pos: [number, number, number], label?: string, checkpointId?: string) => void;
   consumeWarp: () => void;
   markSummit: () => void;
   toggleMuted: () => void;
@@ -290,10 +290,19 @@ export const useGameStore = create<GameState>((set, get) => ({
     }));
   },
 
-  requestWarp: (pos, label) => {
+  requestWarp: (pos, label, checkpointId) => {
+    const isSummitTarget = checkpointId === 'summit' || pos[1] >= 195;
     set((s) => ({
       warpTarget: pos,
       pauseMenuOpen: false,
+      summitReached: isSummitTarget ? s.summitReached : false,
+      ...(checkpointId && label
+        ? {
+            activeCheckpointId: checkpointId,
+            activeCheckpointLabel: label,
+            activeCheckpointPos: pos,
+          }
+        : {}),
       toastMessage: label ? `已传送至 ${label}` : s.toastMessage,
       toastNonce: label ? s.toastNonce + 1 : s.toastNonce,
     }));

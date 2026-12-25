@@ -171,7 +171,7 @@ export function PlayerController() {
           const idx = Number.parseInt(code.slice(5), 10) - 1;
           const cp = CHECKPOINT_LIST[idx];
           if (cp) {
-            useGameStore.getState().requestWarp(cp.spawnPos, cp.label);
+            useGameStore.getState().requestWarp(cp.spawnPos, cp.label, cp.id);
           }
         }
       }
@@ -228,7 +228,7 @@ export function PlayerController() {
       warpToCheckpoint: (id: string) => {
         const cp = CHECKPOINT_LIST.find((c) => c.id === id);
         if (!cp) return false;
-        useGameStore.getState().requestWarp(cp.spawnPos, cp.label);
+        useGameStore.getState().requestWarp(cp.spawnPos, cp.label, cp.id);
         return true;
       },
       warpToPos: (x: number, y: number, z: number) => {

@@ -128,7 +128,7 @@ export function HUD() {
                     className={`hud-warp-item ${activeCheckpointId === cp.id ? 'hud-warp-current' : ''}`}
                     onClick={() => {
                       soundEngine.unlock();
-                      requestWarp(cp.spawnPos, cp.label);
+                      requestWarp(cp.spawnPos, cp.label, cp.id);
                       setShowWarpMenu(false);
                     }}
                   >

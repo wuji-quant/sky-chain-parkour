@@ -40,9 +40,9 @@ export const PHYSICS = {
 export type AltitudeZone = 'forest' | 'ruins' | 'gale' | 'temple';
 
 export function getZoneForAltitude(altitude: number): AltitudeZone {
-  if (altitude >= 158) return 'temple';
-  if (altitude >= 106) return 'gale';
-  if (altitude >= 52) return 'ruins';
+  if (altitude >= 156) return 'temple';
+  if (altitude >= 104) return 'gale';
+  if (altitude >= 50) return 'ruins';
   return 'forest';
 }
 

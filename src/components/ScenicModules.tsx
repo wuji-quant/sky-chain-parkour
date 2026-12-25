@@ -1,153 +1,207 @@
-import { useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
-import { applyGhibliRimShader, configureTiledTexture } from '../graphics/ghibliMaterials';
+import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
+import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
 const DRACO_PATH = '/draco/';
 
-// Preload all 5 Draco-compressed Phase 2 hero .glb landmarks
-useGLTF.preload('/assets/models/floating_island.glb', DRACO_PATH);
+// Preload all 8 A100 Hunyuan3D-2 Draco+WebP hero landmarks
+useGLTF.preload('/assets/models/floating_island_a.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/floating_island_b.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/ruin_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/pine_tree.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/windmill_sail.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/temple_altar.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/windmill_tower.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/bouncy_mushroom.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/temple_summit.glb', DRACO_PATH);
 
 /**
- * Clones a loaded GLTF scene and upgrades all meshes with vertex color support,
- * shadows, and Studio Ghibli golden sunset backlight rim lighting.
+ * Enhances any Hunyuan3D-2 textured GLTF scene with max anisotropy, shadows,
+ * subtle Ghibli sunset backlight rim-lighting, and strict Box3 grounding alignment.
  */
-function prepareStylizedModel(
+function prepareHunyuanModel(
   source: THREE.Object3D,
-  rimColor = '#ffd080',
-  rimStrength = 0.52,
-  roughness = 0.82
+  maxAniso: number,
+  alignMode: 'sit-on-top' | 'hang-below',
+  targetY: number,
+  rimColor = '#ffd285',
+  rimStrength = 0.45
 ): THREE.Object3D {
   const clone = source.clone(true);
   clone.traverse((node) => {
     if (node instanceof THREE.Mesh) {
       node.castShadow = true;
       node.receiveShadow = true;
-      const hasVertexColors = Boolean(node.geometry?.attributes?.color);
-      const mat = new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        vertexColors: hasVertexColors,
-        roughness,
-        metalness: 0.06,
-      });
-      applyGhibliRimShader(mat, { rimColor, rimStrength, rimPower: 2.5 });
-      node.material = mat;
+      const orig = node.material as THREE.MeshStandardMaterial | undefined;
+      if (orig && orig.isMeshStandardMaterial) {
+        const mat = orig.clone();
+        if (mat.map) {
+          mat.map.anisotropy = maxAniso;
+          mat.map.colorSpace = THREE.SRGBColorSpace;
+        }
+        mat.roughness = Math.max(0.45, mat.roughness ?? 0.78);
+        mat.metalness = Math.min(0.25, mat.metalness ?? 0.08);
+        applyGhibliRimShader(mat, { rimColor, rimStrength, rimPower: 2.6 });
+        node.material = mat;
+      }
     }
   });
+  alignObjectToSurface(clone, targetY, alignMode, true);
   return clone;
 }
 
+function setupPBRTex(
+  tex: THREE.Texture,
+  repX: number,
+  repY: number,
+  aniso: number,
+  isColor: boolean,
+  useChannel0 = false
+): THREE.Texture {
+  const t = tex.clone();
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(repX, repY);
+  t.anisotropy = aniso;
+  t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  if (useChannel0) {
+    t.channel = 0; // Sample standard UV0 so AO works natively on every mesh without duplicate uv2!
+  }
+  t.needsUpdate = true;
+  return t;
+}
+
+/**
+ * Full 4-Map Seamless 1K PBR Material Suite (Albedo + Normal + Roughness + AO)
+ * with hardware maxAnisotropy & warm Studio Ghibli sunset rim-lighting.
+ */
 export function useScenicMaterialSet() {
-  const textures = useTexture({
-    grassMap: '/assets/textures/stylized_grass.webp',
-    grassNormal: '/assets/textures/stylized_grass_normal.webp',
-    stoneMap: '/assets/textures/ruin_stone.webp',
-    stoneNormal: '/assets/textures/ruin_stone_normal.webp',
-    woodMap: '/assets/textures/bridge_wood.webp',
-    woodNormal: '/assets/textures/bridge_wood_normal.webp',
-    templeMap: '/assets/textures/temple_gold.webp',
-    templeNormal: '/assets/textures/temple_gold_normal.webp',
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+
+  const t = useTexture({
+    grassA: '/assets/textures/grass_meadow_albedo.webp',
+    grassN: '/assets/textures/grass_meadow_normal.webp',
+    grassR: '/assets/textures/grass_meadow_roughness.webp',
+    grassO: '/assets/textures/grass_meadow_ao.webp',
+
+    cliffA: '/assets/textures/cliff_rock_albedo.webp',
+    cliffN: '/assets/textures/cliff_rock_normal.webp',
+    cliffR: '/assets/textures/cliff_rock_roughness.webp',
+    cliffO: '/assets/textures/cliff_rock_ao.webp',
+
+    stoneA: '/assets/textures/ruin_stone_albedo.webp',
+    stoneN: '/assets/textures/ruin_stone_normal.webp',
+    stoneR: '/assets/textures/ruin_stone_roughness.webp',
+    stoneO: '/assets/textures/ruin_stone_ao.webp',
+
+    woodA: '/assets/textures/timber_wood_albedo.webp',
+    woodN: '/assets/textures/timber_wood_normal.webp',
+    woodR: '/assets/textures/timber_wood_roughness.webp',
+    woodO: '/assets/textures/timber_wood_ao.webp',
+
+    templeA: '/assets/textures/temple_marble_gold_albedo.webp',
+    templeN: '/assets/textures/temple_marble_gold_normal.webp',
+    templeR: '/assets/textures/temple_marble_gold_roughness.webp',
+    templeO: '/assets/textures/temple_marble_gold_ao.webp',
   });
 
   return useMemo(() => {
-    const makeMat = (
-      colorTex: THREE.Texture,
-      normalTex: THREE.Texture,
+    const buildSuite = (
+      a: THREE.Texture,
+      n: THREE.Texture,
+      r: THREE.Texture,
+      ao: THREE.Texture,
       repX: number,
       repY: number,
-      roughness: number,
-      metalness: number,
+      normScale: number,
+      roughMult: number,
+      metal: number,
       rimColor: string,
-      rimStrength: number,
-      normalScaleVal = 0.7
+      rimStr: number
     ) => {
-      const map = configureTiledTexture(colorTex, repX, repY, true);
-      const normalMap = configureTiledTexture(normalTex, repX, repY, false);
       const mat = new THREE.MeshStandardMaterial({
-        map,
-        normalMap,
-        normalScale: new THREE.Vector2(normalScaleVal, normalScaleVal),
-        roughness,
-        metalness,
+        map: setupPBRTex(a, repX, repY, maxAniso, true),
+        normalMap: setupPBRTex(n, repX, repY, maxAniso, false),
+        normalScale: new THREE.Vector2(normScale, normScale),
+        roughnessMap: setupPBRTex(r, repX, repY, maxAniso, false),
+        roughness: roughMult,
+        aoMap: setupPBRTex(ao, repX, repY, maxAniso, false, true),
+        aoMapIntensity: 0.72,
+        metalness: metal,
       });
-      return applyGhibliRimShader(mat, { rimColor, rimStrength, rimPower: 2.6 });
+      return applyGhibliRimShader(mat, { rimColor, rimStrength: rimStr, rimPower: 2.6 });
     };
 
-    const grassTop = makeMat(textures.grassMap, textures.grassNormal, 2, 2, 0.88, 0.02, '#ffe194', 0.42, 0.55);
-    const stone = makeMat(textures.stoneMap, textures.stoneNormal, 2, 2, 0.86, 0.04, '#ffca78', 0.48, 0.85);
-    const wood = makeMat(textures.woodMap, textures.woodNormal, 1.4, 3.6, 0.82, 0.05, '#ffbe6e', 0.38, 0.75);
-    const temple = makeMat(textures.templeMap, textures.templeNormal, 2, 2, 0.45, 0.24, '#ffe999', 0.68, 0.65);
+    const grassTop = buildSuite(t.grassA, t.grassN, t.grassR, t.grassO, 2.2, 2.2, 0.85, 0.92, 0.02, '#ffe59c', 0.36);
+    const cliffRock = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.8, 1.8, 1.15, 0.94, 0.04, '#f5ba74', 0.42);
+    const stone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 2.0, 2.0, 1.1, 0.9, 0.05, '#ffd080', 0.44);
+    const wood = buildSuite(t.woodA, t.woodN, t.woodR, t.woodO, 1.2, 3.2, 1.0, 0.86, 0.06, '#ffc676', 0.36);
+    const temple = buildSuite(t.templeA, t.templeN, t.templeR, t.templeO, 2.0, 2.0, 0.95, 0.62, 0.22, '#ffec9e', 0.58);
 
-    const movingStone = makeMat(textures.stoneMap, textures.stoneNormal, 1.5, 1.5, 0.68, 0.16, '#8cefff', 0.58, 0.7);
-    movingStone.color.set('#d2e8ee');
-
-    const cliffRock = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({ color: '#786c63', roughness: 0.92, metalness: 0.04 }),
-      { rimColor: '#f2b872', rimStrength: 0.42 }
-    );
+    const movingStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.5, 1.5, 1.0, 0.78, 0.14, '#8cefff', 0.54);
+    movingStone.color.set('#d2edf5');
 
     const goldAccent = applyGhibliRimShader(
       new THREE.MeshStandardMaterial({
-        color: '#f2c152',
-        emissive: '#d6891a',
-        emissiveIntensity: 0.35,
-        roughness: 0.32,
-        metalness: 0.68,
+        color: '#f2c356',
+        emissive: '#cc821a',
+        emissiveIntensity: 0.32,
+        roughness: 0.3,
+        metalness: 0.72,
       }),
-      { rimColor: '#fff2b0', rimStrength: 0.75 }
+      { rimColor: '#fff2b0', rimStrength: 0.7 }
     );
 
-    return { grassTop, stone, wood, temple, movingStone, cliffRock, goldAccent };
-  }, [textures]);
+    const ironDark = new THREE.MeshStandardMaterial({
+      color: '#3c4048',
+      roughness: 0.38,
+      metalness: 0.82,
+    });
+
+    return { grassTop, cliffRock, stone, wood, temple, movingStone, goldAccent, ironDark };
+  }, [t, maxAniso]);
 }
 
+/**
+ * Organic Hunyuan3D-2 sculpted floating cliff underside (`floating_island_a` / `floating_island_b`).
+ * Strictly Box3-aligned `hang-below` so max.y sits cleanly below the walkable PBR deck (zero protrusion!).
+ */
 export function FloatingIslandUnderside({
   width,
   thickness,
   depth,
+  variant = 'a',
 }: {
   width: number;
   thickness: number;
   depth: number;
+  variant?: 'a' | 'b';
 }) {
-  const { scene } = useGLTF('/assets/models/floating_island.glb', DRACO_PATH);
-  const model = useMemo(() => prepareStylizedModel(scene, '#f7be76', 0.48, 0.9), [scene]);
-  const sx = width * 0.52;
-  const sz = depth * 0.52;
-  const sy = Math.max(thickness * 1.15, Math.min(width, depth) * 0.38);
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const url = variant === 'b' ? '/assets/models/floating_island_b.glb' : '/assets/models/floating_island_a.glb';
+  const { scene } = useGLTF(url, DRACO_PATH);
 
-  // RigidBody is centered at y - thickness/2, so top deck slab sits from +thickness/2 down to +thickness/2 - 0.32.
-  // Placing floating_island.glb (which strictly hangs from y=0 downward) at +thickness/2 - 0.34 keeps the top 100% clear!
-  return <primitive object={model} position={[0, thickness * 0.5 - 0.34, 0]} scale={[sx, sy, sz]} />;
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'hang-below', 0, '#f7be76', 0.44);
+    // Embrace the entire rounded walkable rim smoothly with generous organic cliff overhang
+    const sx = width * 0.58;
+    const sz = depth * 0.58;
+    const sy = Math.max(thickness * 0.88, Math.min(width, depth) * 0.46);
+    m.scale.set(sx, sy, sz);
+    // Align top strictly below the 0.36m beveled top plateau
+    alignObjectToSurface(m, thickness * 0.5 - 0.34, 'hang-below', true);
+    return m;
+  }, [scene, maxAniso, width, thickness, depth]);
+
+  return <primitive object={model} />;
 }
 
-export function StylizedPineProp({
-  position,
-  scale = 1,
-  rotationY = 0,
-}: {
-  position: [number, number, number];
-  scale?: number;
-  rotationY?: number;
-}) {
-  const { scene } = useGLTF('/assets/models/pine_tree.glb', DRACO_PATH);
-  const model = useMemo(() => prepareStylizedModel(scene, '#ffe28c', 0.56, 0.86), [scene]);
-
-  return (
-    <primitive
-      object={model}
-      position={position}
-      rotation={[0, rotationY, 0]}
-      scale={[scale, scale, scale]}
-    />
-  );
-}
-
+/**
+ * Hunyuan3D-2 carved weathered stone archway (`ruin_arch.glb`, 16,000 tris), strictly Box3 grounded at y=0.
+ */
 export function RuinArchProp({
   position,
   rotationY = 0,
@@ -157,90 +211,150 @@ export function RuinArchProp({
   rotationY?: number;
   scale?: number;
 }) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
   const { scene } = useGLTF('/assets/models/ruin_arch.glb', DRACO_PATH);
-  const model = useMemo(() => prepareStylizedModel(scene, '#ffd282', 0.55, 0.88), [scene]);
 
-  return (
-    <primitive
-      object={model}
-      position={position}
-      rotation={[0, rotationY, 0]}
-      scale={[scale, scale, scale]}
-    />
-  );
-}
-
-export function WindmillTowerProp({
-  position,
-  rotationY = 0,
-  spinSpeed = 0.75,
-}: {
-  position: [number, number, number];
-  rotationY?: number;
-  spinSpeed?: number;
-}) {
-  const { scene } = useGLTF('/assets/models/windmill_sail.glb', DRACO_PATH);
-  const sailModel = useMemo(() => prepareStylizedModel(scene, '#ffdf9e', 0.58, 0.78), [scene]);
-  const rotorRef = useRef<THREE.Group>(null);
-
-  useFrame((_, delta) => {
-    if (rotorRef.current) {
-      rotorRef.current.rotation.z -= delta * spinSpeed * 1.15;
-    }
-  });
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#ffd485', 0.5);
+    m.scale.setScalar(scale);
+    alignObjectToSurface(m, 0, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso, scale]);
 
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
-      {/* Tapered stone-and-timber Ghibli windmill tower (purely scenic outside walk area) */}
-      <mesh position={[0, 2.7, 0]} castShadow receiveShadow>
-        <cylinderGeometry args={[0.92, 1.38, 5.4, 8]} />
-        <meshStandardMaterial color="#b9aa94" roughness={0.88} />
-      </mesh>
-      {/* Conical wooden cap roof */}
-      <mesh position={[0, 5.95, 0]} castShadow>
-        <coneGeometry args={[1.18, 1.35, 8]} />
-        <meshStandardMaterial color="#7d472c" roughness={0.82} />
-      </mesh>
-      {/* Rotating 4-sail canvas rotor */}
-      <group ref={rotorRef} position={[0, 4.75, 1.18]}>
-        <primitive object={sailModel} scale={[1.12, 1.12, 1.12]} />
-      </group>
+      <primitive object={model} />
     </group>
   );
 }
 
-export function SummitTempleAltarProp({ position }: { position: [number, number, number] }) {
-  const { scene } = useGLTF('/assets/models/temple_altar.glb', DRACO_PATH);
-  const model = useMemo(() => prepareStylizedModel(scene, '#fff1a6', 0.72, 0.42), [scene]);
-  const crystalRef = useRef<THREE.Mesh>(null);
+/**
+ * Hunyuan3D-2 rustic sky windmill tower (`windmill_tower.glb`, 16,000 tris), strictly Box3 grounded at y=0.
+ */
+export function WindmillTowerProp({
+  position,
+  rotationY = 0,
+  scale = 1,
+}: {
+  position: [number, number, number];
+  rotationY?: number;
+  scale?: number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/windmill_tower.glb', DRACO_PATH);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#ffdf9e', 0.52);
+    m.scale.setScalar(scale);
+    alignObjectToSurface(m, 0, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso, scale]);
+
+  return (
+    <group position={position} rotation={[0, rotationY, 0]}>
+      <primitive object={model} />
+    </group>
+  );
+}
+
+/**
+ * Hunyuan3D-2 giant glowing bouncy forest mushroom (`bouncy_mushroom.glb`, 10,000 tris)
+ * with springy squash-and-stretch feedback whenever a player launches off it.
+ */
+export function BouncyMushroomProp({
+  position,
+  lastBounceTimeGetter,
+}: {
+  position: [number, number, number];
+  lastBounceTimeGetter: () => number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/bouncy_mushroom.glb', DRACO_PATH);
+  const animRef = useRef<THREE.Group>(null);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#ffbc7a', 0.6);
+    m.scale.setScalar(1.35);
+    alignObjectToSurface(m, 0, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso]);
 
   useFrame((state) => {
-    if (crystalRef.current) {
-      const t = state.clock.elapsedTime;
-      crystalRef.current.position.y = 3.15 + Math.sin(t * 2.1) * 0.25;
-      crystalRef.current.rotation.y = t * 0.8;
+    if (!animRef.current) return;
+    const elapsedSince = state.clock.elapsedTime - lastBounceTimeGetter();
+    if (elapsedSince >= 0 && elapsedSince < 0.65) {
+      const spring = Math.sin(elapsedSince * 22) * Math.exp(-elapsedSince * 5.2) * 0.34;
+      animRef.current.scale.set(1 - spring * 0.65, 1 + spring, 1 - spring * 0.65);
+    } else {
+      const idleBreath = Math.sin(state.clock.elapsedTime * 2.4) * 0.03;
+      animRef.current.scale.set(1 - idleBreath * 0.4, 1 + idleBreath, 1 - idleBreath * 0.4);
     }
   });
 
   return (
     <group position={position}>
-      <primitive object={model} scale={[1.08, 1.08, 1.08]} />
+      <group ref={animRef}>
+        <primitive object={model} />
+      </group>
+      {/* Subtle glowing spore ring around base signaling jump pad */}
+      <mesh position={[0, 0.08, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[1.65, 0.07, 8, 24]} />
+        <meshStandardMaterial color="#ffe5a3" emissive="#ff9138" emissiveIntensity={1.6} />
+      </mesh>
+    </group>
+  );
+}
 
-      {/* Levitating Radiant Sun Crystal inside Altar Gate */}
-      <mesh ref={crystalRef} position={[0, 3.15, -1.7]}>
-        <octahedronGeometry args={[0.82, 0]} />
+/**
+ * Hunyuan3D-2 Grand Golden Cloud-Peak Temple Summit Sanctuary (`temple_summit.glb`, 22,000 tris)
+ * crowned with a radiant levitating sun crystal & skyward golden light beacon.
+ */
+export function SummitTempleAltarProp({ position }: { position: [number, number, number] }) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/temple_summit.glb', DRACO_PATH);
+  const crystalRef = useRef<THREE.Mesh>(null);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#fff1a6', 0.66);
+    m.scale.setScalar(0.92);
+    alignObjectToSurface(m, 0, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso]);
+
+  useFrame((state) => {
+    if (crystalRef.current) {
+      const t = state.clock.elapsedTime;
+      crystalRef.current.position.y = 3.0 + Math.sin(t * 2.1) * 0.25;
+      crystalRef.current.rotation.y = t * 0.85;
+    }
+  });
+
+  return (
+    <group position={position}>
+      {/* Positioned cleanly back so the full upturned temple roof & sun-ring crest frame inside default camera */}
+      <group position={[0, 0, -3.4]}>
+        <primitive object={model} />
+      </group>
+
+      {/* Levitating Radiant Sun Crystal */}
+      <mesh ref={crystalRef} position={[0, 3.0, -0.4]}>
+        <octahedronGeometry args={[0.74, 0]} />
         <meshStandardMaterial
           color="#fff7c9"
           emissive="#ffbe3b"
-          emissiveIntensity={2.5}
+          emissiveIntensity={2.6}
           roughness={0.18}
-          metalness={0.2}
+          metalness={0.22}
         />
       </mesh>
 
       {/* Skyward Golden Beacon Shaft */}
-      <mesh position={[0, 22, -1.7]}>
-        <cylinderGeometry args={[0.42, 1.55, 42, 14, 1, true]} />
+      <mesh position={[0, 24, -3.4]}>
+        <cylinderGeometry args={[0.45, 1.65, 46, 16, 1, true]} />
         <meshBasicMaterial
           color="#ffe07a"
           transparent
@@ -249,6 +363,136 @@ export function SummitTempleAltarProp({ position }: { position: [number, number,
           depthWrite={false}
         />
       </mesh>
+    </group>
+  );
+}
+
+export interface PinePlacement {
+  position: [number, number, number];
+  scale: number;
+  rotationY: number;
+}
+
+const _dummy = new THREE.Object3D();
+
+/**
+ * InstancedMesh renderer for stylized organic single-trunk Ghibli alpine pines (1 draw call!).
+ * Uses smooth curved bark trunk + organically displaced multi-tier needle puffs colored with
+ * warm sunlit-top / deep-pine-underside shading & Ghibli rim shader so every tree sits cleanly
+ * inside island rims with ZERO multi-tree overhang or floating trunks.
+ */
+export function InstancedPineForest({ placements }: { placements: PinePlacement[] }) {
+  const trunkRef = useRef<THREE.InstancedMesh>(null);
+  const canopyRef = useRef<THREE.InstancedMesh>(null);
+
+  const { trunkGeom, canopyGeom, trunkMat, canopyMat } = useMemo(() => {
+    // Smooth tapered organic trunk grounded strictly at y = 0
+    const tPts = [
+      new THREE.Vector2(0.28, 0.0),
+      new THREE.Vector2(0.20, 0.35),
+      new THREE.Vector2(0.15, 1.25),
+      new THREE.Vector2(0.09, 2.35),
+      new THREE.Vector2(0.03, 3.1),
+    ];
+    const tGeom = new THREE.LatheGeometry(tPts, 9);
+    tGeom.computeVertexNormals();
+
+    // Sculpted multi-tier asymmetric Ghibli pine boughs merged cleanly into one crisp BufferGeometry
+    const tierConfigs = [
+      { y: 1.75, r: 1.22, h: 1.45, tiltX: 0.05, tiltZ: -0.04, lo: '#245937', hi: '#66ad53' },
+      { y: 2.58, r: 0.98, h: 1.32, tiltX: -0.04, tiltZ: 0.06, lo: '#2b673c', hi: '#78bf5a' },
+      { y: 3.34, r: 0.72, h: 1.18, tiltX: 0.04, tiltZ: -0.03, lo: '#357845', hi: '#8ad164' },
+      { y: 4.02, r: 0.44, h: 0.96, tiltX: -0.02, tiltZ: 0.02, lo: '#448c4d', hi: '#a6e070' },
+    ];
+
+    const parts: THREE.BufferGeometry[] = [];
+    for (let idx = 0; idx < tierConfigs.length; idx++) {
+      const cfg = tierConfigs[idx];
+      const cone = new THREE.ConeGeometry(cfg.r, cfg.h, 11, 2).toNonIndexed();
+      const pos = cone.attributes.position;
+      const cLo = new THREE.Color(cfg.lo);
+      const cHi = new THREE.Color(cfg.hi);
+      const tmp = new THREE.Color();
+      const cols = new Float32Array(pos.count * 3);
+
+      for (let i = 0; i < pos.count; i++) {
+        let vx = pos.getX(i);
+        const vy = pos.getY(i);
+        let vz = pos.getZ(i);
+        const ang = Math.atan2(vz, vx);
+        // Organic scalloped pine bough skirt + soft rounded silhouette
+        const normY = (vy + cfg.h * 0.5) / cfg.h;
+        const bulge = 1.0 + Math.sin(normY * Math.PI) * 0.14;
+        const scallop = 1.0 + (1.0 - normY) * 0.13 * Math.sin(ang * 5.0 + idx * 1.7);
+        vx *= bulge * scallop;
+        vz *= bulge * scallop;
+        pos.setXYZ(i, vx, vy, vz);
+
+        tmp.copy(cLo).lerp(cHi, THREE.MathUtils.clamp(normY * 1.05, 0, 1));
+        cols[i * 3] = tmp.r;
+        cols[i * 3 + 1] = tmp.g;
+        cols[i * 3 + 2] = tmp.b;
+      }
+      cone.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      cone.rotateX(cfg.tiltX);
+      cone.rotateZ(cfg.tiltZ);
+      cone.translate(0, cfg.y, 0);
+      cone.computeVertexNormals();
+      parts.push(cone);
+    }
+
+    let totalVerts = 0;
+    for (const p of parts) totalVerts += p.attributes.position.count;
+    const mPos = new Float32Array(totalVerts * 3);
+    const mNorm = new Float32Array(totalVerts * 3);
+    const mCol = new Float32Array(totalVerts * 3);
+    let off = 0;
+    for (const p of parts) {
+      const n = p.attributes.position.count;
+      mPos.set(p.attributes.position.array as Float32Array, off * 3);
+      mNorm.set(p.attributes.normal.array as Float32Array, off * 3);
+      mCol.set(p.attributes.color.array as Float32Array, off * 3);
+      off += n;
+    }
+    const mergedCanopy = new THREE.BufferGeometry();
+    mergedCanopy.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
+    mergedCanopy.setAttribute('normal', new THREE.BufferAttribute(mNorm, 3));
+    mergedCanopy.setAttribute('color', new THREE.BufferAttribute(mCol, 3));
+
+    const tMat = applyGhibliRimShader(
+      new THREE.MeshStandardMaterial({ color: '#6b4a33', roughness: 0.9 }),
+      { rimColor: '#f5be78', rimStrength: 0.32 }
+    );
+    const cMat = applyGhibliRimShader(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.82 }),
+      { rimColor: '#ffe48f', rimStrength: 0.56, rimPower: 2.4 }
+    );
+
+    return { trunkGeom: tGeom, canopyGeom: mergedCanopy, trunkMat: tMat, canopyMat: cMat };
+  }, []);
+
+  useEffect(() => {
+    const tInst = trunkRef.current;
+    const cInst = canopyRef.current;
+    if (!tInst || !cInst) return;
+    placements.forEach((p, idx) => {
+      _dummy.position.set(p.position[0], p.position[1], p.position[2]);
+      _dummy.rotation.set(0, p.rotationY, 0);
+      _dummy.scale.setScalar(p.scale);
+      _dummy.updateMatrix();
+      tInst.setMatrixAt(idx, _dummy.matrix);
+      cInst.setMatrixAt(idx, _dummy.matrix);
+    });
+    tInst.instanceMatrix.needsUpdate = true;
+    cInst.instanceMatrix.needsUpdate = true;
+  }, [placements]);
+
+  if (placements.length === 0) return null;
+
+  return (
+    <group name="instanced-pine-forest">
+      <instancedMesh ref={trunkRef} args={[trunkGeom, trunkMat, placements.length]} castShadow receiveShadow frustumCulled={false} />
+      <instancedMesh ref={canopyRef} args={[canopyGeom, canopyMat, placements.length]} castShadow receiveShadow frustumCulled={false} />
     </group>
   );
 }

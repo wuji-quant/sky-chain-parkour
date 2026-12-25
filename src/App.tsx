@@ -2,7 +2,7 @@ import { Suspense } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Physics } from '@react-three/rapier';
 import * as THREE from 'three';
-import { AtmosphereController } from './components/AtmosphereController';
+import { AtmosphereController, PlayerContactShadows } from './components/AtmosphereController';
 import { LevelBuilder } from './level/LevelBuilder';
 import { PlayerController } from './components/PlayerController';
 import { CharacterAvatar } from './components/CharacterAvatar';
@@ -34,6 +34,7 @@ export default function App() {
             <PlayerController />
             <FollowCamera />
             <ChainVisual />
+            <PlayerContactShadows />
           </Physics>
 
           <CharacterAvatar playerId="A" />

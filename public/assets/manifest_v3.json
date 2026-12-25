@@ -1,0 +1,58 @@
+{
+  "version": "v3-a100-hunyuan3d2",
+  "textures": {
+    "aqueduct_moss_stone_albedo.webp": {
+      "bytes": 256602
+    },
+    "aqueduct_moss_stone_ao.webp": {
+      "bytes": 58258
+    },
+    "aqueduct_moss_stone_normal.webp": {
+      "bytes": 287070
+    },
+    "aqueduct_moss_stone_roughness.webp": {
+      "bytes": 25808
+    },
+    "basalt_pillar_albedo.webp": {
+      "bytes": 328424
+    },
+    "basalt_pillar_ao.webp": {
+      "bytes": 125922
+    },
+    "basalt_pillar_normal.webp": {
+      "bytes": 402378
+    },
+    "basalt_pillar_roughness.webp": {
+      "bytes": 48216
+    },
+    "snow_alpine_albedo.webp": {
+      "bytes": 144962
+    },
+    "snow_alpine_ao.webp": {
+      "bytes": 41758
+    },
+    "snow_alpine_normal.webp": {
+      "bytes": 109902
+    },
+    "snow_alpine_roughness.webp": {
+      "bytes": 25364
+    }
+  },
+  "models": {
+    "aqueduct_arch.glb": {
+      "bytes": 115852
+    },
+    "cliff_rock_base.glb": {
+      "bytes": 136460
+    },
+    "foliage_bush.glb": {
+      "bytes": 129516
+    },
+    "snow_shrine.glb": {
+      "bytes": 126276
+    },
+    "stone_pillar.glb": {
+      "bytes": 109544
+    }
+  }
+}

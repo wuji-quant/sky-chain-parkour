@@ -1,0 +1,49 @@
+{
+  "version": "v5-l4-rigged-cinema",
+  "textures": {
+    "bark_gnarled_2k_albedo.webp": {
+      "bytes": 608362
+    },
+    "bark_gnarled_2k_ao.webp": {
+      "bytes": 83548
+    },
+    "bark_gnarled_2k_normal.webp": {
+      "bytes": 812280
+    },
+    "bark_gnarled_2k_roughness.webp": {
+      "bytes": 46596
+    },
+    "leaf_cluster_broadleaf.webp": {
+      "bytes": 255670
+    },
+    "leaf_cluster_pine.webp": {
+      "bytes": 730904
+    },
+    "leaf_cluster_sakura.webp": {
+      "bytes": 177126
+    },
+    "pure_meadow_2k_albedo.webp": {
+      "bytes": 940940
+    },
+    "pure_meadow_2k_ao.webp": {
+      "bytes": 124276
+    },
+    "pure_meadow_2k_normal.webp": {
+      "bytes": 873454
+    },
+    "pure_meadow_2k_roughness.webp": {
+      "bytes": 73678
+    }
+  },
+  "models": {
+    "adventurer_rigged.glb": {
+      "bytes": 794620
+    },
+    "rim_moss_rock_a.glb": {
+      "bytes": 104020
+    },
+    "rim_moss_rock_b.glb": {
+      "bytes": 155820
+    }
+  }
+}

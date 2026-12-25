@@ -424,10 +424,14 @@ export const useGameStore = create<GameState>((set, get) => ({
   triggerReset: (hard = false) => {
     const state = get();
     const shouldHardReset = hard || !state.casualCheckpoints;
+    const destPos = shouldHardReset ? INITIAL_SPAWN : state.activeCheckpointPos;
+    const destAlt = Math.max(0, destPos[1]);
     set((s) => ({
       resetNonce: s.resetNonce + 1,
       hardResetRequested: shouldHardReset,
       pauseMenuOpen: false,
+      activeChunkIdx: Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT)),
+      zone: getZoneForAltitude(destAlt),
       ...(shouldHardReset
         ? {
             activeCheckpointId: 'start',
@@ -446,10 +450,13 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   requestWarp: (pos, label, checkpointId) => {
-    const isSummitTarget = checkpointId === 'summit' || pos[1] >= PHYSICS.SUMMIT_ALTITUDE - 5;
+    const destAlt = Math.max(0, pos[1]);
+    const isSummitTarget = checkpointId === 'summit' || destAlt >= PHYSICS.SUMMIT_ALTITUDE - 5;
     set((s) => ({
       warpTarget: pos,
       pauseMenuOpen: false,
+      activeChunkIdx: Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT)),
+      zone: getZoneForAltitude(destAlt),
       summitReached: isSummitTarget ? s.summitReached : false,
       ...(checkpointId && label
         ? {

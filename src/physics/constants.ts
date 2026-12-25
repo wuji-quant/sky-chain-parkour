@@ -45,7 +45,7 @@ export const PHYSICS = {
   VISIBLE_LANDMARK_WINDOW: 165,
 
   VOID_RESET_Y: -20.0,
-  SUMMIT_ALTITUDE: 662.0,
+  SUMMIT_ALTITUDE: 663,
 } as const;
 
 export type AltitudeZone =

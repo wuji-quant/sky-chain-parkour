@@ -143,6 +143,25 @@ export function useScenicMaterialSet() {
     const movingStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.5, 1.5, 1.0, 0.78, 0.14, '#8cefff', 0.54);
     movingStone.color.set('#d2edf5');
 
+    // Biome-specific PBR variants (to be upgraded with dedicated A100 PBR texture sets in v3-3!)
+    const aqueductStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.8, 1.8, 1.2, 0.88, 0.06, '#9be8d8', 0.44);
+    aqueductStone.color.set('#bfd1c6');
+
+    const basaltStone = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.7, 1.7, 1.25, 0.9, 0.08, '#f0a67d', 0.46);
+    basaltStone.color.set('#8f8b99');
+
+    const snowTop = buildSuite(t.grassA, t.grassN, t.grassR, t.grassO, 2.0, 2.0, 0.68, 0.76, 0.04, '#d9f2ff', 0.62);
+    snowTop.color.set('#edf6ff');
+
+    const hempRope = applyGhibliRimShader(
+      new THREE.MeshStandardMaterial({
+        color: '#b89463',
+        roughness: 0.94,
+        metalness: 0.02,
+      }),
+      { rimColor: '#ffe0a8', rimStrength: 0.34 }
+    );
+
     const goldAccent = applyGhibliRimShader(
       new THREE.MeshStandardMaterial({
         color: '#f2c356',
@@ -160,7 +179,20 @@ export function useScenicMaterialSet() {
       metalness: 0.82,
     });
 
-    return { grassTop, cliffRock, stone, wood, temple, movingStone, goldAccent, ironDark };
+    return {
+      grassTop,
+      cliffRock,
+      stone,
+      aqueductStone,
+      basaltStone,
+      snowTop,
+      wood,
+      hempRope,
+      temple,
+      movingStone,
+      goldAccent,
+      ironDark,
+    };
   }, [t, maxAniso]);
 }
 

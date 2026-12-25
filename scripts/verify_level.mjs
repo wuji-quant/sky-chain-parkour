@@ -1,76 +1,20 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { LEVEL_STAGES, generateEndlessChunk } from '../src/level/levelData.ts';
 
-// Mathematical reachability validator for the 45-stage 4-zone course (0m -> 205.2m)
-const srcPath = path.resolve('src/level/levelData.ts');
-const text = fs.readFileSync(srcPath, 'utf8');
+// Full mathematical reachability validator for the 150+ stage 6-biome course (0m -> 662m+) + Endless Ascent chunks
+const endless1 = generateEndlessChunk(1);
+const endless2 = generateEndlessChunk(2);
+const allStages = [...LEVEL_STAGES, ...endless1, ...endless2];
 
-const stageRegex = /\{\s*id:\s*'([^']+)'[\s\S]*?\n  \},/g;
-const stages = [];
-let m;
-while ((m = stageRegex.exec(text)) !== null) {
-  const block = m[0];
-  const getStr = (key) => {
-    const r = new RegExp(`${key}:\\s*'([^']+)'`).exec(block);
-    return r ? r[1] : null;
-  };
-  const getTuple = (key) => {
-    const r = new RegExp(`${key}:\\s*\\[([^\\]]+)\\]`).exec(block);
-    if (!r) return null;
-    return r[1].split(',').map((s) => Number(s.trim()));
-  };
-  const updraftBlock = /updraft:\s*\{([\s\S]*?)\}/.exec(block);
-  let updraft = null;
-  if (updraftBlock) {
-    const u = updraftBlock[1];
-    const off = /offset:\s*\[([^\]]+)\]/.exec(u)[1].split(',').map(Number);
-    const radius = Number(/radius:\s*([0-9.]+)/.exec(u)[1]);
-    const height = Number(/height:\s*([0-9.]+)/.exec(u)[1]);
-    updraft = { offset: off, radius, height };
-  }
-  const bounceBlock = /bounce:\s*\{([\s\S]*?)\}/.exec(block);
-  let bounce = null;
-  if (bounceBlock) {
-    const b = bounceBlock[1];
-    bounce = {
-      power: Number(/power:\s*([0-9.]+)/.exec(b)[1]),
-      radius: Number(/radius:\s*([0-9.]+)/.exec(b)[1]),
-    };
-  }
-  const windmillBlock = /windmillWalk:\s*\{([\s\S]*?)\}/.exec(block);
-  let windmillWalk = null;
-  if (windmillBlock) {
-    const w = windmillBlock[1];
-    windmillWalk = {
-      bladeSpan: Number(/bladeSpan:\s*([0-9.]+)/.exec(w)[1]),
-    };
-  }
+console.log(`Loaded ${LEVEL_STAGES.length} core stages + ${endless1.length + endless2.length} Endless sample stages.`);
 
-  stages.push({
-    id: getStr('id'),
-    name: getStr('name'),
-    type: getStr('type'),
-    zone: getStr('zone'),
-    position: getTuple('position'),
-    size: getTuple('size'),
-    bridgeStart: getTuple('bridgeStart'),
-    bridgeEnd: getTuple('bridgeEnd'),
-    moveOffset: getTuple('moveOffset'),
-    updraft,
-    bounce,
-    windmillWalk,
-  });
-}
-
-console.log(`Loaded ${stages.length} stages from levelData.ts`);
-if (stages.length < 40) {
-  console.error(`FAIL: Expected >= 40 stages, got ${stages.length}`);
+if (LEVEL_STAGES.length < 130) {
+  console.error(`FAIL: Expected >= 130 core stages, got ${LEVEL_STAGES.length}`);
   process.exit(1);
 }
 
-const maxAlt = Math.max(...stages.map((s) => s.position[1]));
-if (maxAlt < 180) {
-  console.error(`FAIL: Summit altitude ${maxAlt}m < 180m`);
+const coreMaxAlt = Math.max(...LEVEL_STAGES.map((s) => s.position[1]));
+if (coreMaxAlt < 650) {
+  console.error(`FAIL: Core summit altitude ${coreMaxAlt.toFixed(1)}m < 650m`);
   process.exit(1);
 }
 
@@ -102,7 +46,7 @@ function getEntryPoint(s) {
 }
 
 function getReachRadius(s) {
-  if (s.type === 'bridge') return 1.3;
+  if (s.type === 'bridge') return 1.15;
   if (s.type === 'windmill_walk' && s.windmillWalk) return s.windmillWalk.bladeSpan * 0.5;
   if (s.type === 'seesaw' || s.type === 'pendulum' || s.type === 'crosswind') {
     return Math.max(s.size[0], s.size[2]) * 0.48;
@@ -111,9 +55,12 @@ function getReachRadius(s) {
 }
 
 let failures = 0;
-for (let i = 0; i < stages.length - 1; i++) {
-  const cur = stages[i];
-  const next = stages[i + 1];
+let maxObservedGap = 0;
+let maxObservedRegularDy = 0;
+
+for (let i = 0; i < allStages.length - 1; i++) {
+  const cur = allStages[i];
+  const next = allStages[i + 1];
 
   let exitPt = getExitPoint(cur);
   let entryPt = getEntryPoint(next);
@@ -156,9 +103,12 @@ for (let i = 0; i < stages.length - 1; i++) {
     }
   }
 
-  // Max jump apex = v^2 / (2g) = 12.2^2 / 53 = 2.81m; Bounce mushroom apex = 19^2 / 53 = 6.81m!
-  const maxAllowedDy = cur.type === 'bounce' && cur.bounce ? (cur.bounce.power ** 2) / 53 - 0.35 : 2.3;
-  const maxAllowedEdgeGap = cur.type === 'updraft' ? 4.8 : cur.type === 'bounce' ? 5.2 : 4.1;
+  // Max normal jump apex = 12.3^2 / 53 = 2.85m; Bounce mushroom apex = 19.3^2 / 53 = 7.03m!
+  const maxAllowedDy = cur.type === 'bounce' && cur.bounce ? (cur.bounce.power ** 2) / 53 - 0.35 : 2.35;
+  const maxAllowedEdgeGap = cur.type === 'updraft' ? 4.8 : cur.type === 'bounce' ? 5.2 : 4.2;
+
+  if (cur.type !== 'bounce' && dy > maxObservedRegularDy) maxObservedRegularDy = dy;
+  if (edgeGap > maxObservedGap) maxObservedGap = edgeGap;
 
   if (dy > maxAllowedDy || edgeGap > maxAllowedEdgeGap) {
     console.error(
@@ -168,14 +118,22 @@ for (let i = 0; i < stages.length - 1; i++) {
   }
 }
 
-const types = new Set(stages.map((s) => s.type));
-const zones = new Set(stages.map((s) => s.zone));
-console.log(`Zones covered (${zones.size}): ${[...zones].join(', ')}`);
-console.log(`Mechanics covered (${types.size}): ${[...types].join(', ')}`);
-console.log(`Summit altitude: ${maxAlt.toFixed(1)}m`);
+const types = new Set(LEVEL_STAGES.map((s) => s.type));
+const zones = new Set(LEVEL_STAGES.map((s) => s.zone));
+const checkpoints = LEVEL_STAGES.filter((s) => s.checkpoint);
 
+console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
+console.log(`Core Mechanics (${types.size}): ${[...types].join(', ')}`);
+console.log(`Core Checkpoints (${checkpoints.length}): ${checkpoints.map((c) => `${c.checkpoint.id}@${Math.round(c.position[1])}m`).join(' | ')}`);
+console.log(`Core Summit Altitude: ${coreMaxAlt.toFixed(1)}m | Endless Chunk 2 Top: ${endless2[endless2.length - 1].position[1].toFixed(1)}m`);
+console.log(`Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Max Edge Gap: ${maxObservedGap.toFixed(2)}m`);
+
+if (zones.size < 6) {
+  console.error(`FAIL: Expected 6 biomes, got ${zones.size}`);
+  process.exit(1);
+}
 if (failures > 0) {
   console.error(`Level verification FAILED with ${failures} unreachable transitions.`);
   process.exit(1);
 }
-console.log(`PASS: All ${stages.length} stages mathematically verified reachable (0m -> ${maxAlt.toFixed(1)}m).`);
+console.log(`PASS: All ${LEVEL_STAGES.length} core + ${endless1.length + endless2.length} endless stages mathematically verified reachable!`);

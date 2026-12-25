@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { getZoneForAltitude, PHYSICS } from '../physics/constants';
 import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
-import { CHECKPOINT_LIST } from '../level/levelData';
+import { CHECKPOINT_LIST, extractCheckpoints, getAllStagesForSession } from '../level/levelData';
 import { INITIAL_SPAWN, runtimeRef, useGameStore } from '../store/gameStore';
 import { networkTransport, PlayerAnimState } from '../network/syncProtocol';
 import { soundEngine } from '../audio/soundEngine';
@@ -71,6 +71,7 @@ export function PlayerController() {
   const hudAccumRef = useRef(0);
   const handledResetNonceRef = useRef(0);
   const prevPartySizeRef = useRef(partySize);
+  const settleFramesRef = useRef(0);
 
   useEffect(() => {
     soundEngine.setMuted(muted);
@@ -152,6 +153,9 @@ export function PlayerController() {
       runtimeRef.segments[s].tension = 0;
       runtimeRef.segments[s].winchingBy = null;
     }
+    runtimeRef.focusAltitudeY = Math.max(0, target[1]);
+    // Hold velocity at zero for 5 frames so newly chunk-mounted Rapier colliders settle cleanly!
+    settleFramesRef.current = 5;
   };
 
   // Keyboard & Right Mouse Button (RMB) Active Winch bindings
@@ -227,10 +231,23 @@ export function PlayerController() {
         if (code === 'KeyM') {
           s.toggleMuted();
         }
-        // Digit 1..9 quick jump to main biome checkpoints when Casual Checkpoints is ON
+        // Digit 1..9 quick jump to biome checkpoints when Casual Checkpoints is ON
         if (code.startsWith('Digit') && s.casualCheckpoints) {
-          const idx = Number.parseInt(code.slice(5), 10) - 1;
-          const cp = CHECKPOINT_LIST[idx];
+          const digit = Number.parseInt(code.slice(5), 10);
+          // Map 1..7 directly to the 6 Biome entrances + 663m Summit for instant biome inspection & playtesting!
+          const biomeIds = [
+            'start',
+            'cp_aqueduct_start',
+            'cp_windmill_start',
+            'cp_pillars_start',
+            'cp_snowpeak_start',
+            'cp_celestial_start',
+            'summit',
+            'cp_tundra_mid',
+            'cp_snowpeak_mid',
+          ];
+          const targetId = biomeIds[digit - 1];
+          const cp = CHECKPOINT_LIST.find((c) => c.id === targetId) ?? CHECKPOINT_LIST[digit - 1];
           if (cp) {
             s.requestWarp(cp.spawnPos, cp.label, cp.id);
           }
@@ -449,7 +466,8 @@ export function PlayerController() {
       return;
     }
 
-    if (store.pauseMenuOpen) {
+    if (store.pauseMenuOpen || settleFramesRef.current > 0) {
+      if (settleFramesRef.current > 0) settleFramesRef.current -= 1;
       for (let i = 0; i < n; i++) {
         bodyRefs.current[i]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
       }
@@ -775,7 +793,11 @@ export function PlayerController() {
         dt: stepDt,
       });
 
-      for (const cp of CHECKPOINT_LIST) {
+      const activeCheckpoints = store.endlessMode
+        ? extractCheckpoints(getAllStagesForSession(true, store.endlessChunksGenerated))
+        : CHECKPOINT_LIST;
+
+      for (const cp of activeCheckpoints) {
         if (cp.id === 'start') continue;
         let touched = false;
         for (let i = 0; i < n; i++) {

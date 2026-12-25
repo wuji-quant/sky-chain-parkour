@@ -353,7 +353,7 @@ export function HUD() {
                 <strong>FPS 自由视角</strong>：单击画布锁定鼠标 360° 转向，滚轮调距，<code>ESC</code> 暂停调灵敏度；内置 5 射线 Spring Arm 防穿模。
               </li>
               <li>
-                <strong>152 级 6 区段 + 无尽攀爬（0m → 662m → ∞）</strong>：云海苔原 → 断桥古水道 → 巨型风车崖 → 浮空石林遗迹 → 高空雪峰残垣 → 苍穹金色神殿，支持通关后无限向上攀爬！
+                <strong>160 级 6 区段 + 无尽攀爬（0m → 663m → ∞）</strong>：云海苔原 → 断桥古水道 → 巨型风车崖 → 浮空石林遗迹 → 高空雪峰残垣 → 苍穹金色神殿，支持通关后无限向上攀爬！
               </li>
             </ul>
             <button className="hud-btn hud-btn-primary" onClick={toggleHelp}>
@@ -366,15 +366,15 @@ export function HUD() {
       {/* Summit Victory Banner with one-click Endless Ascent launch! */}
       {summitReached && !endlessMode && (
         <div className="hud-summit-card">
-          <div className="hud-summit-eyebrow">SUMMIT REACHED · 662m</div>
+          <div className="hud-summit-eyebrow">SUMMIT REACHED · 663m</div>
           <h2>登顶苍穹金色神殿</h2>
           <p>
-            {partySize} 人锁链征服 152 级立体关卡耗时 <strong>{formatTime(summitTimeSec ?? elapsedSec)}</strong>，最高海拔{' '}
+            {partySize} 人锁链征服 160 级立体关卡耗时 <strong>{formatTime(summitTimeSec ?? elapsedSec)}</strong>，最高海拔{' '}
             <strong>{bestAltitude.toFixed(1)}m</strong>
           </p>
           <div className="hud-summit-actions">
             <button className="hud-btn hud-btn-primary" onClick={toggleEndlessMode}>
-              开启无尽攀爬 (662m → ∞)
+              开启无尽攀爬 (663m → ∞)
             </button>
             <button className="hud-btn" onClick={() => triggerReset(true)}>
               从 0m 重开

@@ -1,0 +1,70 @@
+{
+  "version": "v4-a100-80gb-cinema",
+  "textures": {
+    "aged_timber_2k_albedo.webp": {
+      "bytes": 880458
+    },
+    "aged_timber_2k_ao.webp": {
+      "bytes": 171408
+    },
+    "aged_timber_2k_normal.webp": {
+      "bytes": 1001210
+    },
+    "aged_timber_2k_roughness.webp": {
+      "bytes": 99230
+    },
+    "basalt_cliff_2k_albedo.webp": {
+      "bytes": 1165982
+    },
+    "basalt_cliff_2k_ao.webp": {
+      "bytes": 164526
+    },
+    "basalt_cliff_2k_normal.webp": {
+      "bytes": 1344276
+    },
+    "basalt_cliff_2k_roughness.webp": {
+      "bytes": 72622
+    },
+    "carved_pillar_2k_albedo.webp": {
+      "bytes": 769466
+    },
+    "carved_pillar_2k_ao.webp": {
+      "bytes": 110978
+    },
+    "carved_pillar_2k_normal.webp": {
+      "bytes": 902844
+    },
+    "carved_pillar_2k_roughness.webp": {
+      "bytes": 70482
+    },
+    "moss_stone_2k_albedo.webp": {
+      "bytes": 615600
+    },
+    "moss_stone_2k_ao.webp": {
+      "bytes": 139376
+    },
+    "moss_stone_2k_normal.webp": {
+      "bytes": 678262
+    },
+    "moss_stone_2k_roughness.webp": {
+      "bytes": 94374
+    }
+  },
+  "models": {
+    "adventurer_hero.glb": {
+      "bytes": 121248
+    },
+    "checkpoint_lantern.glb": {
+      "bytes": 174616
+    },
+    "cliff_island_hero.glb": {
+      "bytes": 138844
+    },
+    "ghibli_blossom_tree.glb": {
+      "bytes": 175764
+    },
+    "ghibli_pine_tree.glb": {
+      "bytes": 122152
+    }
+  }
+}

@@ -43,7 +43,7 @@ function ColossalAncientSkyRing() {
   });
 
   return (
-    <group position={[-115, 28, -148]} rotation={[0.12, 0.52, -0.09]} name="colossal-sky-ring">
+    <group position={[-66, 26, -172]} rotation={[0.08, 0.36, -0.06]} scale={0.78} name="colossal-sky-ring">
       {/* Main broken monumental stone torus arc (255 deg) */}
       <mesh material={ringMat}>
         <torusGeometry args={[48, 4.6, 12, 42, Math.PI * 1.42]} />
@@ -192,7 +192,7 @@ function DistantWaterfallContinent() {
   });
 
   return (
-    <group position={[126, 82, -138]} rotation={[0, -0.62, 0]} name="distant-waterfall-continent">
+    <group position={[68, 54, -170]} rotation={[0, -0.52, 0]} scale={0.82} name="distant-waterfall-continent">
       {/* Upper verdant floating continent cap */}
       <mesh position={[0, 2, 0]} material={meadowMat}>
         <cylinderGeometry args={[34, 30, 6.5, 11]} />
@@ -449,7 +449,7 @@ function VolumetricGodRays() {
           float edgeSoft = pow(abs(dot(vNormalV, vViewDir)), 1.65);
           float vertFade = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.42, vUv.y);
           float shimmer = 0.78 + 0.22 * sin(uTime * 0.65 + vUv.x * 12.56);
-          float alpha = edgeSoft * vertFade * shimmer * 0.085;
+          float alpha = edgeSoft * vertFade * shimmer * 0.145;
           if (alpha < 0.002) discard;
           gl_FragColor = vec4(uColor, alpha);
         }
@@ -463,11 +463,11 @@ function VolumetricGodRays() {
 
   const rays = useMemo(
     () => [
-      { pos: [42, 46, -68] as [number, number, number], rTop: 5.5, rBot: 17, h: 135 },
-      { pos: [22, 34, -46] as [number, number, number], rTop: 4.0, rBot: 13, h: 115 },
-      { pos: [66, 56, -82] as [number, number, number], rTop: 7.5, rBot: 22, h: 155 },
-      { pos: [-18, 42, -74] as [number, number, number], rTop: 4.8, rBot: 15, h: 125 },
-      { pos: [35, 18, -28] as [number, number, number], rTop: 3.4, rBot: 11, h: 98 },
+      { pos: [-26, 36, -86] as [number, number, number], rTop: 4.8, rBot: 16, h: 135 },
+      { pos: [14, 34, -74] as [number, number, number], rTop: 4.2, rBot: 14, h: 125 },
+      { pos: [48, 46, -98] as [number, number, number], rTop: 6.5, rBot: 20, h: 150 },
+      { pos: [-54, 40, -110] as [number, number, number], rTop: 5.5, rBot: 18, h: 140 },
+      { pos: [28, 22, -46] as [number, number, number], rTop: 3.4, rBot: 11, h: 98 },
     ],
     []
   );

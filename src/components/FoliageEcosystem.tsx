@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { LevelStage } from '../level/levelData';
 import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
+import { GhibliOrganicTreeProp } from './ScenicModules';
 
 // Shared GPU uniform updated once per frame for all wind-swaying 3D foliage instances
 const sharedWindUniform = { value: 0 };
@@ -257,65 +258,8 @@ function buildHangingVineGeometry(): THREE.BufferGeometry {
   return mergeNonIndexedGeoms(parts);
 }
 
-/**
- * Builds a single-trunk organic Ghibli pine geometry (trunk + scalloped multi-tier canopy).
- */
-function buildOrganicPineGeometries() {
-  const tPts = [
-    new THREE.Vector2(0.26, 0.0),
-    new THREE.Vector2(0.19, 0.35),
-    new THREE.Vector2(0.14, 1.25),
-    new THREE.Vector2(0.08, 2.35),
-    new THREE.Vector2(0.03, 3.05),
-  ];
-  const trunkGeom = new THREE.LatheGeometry(tPts, 8);
-  trunkGeom.computeVertexNormals();
-
-  const tierConfigs = [
-    { y: 1.72, r: 1.18, h: 1.42, tiltX: 0.05, tiltZ: -0.04, lo: '#245937', hi: '#66ad53' },
-    { y: 2.54, r: 0.94, h: 1.28, tiltX: -0.04, tiltZ: 0.06, lo: '#2b673c', hi: '#78bf5a' },
-    { y: 3.28, r: 0.68, h: 1.15, tiltX: 0.04, tiltZ: -0.03, lo: '#357845', hi: '#8ad164' },
-    { y: 3.94, r: 0.42, h: 0.92, tiltX: -0.02, tiltZ: 0.02, lo: '#448c4d', hi: '#a6e070' },
-  ];
-
-  const parts: THREE.BufferGeometry[] = [];
-  for (let idx = 0; idx < tierConfigs.length; idx++) {
-    const cfg = tierConfigs[idx];
-    const cone = new THREE.ConeGeometry(cfg.r, cfg.h, 10, 2).toNonIndexed();
-    const pos = cone.attributes.position;
-    const cLo = new THREE.Color(cfg.lo);
-    const cHi = new THREE.Color(cfg.hi);
-    const tmp = new THREE.Color();
-    const cols = new Float32Array(pos.count * 3);
-
-    for (let i = 0; i < pos.count; i++) {
-      let vx = pos.getX(i);
-      const vy = pos.getY(i);
-      let vz = pos.getZ(i);
-      const ang = Math.atan2(vz, vx);
-      const normY = (vy + cfg.h * 0.5) / cfg.h;
-      const bulge = 1.0 + Math.sin(normY * Math.PI) * 0.14;
-      const scallop = 1.0 + (1.0 - normY) * 0.13 * Math.sin(ang * 5.0 + idx * 1.7);
-      vx *= bulge * scallop;
-      vz *= bulge * scallop;
-      pos.setXYZ(i, vx, vy, vz);
-
-      tmp.copy(cLo).lerp(cHi, THREE.MathUtils.clamp(normY * 1.05, 0, 1));
-      cols[i * 3] = tmp.r;
-      cols[i * 3 + 1] = tmp.g;
-      cols[i * 3 + 2] = tmp.b;
-    }
-    cone.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    cone.rotateX(cfg.tiltX);
-    cone.rotateZ(cfg.tiltZ);
-    cone.translate(0, cfg.y, 0);
-    cone.computeVertexNormals();
-    parts.push(cone);
-  }
-  return { trunkGeom, canopyGeom: mergeNonIndexedGeoms(parts) };
-}
-
 // Singleton geometries & materials shared across ALL active chunks (zero GPU memory bloat!)
+// NOTE: Old geometric 4-cone pine trees are 100% eliminated and replaced by Hunyuan3D-2 organic trees!
 let _sharedCache: {
   grassGeom: THREE.BufferGeometry;
   grassMat: THREE.MeshStandardMaterial;
@@ -325,10 +269,6 @@ let _sharedCache: {
   boulderMat: THREE.MeshStandardMaterial;
   vineGeom: THREE.BufferGeometry;
   vineMat: THREE.MeshStandardMaterial;
-  pineTrunkGeom: THREE.BufferGeometry;
-  pineCanopyGeom: THREE.BufferGeometry;
-  pineTrunkMat: THREE.MeshStandardMaterial;
-  pineCanopyMat: THREE.MeshStandardMaterial;
 } | null = null;
 
 function getSharedFoliageAssets() {
@@ -388,16 +328,6 @@ function getSharedFoliageAssets() {
     true
   );
 
-  const pine = buildOrganicPineGeometries();
-  const pineTrunkMat = applyGhibliRimShader(
-    new THREE.MeshStandardMaterial({ color: '#6b4a33', roughness: 0.9 }),
-    { rimColor: '#f5be78', rimStrength: 0.32 }
-  );
-  const pineCanopyMat = applyGhibliRimShader(
-    new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.82 }),
-    { rimColor: '#ffe48f', rimStrength: 0.56, rimPower: 2.4 }
-  );
-
   _sharedCache = {
     grassGeom: buildGrassTuftGeometry(),
     grassMat,
@@ -407,10 +337,6 @@ function getSharedFoliageAssets() {
     boulderMat,
     vineGeom: buildHangingVineGeometry(),
     vineMat,
-    pineTrunkGeom: pine.trunkGeom,
-    pineCanopyGeom: pine.canopyGeom,
-    pineTrunkMat,
-    pineCanopyMat,
   };
   return _sharedCache;
 }
@@ -471,15 +397,19 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
   const flowerRef = useRef<THREE.InstancedMesh>(null);
   const boulderRef = useRef<THREE.InstancedMesh>(null);
   const vineRef = useRef<THREE.InstancedMesh>(null);
-  const pineTrunkRef = useRef<THREE.InstancedMesh>(null);
-  const pineCanopyRef = useRef<THREE.InstancedMesh>(null);
 
   const buckets = useMemo(() => {
     const grass: InstanceItem[] = [];
     const flowers: InstanceItem[] = [];
     const boulders: InstanceItem[] = [];
     const vines: InstanceItem[] = [];
-    const pines: InstanceItem[] = [];
+    const heroTrees: {
+      key: string;
+      variant: 'pine' | 'blossom';
+      position: [number, number, number];
+      scale: number;
+      rotationY: number;
+    }[] = [];
 
     for (const s of stages) {
       if (
@@ -658,54 +588,49 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
         }
       }
 
-      // 5. Single-Trunk Organic Ghibli Pines (strictly clear of checkpoint lanterns & monument archways!)
+      // 5. Hunyuan3D-2 Sculpted Ghibli Organic Ancient Pines & Blossom Trees (ZERO cone placeholders!)
       if (isStart) {
-        const startTrees: [number, number, number][] = [
-          [-3.15, -2.05, 0.92],
-          [3.25, -1.85, 0.86],
-          [3.15, 2.55, 1.0],
+        const startTrees: [number, number, number, 'pine' | 'blossom'][] = [
+          [-3.15, -2.0, 0.88, 'pine'],
+          [3.1, -1.65, 0.84, 'blossom'],
         ];
-        for (const [ox, oz, sc] of startTrees) {
-          pines.push({
-            x: x + ox,
-            y,
-            z: z + oz,
-            sx: sc,
-            sy: sc,
-            sz: sc,
-            ry: rand() * Math.PI * 2,
-            color: '#ffffff',
+        startTrees.forEach(([ox, oz, sc, variant], tIdx) => {
+          heroTrees.push({
+            key: `${s.id}_tree_${tIdx}`,
+            variant,
+            position: [x + ox, y, z + oz],
+            scale: sc,
+            rotationY: rand() * Math.PI * 2,
           });
-        }
+        });
       } else if (
         !isPillar &&
         !isSummit &&
         w >= 5.2 &&
         (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill' || s.zone === 'snowpeak')
       ) {
-        // Place cleanly on the opposite (+X, +Z) flank from archways (-Z) and checkpoint lanterns (-X, +Z)!
         const hasMonument =
           s.propTag === 'ruin_gate' ||
           s.propTag === 'ruin_arch' ||
           s.propTag === 'aqueduct_arch' ||
           s.propTag === 'snow_shrine';
-        const px = hasMonument || s.checkpoint ? x + w * 0.3 : x + (s.index % 2 === 0 ? -1 : 1) * w * 0.28;
-        const pz = hasMonument ? z + d * 0.24 : z - d * 0.22;
-        const sc = 0.72 + rand() * 0.24;
-        pines.push({
-          x: px,
-          y,
-          z: pz,
-          sx: sc,
-          sy: sc,
-          sz: sc,
-          ry: rand() * Math.PI * 2,
-          color: s.zone === 'snowpeak' ? '#d9f0ff' : s.zone === 'windmill' ? '#f5dca4' : '#ffffff',
+        // Tucked well inside rounded plateau rim (r <= 0.30w) so tree roots NEVER overhang stone or snow edges!
+        const px = hasMonument || s.checkpoint ? x + w * 0.24 : x + (s.index % 2 === 0 ? -1 : 1) * w * 0.22;
+        const pz = hasMonument ? z + d * 0.18 : z - d * 0.16;
+        const sc = 0.68 + rand() * 0.18;
+        const variant: 'pine' | 'blossom' =
+          s.zone === 'tundra' && s.index % 3 === 0 ? 'blossom' : s.zone === 'windmill' && s.index % 4 === 0 ? 'blossom' : 'pine';
+        heroTrees.push({
+          key: `${s.id}_tree_0`,
+          variant,
+          position: [px, y, pz],
+          scale: sc,
+          rotationY: rand() * Math.PI * 2,
         });
       }
     }
 
-    return { grass, flowers, boulders, vines, pines };
+    return { grass, flowers, boulders, vines, heroTrees };
   }, [stages]);
 
   useEffect(() => {
@@ -713,8 +638,6 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
     populateInstanced(flowerRef.current, buckets.flowers);
     populateInstanced(boulderRef.current, buckets.boulders);
     populateInstanced(vineRef.current, buckets.vines);
-    populateInstanced(pineTrunkRef.current, buckets.pines);
-    populateInstanced(pineCanopyRef.current, buckets.pines);
   }, [buckets]);
 
   return (
@@ -750,24 +673,16 @@ export function ChunkFoliageEcosystem({ stages }: { stages: LevelStage[] }) {
           frustumCulled={false}
         />
       )}
-      {buckets.pines.length > 0 && (
-        <>
-          <instancedMesh
-            ref={pineTrunkRef}
-            args={[assets.pineTrunkGeom, assets.pineTrunkMat, buckets.pines.length]}
-            castShadow
-            receiveShadow
-            frustumCulled={false}
-          />
-          <instancedMesh
-            ref={pineCanopyRef}
-            args={[assets.pineCanopyGeom, assets.pineCanopyMat, buckets.pines.length]}
-            castShadow
-            receiveShadow
-            frustumCulled={false}
-          />
-        </>
-      )}
+      {/* Sculpted A100 Hunyuan3D-2 Ghibli Ancient Pines & Blossom Trees with Stylized Foliage SSS Shader */}
+      {buckets.heroTrees.map((tr) => (
+        <GhibliOrganicTreeProp
+          key={tr.key}
+          variant={tr.variant}
+          position={tr.position}
+          scale={tr.scale}
+          rotationY={tr.rotationY}
+        />
+      ))}
     </group>
   );
 }

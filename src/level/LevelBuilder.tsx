@@ -11,6 +11,7 @@ import { computeFlushBridgePlacement } from '../graphics/alignmentUtils';
 import {
   AqueductArchProp,
   BouncyMushroomProp,
+  CheckpointLanternProp,
   FloatingIslandUnderside,
   FoliageBushProp,
   RuinArchProp,
@@ -90,12 +91,12 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
 
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
-  const islandVariant: 'a' | 'b' | 'basalt' =
+  const islandVariant: 'hero' | 'b' | 'basalt' =
     stage.zone === 'pillars' || stage.zone === 'snowpeak'
       ? 'basalt'
-      : stage.zone === 'tundra' || stage.zone === 'aqueduct'
-        ? 'a'
-        : 'b';
+      : stage.zone === 'windmill'
+        ? 'b'
+        : 'hero';
   const useRoundedPlateau = stage.zone !== 'celestial';
   const cylRadius = Math.max(w, d) * 0.52;
   const cylScaleX = w / (cylRadius * 2);
@@ -235,28 +236,11 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
         </group>
       )}
 
-      {/* Checkpoint Stone Lantern Shrine with solid collider */}
+      {/* Hunyuan3D-2 Ornate Carved Crystal Shrine Checkpoint Lantern (ZERO stretched cylinder!) */}
       {hasLantern && (
         <RigidBody type="fixed" position={[lanternX, y, lanternZ]} colliders={false}>
-          <CylinderCollider position={[0, 1.2, 0]} args={[1.2, 0.44]} />
-          <mesh position={[0, 0.22, 0]} castShadow material={mats.stone}>
-            <cylinderGeometry args={[0.4, 0.5, 0.44, 8]} />
-          </mesh>
-          <mesh position={[0, 1.2, 0]} castShadow material={mats.stone}>
-            <cylinderGeometry args={[0.16, 0.23, 1.65, 8]} />
-          </mesh>
-          <mesh position={[0, 2.1, 0]} castShadow material={mats.stone}>
-            <cylinderGeometry args={[0.42, 0.32, 0.16, 6]} />
-          </mesh>
-          <mesh position={[0, 2.48, 0]}>
-            <octahedronGeometry args={[0.38, 0]} />
-            <meshStandardMaterial
-              color={cpActive ? '#a8ffe0' : '#ffd08a'}
-              emissive={cpActive ? '#3df2b4' : '#e68829'}
-              emissiveIntensity={cpActive ? 2.2 : 0.92}
-              roughness={0.22}
-            />
-          </mesh>
+          <CylinderCollider position={[0, 1.15, 0]} args={[1.15, 0.56]} />
+          <CheckpointLanternProp active={cpActive} scale={0.68} />
         </RigidBody>
       )}
 
@@ -332,7 +316,7 @@ function BouncePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
         <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
           <cylinderGeometry args={[w * 0.5, w * 0.44, 0.38, 14]} />
         </mesh>
-        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'tundra' ? 'a' : 'b'} />
+        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'tundra' || stage.zone === 'aqueduct' ? 'hero' : 'b'} />
       </RigidBody>
 
       <RigidBody type="fixed" position={[x, y + 0.65, z]} colliders={false}>
@@ -1100,7 +1084,7 @@ function UpdraftPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet
         <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
           <cylinderGeometry args={[w * 0.52, w * 0.46, 0.38, 12]} />
         </mesh>
-        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'tundra' ? 'a' : 'b'} />
+        <FloatingIslandUnderside width={w} thickness={h} depth={d} variant={stage.zone === 'tundra' || stage.zone === 'aqueduct' ? 'hero' : 'b'} />
       </RigidBody>
 
       <group position={[colX, y, colZ]}>

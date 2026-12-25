@@ -1,24 +1,26 @@
 import { useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { PHYSICS } from '../physics/constants';
 import { runtimeRef, useGameStore } from '../store/gameStore';
 import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
+import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
-interface TravelerPalette {
-  tunic: string;
-  cape: string;
+const DRACO_PATH = '/draco/';
+
+interface SquadAccent {
+  tint: string;
   scarf: string;
-  hat: string;
   rim: string;
-  hair: string;
+  badge: string;
 }
 
-const TRAVELER_PALETTES: TravelerPalette[] = [
-  { tunic: '#d96941', cape: '#b84e30', scarf: '#faecc6', hat: '#8a3925', rim: '#ffe099', hair: '#4a3228' },
-  { tunic: '#3a8ab8', cape: '#2c6f99', scarf: '#f7ce63', hat: '#244f6e', rim: '#b8eeff', hair: '#2f2930' },
-  { tunic: '#4d9c69', cape: '#387a52', scarf: '#ffd9a8', hat: '#2c5e3f', rim: '#c4ffcf', hair: '#593b29' },
-  { tunic: '#9e5c8e', cape: '#7d4470', scarf: '#fff2d9', hat: '#5c2f54', rim: '#ffd1f2', hair: '#382a35' },
+const SQUAD_ACCENTS: SquadAccent[] = [
+  { tint: '#ffffff', scarf: '#e85b3a', rim: '#ffe099', badge: '#ff9c54' },
+  { tint: '#d9ecff', scarf: '#3a9be0', rim: '#b8eeff', badge: '#5cc8ff' },
+  { tint: '#dff7e4', scarf: '#48b874', rim: '#c4ffcf', badge: '#6be898' },
+  { tint: '#f4dff7', scarf: '#b862a8', rim: '#ffd1f2', badge: '#e88cd6' },
 ];
 
 interface CharacterAvatarProps {
@@ -26,89 +28,69 @@ interface CharacterAvatarProps {
 }
 
 /**
- * Smooth, organic, articulated Studio Ghibli sky-explorer traveler supporting 1..4 squad slots.
- * Includes dynamic Braced Anchor Pull pose (backward lean + planted stance + pulling arms)
- * when holding F / Right-Click to winch up a dangling teammate!
+ * Hunyuan3D-2 Stylized Anime Sky-Explorer (`adventurer_hero.glb`, 16,000 tris)
+ * enhanced with dynamic wind-billowing 2-segment Ghibli scarf/cape ribbons,
+ * per-member visual squad accent, crisp stride/jump squash-stretch, and
+ * braced anchor pull lean when hauling teammates with F / Right-Click!
  */
 export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/adventurer_hero.glb', DRACO_PATH);
+
   const rootRef = useRef<THREE.Group>(null);
-  const torsoGroupRef = useRef<THREE.Group>(null);
-  const headGroupRef = useRef<THREE.Group>(null);
-  const leftLegPivotRef = useRef<THREE.Group>(null);
-  const rightLegPivotRef = useRef<THREE.Group>(null);
-  const leftArmPivotRef = useRef<THREE.Group>(null);
-  const rightArmPivotRef = useRef<THREE.Group>(null);
+  const animGroupRef = useRef<THREE.Group>(null);
   const scarfMidRef = useRef<THREE.Group>(null);
   const scarfTipRef = useRef<THREE.Group>(null);
 
-  const pal = TRAVELER_PALETTES[memberIndex % TRAVELER_PALETTES.length];
+  const accent = SQUAD_ACCENTS[memberIndex % SQUAD_ACCENTS.length];
 
-  const geometries = useMemo(() => {
-    const cloakPts = [
-      new THREE.Vector2(0.01, 0.0),
-      new THREE.Vector2(0.32, 0.02),
-      new THREE.Vector2(0.30, 0.14),
-      new THREE.Vector2(0.25, 0.36),
-      new THREE.Vector2(0.22, 0.56),
-      new THREE.Vector2(0.18, 0.66),
-      new THREE.Vector2(0.01, 0.68),
-    ];
-    const cloak = new THREE.LatheGeometry(cloakPts, 20);
-    cloak.computeVertexNormals();
-
-    const capePts = [
-      new THREE.Vector2(0.31, 0.0),
-      new THREE.Vector2(0.29, 0.08),
-      new THREE.Vector2(0.24, 0.17),
-      new THREE.Vector2(0.16, 0.22),
-    ];
-    const capelet = new THREE.LatheGeometry(capePts, 20);
-    capelet.computeVertexNormals();
-
-    const hatPts = [
-      new THREE.Vector2(0.19, 0.0),
-      new THREE.Vector2(0.25, 0.04),
-      new THREE.Vector2(0.27, 0.11),
-      new THREE.Vector2(0.21, 0.18),
-      new THREE.Vector2(0.08, 0.21),
-      new THREE.Vector2(0.0, 0.22),
-    ];
-    const beret = new THREE.LatheGeometry(hatPts, 20);
-    beret.computeVertexNormals();
-
-    return { cloak, capelet, beret };
-  }, []);
+  const heroModel = useMemo(() => {
+    const clone = scene.clone(true);
+    const tintColor = new THREE.Color(accent.tint);
+    clone.traverse((node) => {
+      if (node instanceof THREE.Mesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+        const orig = node.material as THREE.MeshStandardMaterial | undefined;
+        if (orig && orig.isMeshStandardMaterial) {
+          const mat = orig.clone();
+          if (mat.map) {
+            mat.map.anisotropy = maxAniso;
+            mat.map.colorSpace = THREE.SRGBColorSpace;
+          }
+          mat.color.multiply(tintColor);
+          mat.roughness = Math.max(0.48, mat.roughness ?? 0.72);
+          mat.metalness = Math.min(0.18, mat.metalness ?? 0.05);
+          applyGhibliRimShader(mat, { rimColor: accent.rim, rimStrength: 0.62, rimPower: 2.3 });
+          node.material = mat;
+        }
+      }
+    });
+    // Align feet strictly to y = 0 & scale cleanly to 1.66m hero height
+    const box = new THREE.Box3().setFromObject(clone);
+    const sz = new THREE.Vector3();
+    box.getSize(sz);
+    const s = 1.66 / Math.max(sz.y, 0.1);
+    clone.scale.setScalar(s);
+    alignObjectToSurface(clone, 0, 'sit-on-top', true);
+    return clone;
+  }, [scene, maxAniso, accent]);
 
   const mats = useMemo(() => {
-    const tunic = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({ color: pal.tunic, roughness: 0.72, metalness: 0.04 }),
-      { rimColor: pal.rim, rimStrength: 0.64, rimPower: 2.3 }
-    );
-    const cape = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({ color: pal.cape, roughness: 0.76 }),
-      { rimColor: pal.rim, rimStrength: 0.56 }
-    );
     const scarf = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({ color: pal.scarf, roughness: 0.78 }),
-      { rimColor: '#fff4c2', rimStrength: 0.52 }
+      new THREE.MeshStandardMaterial({ color: accent.scarf, roughness: 0.74, side: THREE.DoubleSide }),
+      { rimColor: accent.rim, rimStrength: 0.56 }
     );
-    const hat = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({ color: pal.hat, roughness: 0.76 }),
-      { rimColor: pal.rim, rimStrength: 0.58 }
-    );
-    const skin = applyGhibliRimShader(
-      new THREE.MeshStandardMaterial({ color: '#f7d7bb', roughness: 0.72 }),
-      { rimColor: '#ffe8bd', rimStrength: 0.35 }
-    );
-    const hair = new THREE.MeshStandardMaterial({ color: pal.hair, roughness: 0.85 });
-    const pants = new THREE.MeshStandardMaterial({ color: '#453b38', roughness: 0.86 });
-    const boot = new THREE.MeshStandardMaterial({ color: '#5c3c28', roughness: 0.8 });
-    const leather = new THREE.MeshStandardMaterial({ color: '#7d5436', roughness: 0.82 });
-    const belt = new THREE.MeshStandardMaterial({ color: '#454954', metalness: 0.84, roughness: 0.28 });
-    const buckle = new THREE.MeshStandardMaterial({ color: '#f2c75a', metalness: 0.75, roughness: 0.3 });
-
-    return { tunic, cape, scarf, hat, skin, hair, pants, boot, leather, belt, buckle };
-  }, [pal]);
+    const beltRing = new THREE.MeshStandardMaterial({
+      color: accent.badge,
+      emissive: accent.badge,
+      emissiveIntensity: 0.45,
+      metalness: 0.72,
+      roughness: 0.28,
+    });
+    return { scarf, beltRing };
+  }, [accent]);
 
   const walkCycleRef = useRef(0);
   const smoothYawRef = useRef(Math.PI);
@@ -116,7 +98,7 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const m = runtimeRef.party[memberIndex];
-    if (!m || !rootRef.current || !torsoGroupRef.current) return;
+    if (!m || !rootRef.current || !animGroupRef.current) return;
 
     rootRef.current.position.set(m.pos.x, m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET, m.pos.z);
 
@@ -131,161 +113,74 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
     const isRunning = m.grounded && horizSpeed > 0.35 && !m.bracing;
 
     if (isRunning) {
-      walkCycleRef.current += dt * horizSpeed * 2.25;
+      walkCycleRef.current += dt * horizSpeed * 2.35;
     } else {
-      walkCycleRef.current += dt * 1.6;
+      walkCycleRef.current += dt * 1.8;
     }
 
-    const swing = isRunning ? Math.sin(walkCycleRef.current) * 0.72 : 0;
+    // Lively procedural hero stride bounce, run roll, jump stretch & braced anchor pull stance!
+    const bobY = m.bracing
+      ? -0.09
+      : isRunning
+        ? Math.abs(Math.sin(walkCycleRef.current)) * 0.095
+        : Math.sin(t * 2.3 + memberIndex) * 0.014;
 
-    // Articulated legs (planted wide stance when bracing!)
-    if (leftLegPivotRef.current && rightLegPivotRef.current) {
-      const targetL = m.bracing ? -0.34 : m.dangling ? Math.sin(t * 5.2 + memberIndex) * 0.38 : !m.grounded ? -0.38 : swing;
-      const targetR = m.bracing ? 0.36 : m.dangling ? -Math.sin(t * 5.2 + memberIndex) * 0.38 : !m.grounded ? 0.28 : -swing;
-      leftLegPivotRef.current.rotation.x = THREE.MathUtils.lerp(leftLegPivotRef.current.rotation.x, targetL, dt * 16);
-      rightLegPivotRef.current.rotation.x = THREE.MathUtils.lerp(rightLegPivotRef.current.rotation.x, targetR, dt * 16);
-    }
-
-    // Articulated arms (hauling inward motion when holding F/RMB!)
-    if (leftArmPivotRef.current && rightArmPivotRef.current) {
-      const winchHaul = m.bracing ? -1.15 + Math.sin(t * 9.5) * 0.25 : 0;
-      const targetAL = m.bracing ? winchHaul : m.dangling ? -2.35 : !m.grounded ? -0.95 : -swing * 0.78;
-      const targetAR = m.bracing ? winchHaul - 0.15 : m.dangling ? -2.35 : !m.grounded ? -0.95 : swing * 0.78;
-      const targetRoll = m.bracing ? -0.22 : !m.grounded ? 0.32 : 0.12;
-      leftArmPivotRef.current.rotation.x = THREE.MathUtils.lerp(leftArmPivotRef.current.rotation.x, targetAL, dt * 15);
-      rightArmPivotRef.current.rotation.x = THREE.MathUtils.lerp(rightArmPivotRef.current.rotation.x, targetAR, dt * 15);
-      leftArmPivotRef.current.rotation.z = THREE.MathUtils.lerp(leftArmPivotRef.current.rotation.z, targetRoll, dt * 12);
-      rightArmPivotRef.current.rotation.z = THREE.MathUtils.lerp(rightArmPivotRef.current.rotation.z, -targetRoll, dt * 12);
-    }
-
-    // Braced backward anchor lean (-0.28 rad) + crouched lower center of gravity when hauling!
-    const bobY = m.bracing ? -0.10 : isRunning ? Math.abs(Math.sin(walkCycleRef.current)) * 0.075 : Math.sin(t * 2.2 + memberIndex) * 0.012;
     const leanX = m.bracing
-      ? -0.28
+      ? -0.3
       : m.dangling
-        ? Math.sin(t * 4.5 + memberIndex) * 0.14
+        ? Math.sin(t * 4.8 + memberIndex) * 0.16
         : isRunning
-          ? Math.min(horizSpeed * 0.022, 0.16)
+          ? Math.min(horizSpeed * 0.025, 0.19)
           : !m.grounded
-            ? THREE.MathUtils.clamp(-m.vel.y * 0.012, -0.14, 0.18)
+            ? THREE.MathUtils.clamp(-m.vel.y * 0.013, -0.15, 0.18)
             : 0;
 
-    torsoGroupRef.current.position.y = THREE.MathUtils.lerp(torsoGroupRef.current.position.y, bobY, dt * 16);
-    torsoGroupRef.current.rotation.x = THREE.MathUtils.lerp(torsoGroupRef.current.rotation.x, leanX, dt * 12);
+    const strideRollZ = isRunning ? Math.sin(walkCycleRef.current) * 0.075 : 0;
 
-    const scaleY = !m.grounded ? THREE.MathUtils.clamp(1 + m.vel.y * 0.01, 0.92, 1.1) : 1;
+    animGroupRef.current.position.y = THREE.MathUtils.lerp(animGroupRef.current.position.y, bobY, dt * 16);
+    animGroupRef.current.rotation.x = THREE.MathUtils.lerp(animGroupRef.current.rotation.x, leanX, dt * 13);
+    animGroupRef.current.rotation.z = THREE.MathUtils.lerp(animGroupRef.current.rotation.z, strideRollZ, dt * 14);
+
+    const scaleY = m.bracing ? 0.93 : !m.grounded ? THREE.MathUtils.clamp(1 + m.vel.y * 0.01, 0.92, 1.11) : 1;
     const scaleXZ = 1 / Math.sqrt(scaleY);
-    torsoGroupRef.current.scale.set(
-      THREE.MathUtils.lerp(torsoGroupRef.current.scale.x, scaleXZ, dt * 12),
-      THREE.MathUtils.lerp(torsoGroupRef.current.scale.y, scaleY, dt * 12),
-      THREE.MathUtils.lerp(torsoGroupRef.current.scale.z, scaleXZ, dt * 12)
+    animGroupRef.current.scale.set(
+      THREE.MathUtils.lerp(animGroupRef.current.scale.x, scaleXZ, dt * 13),
+      THREE.MathUtils.lerp(animGroupRef.current.scale.y, scaleY, dt * 13),
+      THREE.MathUtils.lerp(animGroupRef.current.scale.z, scaleXZ, dt * 13)
     );
 
-    if (headGroupRef.current) {
-      headGroupRef.current.rotation.y = Math.sin(t * 1.4 + memberIndex * 1.5) * 0.06;
-    }
-
-    const windStrength = 0.22 + Math.min(horizSpeed * 0.065, 0.5) + (!m.grounded ? 0.3 : 0);
+    // Dynamic wind-billowing delicate scarf tail behind collar (zero clipping with sculpted cloak!)
+    const windStrength = 0.24 + Math.min(horizSpeed * 0.075, 0.52) + (!m.grounded ? 0.3 : 0);
     if (scarfMidRef.current) {
-      scarfMidRef.current.rotation.x = 0.42 + Math.sin(t * 7.8 + memberIndex * 1.9) * windStrength;
+      scarfMidRef.current.rotation.x = 0.56 + Math.sin(t * 7.8 + memberIndex * 1.9) * windStrength;
+      scarfMidRef.current.rotation.z = Math.cos(t * 4.4 + memberIndex) * 0.14;
     }
     if (scarfTipRef.current) {
-      scarfTipRef.current.rotation.x = 0.25 + Math.sin(t * 7.8 - 0.9 + memberIndex * 1.9) * (windStrength * 1.25);
+      scarfTipRef.current.rotation.x = 0.32 + Math.sin(t * 7.8 - 0.85 + memberIndex * 1.9) * (windStrength * 1.25);
     }
   });
 
   return (
     <group ref={rootRef}>
-      <group ref={torsoGroupRef}>
-        <group ref={leftLegPivotRef} position={[-0.125, 0.54, 0]}>
-          <mesh position={[0, -0.22, 0]} castShadow material={mats.pants}>
-            <capsuleGeometry args={[0.072, 0.24, 6, 10]} />
-          </mesh>
-          <mesh position={[0, -0.44, 0.025]} castShadow material={mats.boot}>
-            <capsuleGeometry args={[0.082, 0.08, 6, 10]} />
-          </mesh>
-        </group>
+      <group ref={animGroupRef}>
+        {/* Hunyuan3D-2 Sculpted Anime Sky-Explorer Hero Model (16k tris, cape + backpack + tunic) */}
+        <primitive object={heroModel} />
 
-        <group ref={rightLegPivotRef} position={[0.125, 0.54, 0]}>
-          <mesh position={[0, -0.22, 0]} castShadow material={mats.pants}>
-            <capsuleGeometry args={[0.072, 0.24, 6, 10]} />
-          </mesh>
-          <mesh position={[0, -0.44, 0.025]} castShadow material={mats.boot}>
-            <capsuleGeometry args={[0.082, 0.08, 6, 10]} />
-          </mesh>
-        </group>
-
-        <mesh position={[0, 0.50, 0]} castShadow receiveShadow geometry={geometries.cloak} material={mats.tunic} />
-        <mesh position={[0, 0.96, 0]} castShadow geometry={geometries.capelet} material={mats.cape} />
-
-        <mesh position={[0, 0.85, 0]} rotation={[Math.PI / 2, 0, 0]} material={mats.belt}>
-          <torusGeometry args={[0.265, 0.036, 8, 18]} />
-        </mesh>
-        <mesh position={[0, 0.85, 0.26]} material={mats.buckle}>
-          <sphereGeometry args={[0.048, 8, 8]} />
+        {/* Subtle Glowing Chain-Anchor Waist Ring identifying squad slot */}
+        <mesh position={[0, 0.82, 0]} rotation={[Math.PI / 2, 0, 0]} material={mats.beltRing}>
+          <torusGeometry args={[0.24, 0.022, 8, 18]} />
         </mesh>
 
-        <group ref={leftArmPivotRef} position={[-0.27, 1.07, 0]}>
-          <mesh position={[0, -0.19, 0]} castShadow material={mats.tunic}>
-            <capsuleGeometry args={[0.064, 0.26, 6, 10]} />
+        {/* Sleek Tapered Wind-Billowing Explorer Scarf Tail emerging cleanly behind neck collar */}
+        <group ref={scarfMidRef} position={[0, 1.22, -0.25]}>
+          <mesh position={[0, -0.11, -0.02]} castShadow material={mats.scarf}>
+            <capsuleGeometry args={[0.036, 0.16, 6, 8]} />
           </mesh>
-          <mesh position={[0, -0.37, 0]} castShadow material={mats.skin}>
-            <sphereGeometry args={[0.064, 8, 8]} />
-          </mesh>
-        </group>
-
-        <group ref={rightArmPivotRef} position={[0.27, 1.07, 0]}>
-          <mesh position={[0, -0.19, 0]} castShadow material={mats.tunic}>
-            <capsuleGeometry args={[0.064, 0.26, 6, 10]} />
-          </mesh>
-          <mesh position={[0, -0.37, 0]} castShadow material={mats.skin}>
-            <sphereGeometry args={[0.064, 8, 8]} />
-          </mesh>
-        </group>
-
-        <mesh position={[0, 1.18, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow material={mats.scarf}>
-          <torusGeometry args={[0.185, 0.056, 8, 16]} />
-        </mesh>
-        <group ref={scarfMidRef} position={[0, 1.15, -0.19]}>
-          <mesh position={[0, -0.14, -0.02]} castShadow material={mats.scarf}>
-            <capsuleGeometry args={[0.052, 0.2, 6, 10]} />
-          </mesh>
-          <group ref={scarfTipRef} position={[0, -0.26, -0.02]}>
-            <mesh position={[0, -0.12, -0.01]} castShadow material={mats.scarf}>
-              <capsuleGeometry args={[0.042, 0.16, 6, 10]} />
+          <group ref={scarfTipRef} position={[0, -0.22, -0.02]}>
+            <mesh position={[0, -0.09, -0.01]} castShadow material={mats.scarf}>
+              <capsuleGeometry args={[0.024, 0.14, 6, 8]} />
             </mesh>
           </group>
-        </group>
-
-        <mesh position={[0, 0.90, -0.24]} castShadow material={mats.leather}>
-          <capsuleGeometry args={[0.15, 0.16, 6, 12]} />
-        </mesh>
-        <mesh position={[0, 0.98, -0.36]} material={mats.buckle}>
-          <sphereGeometry args={[0.036, 8, 8]} />
-        </mesh>
-
-        <group ref={headGroupRef} position={[0, 1.38, 0]}>
-          <mesh castShadow material={mats.skin}>
-            <sphereGeometry args={[0.205, 16, 14]} />
-          </mesh>
-          <mesh position={[0, 0.02, -0.04]} castShadow material={mats.hair}>
-            <sphereGeometry args={[0.208, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.62]} />
-          </mesh>
-          <mesh position={[-0.07, 0.01, 0.182]}>
-            <sphereGeometry args={[0.025, 8, 8]} />
-            <meshStandardMaterial color="#2a1f1c" />
-          </mesh>
-          <mesh position={[0.07, 0.01, 0.182]}>
-            <sphereGeometry args={[0.025, 8, 8]} />
-            <meshStandardMaterial color="#2a1f1c" />
-          </mesh>
-          <mesh
-            position={[0, 0.11, -0.02]}
-            rotation={[-0.18, 0, memberIndex % 2 === 0 ? 0.08 : -0.08]}
-            castShadow
-            geometry={geometries.beret}
-            material={mats.hat}
-          />
         </group>
       </group>
     </group>

@@ -27,6 +27,7 @@ export function HUD() {
   const chainEffectiveLength = useGameStore((s) => s.chainEffectiveLength);
   const chainTension = useGameStore((s) => s.chainTension);
   const anyDangling = useGameStore((s) => s.anyDangling);
+  const anyLedgeHang = useGameStore((s) => s.anyLedgeHang);
   const activeWinching = useGameStore((s) => s.activeWinching);
   const summitReached = useGameStore((s) => s.summitReached);
   const summitTimeSec = useGameStore((s) => s.summitTimeSec);
@@ -207,8 +208,16 @@ export function HUD() {
       {/* Center-Top Toast */}
       {toastMessage && <div className="hud-toast">{toastMessage}</div>}
 
+      {/* Dynamic Ledge Grab & Mantle Prompt */}
+      {anyLedgeHang && (
+        <div className="hud-ledge-alert">
+          抓稳台沿！按 <span className="hud-kbd">空格</span> / <span className="hud-kbd">W</span> 翻爬上去 ·{' '}
+          <span className="hud-kbd">A/D</span> 沿边挪动 · <span className="hud-kbd">S</span> 松手
+        </div>
+      )}
+
       {/* Dynamic Pulsing Active Pull Alert whenever a teammate dangles off a cliff! */}
-      {partySize > 1 && (anyDangling || activeWinching) && (
+      {!anyLedgeHang && partySize > 1 && (anyDangling || activeWinching) && (
         <div className={`hud-pull-alert ${activeWinching ? 'hud-pull-alert-active' : ''}`}>
           {activeWinching ? (
             <>正在扎稳下盘收链拉起队友…（有效链长 {chainEffectiveLength.toFixed(1)}m）</>

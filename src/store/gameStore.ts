@@ -73,17 +73,32 @@ export interface ObstaclePostRuntime {
   radius: number;
 }
 
+export interface DustBurstEvent {
+  x: number;
+  y: number;
+  z: number;
+  intensity: number;
+  isGrass: boolean;
+}
+
 export interface PartyMemberRuntime {
   id: number;
   body: RapierRigidBody | null;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   yaw: number;
+  turnRate: number;
   grounded: boolean;
+  slopeDeg: number;
   bracing: boolean;
   dangling: boolean;
   inUpdraft: boolean;
   inCrosswind: boolean;
+  ledgeState: 'none' | 'hang' | 'mantle';
+  ledgeShimmyDir: number;
+  mantleProgress: number;
+  landImpactTimer: number;
+  jumpLaunchTimer: number;
   anim: PlayerAnimState;
 }
 
@@ -103,11 +118,18 @@ function createInitialParty(): PartyMemberRuntime[] {
     pos: new THREE.Vector3((idx - 0.5) * 1.65, 1.85, 0.8),
     vel: new THREE.Vector3(),
     yaw: Math.PI,
+    turnRate: 0,
     grounded: true,
+    slopeDeg: 0,
     bracing: false,
     dangling: false,
     inUpdraft: false,
     inCrosswind: false,
+    ledgeState: 'none',
+    ledgeShimmyDir: 0,
+    mantleProgress: 0,
+    landImpactTimer: 0,
+    jumpLaunchTimer: 0,
     anim: 'idle' as PlayerAnimState,
   }));
 }
@@ -136,9 +158,11 @@ export const runtimeRef = {
   maxChainDistance: 1.65,
   maxChainTension: 0,
   anyDangling: false,
+  anyLedgeHang: false,
   activeWinching: false,
   hoistingBy: null as PlayerId | null,
   focusAltitudeY: 0,
+  dustQueue: [] as DustBurstEvent[],
   cameraYaw: 0,
   cameraPitch: 0.28,
   cameraDistance: 8.2,
@@ -172,6 +196,7 @@ export interface GameState {
   chainEffectiveLength: number;
   chainTension: number;
   anyDangling: boolean;
+  anyLedgeHang: boolean;
   activeWinching: boolean;
   hoistingBy: PlayerId | null;
   summitReached: boolean;
@@ -196,6 +221,7 @@ export interface GameState {
     chainEffectiveLength: number;
     chainTension: number;
     anyDangling: boolean;
+    anyLedgeHang: boolean;
     activeWinching: boolean;
     hoistingBy: PlayerId | null;
     dt: number;
@@ -241,6 +267,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   chainEffectiveLength: PHYSICS.CHAIN_MAX_LENGTH,
   chainTension: 0,
   anyDangling: false,
+  anyLedgeHang: false,
   activeWinching: false,
   hoistingBy: null,
   summitReached: false,
@@ -265,6 +292,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     chainEffectiveLength,
     chainTension,
     anyDangling,
+    anyLedgeHang,
     activeWinching,
     hoistingBy,
     dt,
@@ -298,6 +326,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       chainEffectiveLength,
       chainTension,
       anyDangling,
+      anyLedgeHang,
       activeWinching,
       hoistingBy,
       elapsedSec: prev.pauseMenuOpen ? prev.elapsedSec : prev.elapsedSec + dt,

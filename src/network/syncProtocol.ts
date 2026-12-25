@@ -5,7 +5,20 @@ export interface Vec3Tuple {
 }
 
 export type PlayerId = number; // 0..3 dynamic party index
-export type PlayerAnimState = 'idle' | 'run' | 'jump' | 'fall' | 'dangle' | 'brace';
+export type PlayerAnimState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'jump_start'
+  | 'jump_ascend'
+  | 'jump_apex'
+  | 'fall'
+  | 'land'
+  | 'ledge_hang'
+  | 'ledge_shimmy'
+  | 'ledge_mantle'
+  | 'dangle'
+  | 'brace';
 
 export interface PlayerStateSnapshot {
   id: PlayerId;

@@ -7,19 +7,17 @@ import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
 const DRACO_PATH = '/draco/';
 
-// Preload all A100 Hunyuan3D-2 Draco+WebP hero landmarks (v2 + v3 + v4 cinema assets)
+// Preload all A100/L4 Hunyuan3D-2 & Blender Draco+WebP hero landmarks
 useGLTF.preload('/assets/models/cliff_island_hero.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/cliff_rock_base.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/floating_island_b.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/ghibli_pine_tree.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/ghibli_blossom_tree.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/rim_moss_rock_a.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/rim_moss_rock_b.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/checkpoint_lantern.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/adventurer_hero.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/ruin_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/aqueduct_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/snow_shrine.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/stone_pillar.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/foliage_bush.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/windmill_tower.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/bouncy_mushroom.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/temple_summit.glb', DRACO_PATH);
@@ -98,10 +96,11 @@ export function useScenicMaterialSet() {
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
 
   const t = useTexture({
-    grassA: '/assets/textures/grass_meadow_albedo.webp',
-    grassN: '/assets/textures/grass_meadow_normal.webp',
-    grassR: '/assets/textures/grass_meadow_roughness.webp',
-    grassO: '/assets/textures/grass_meadow_ao.webp',
+    // Brand-new L4 2K Pure Ghibli Meadow Grass PBR (ZERO flat printed flowers!)
+    grassA: '/assets/textures/pure_meadow_2k_albedo.webp',
+    grassN: '/assets/textures/pure_meadow_2k_normal.webp',
+    grassR: '/assets/textures/pure_meadow_2k_roughness.webp',
+    grassO: '/assets/textures/pure_meadow_2k_ao.webp',
 
     // Brand-new A100-80GB 2K Native-Circular-Seamless + Depth-Anything-V2 PBR Suites!
     cliffA: '/assets/textures/basalt_cliff_2k_albedo.webp',
@@ -168,19 +167,19 @@ export function useScenicMaterialSet() {
       return applyGhibliRimShader(mat, { rimColor, rimStrength: rimStr, rimPower: 2.5, triplanarScale });
     };
 
-    const grassTop = buildSuite(t.grassA, t.grassN, t.grassR, t.grassO, 2.2, 2.2, 0.9, 0.9, 0.02, '#ffe59c', 0.36, 0.24);
-    const cliffRock = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.8, 1.8, 1.3, 0.92, 0.05, '#ffbe76', 0.44, 0.22);
-    const stone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.8, 1.8, 1.25, 0.88, 0.05, '#ffd080', 0.46, 0.24);
-    const wood = buildSuite(t.woodA, t.woodN, t.woodR, t.woodO, 1.0, 1.0, 1.15, 0.84, 0.05, '#ffc676', 0.38);
-    const temple = buildSuite(t.templeA, t.templeN, t.templeR, t.templeO, 2.0, 2.0, 0.95, 0.58, 0.24, '#ffec9e', 0.58);
+    const grassTop = buildSuite(t.grassA, t.grassN, t.grassR, t.grassO, 2.2, 2.2, 0.95, 0.84, 0.03, '#ffe59c', 0.36, 0.25);
+    const cliffRock = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.8, 1.8, 1.35, 0.86, 0.06, '#ffbe76', 0.46, 0.22);
+    const stone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.8, 1.8, 1.3, 0.82, 0.06, '#ffd080', 0.48, 0.24);
+    const wood = buildSuite(t.woodA, t.woodN, t.woodR, t.woodO, 1.0, 1.0, 1.2, 0.8, 0.06, '#ffc676', 0.4);
+    const temple = buildSuite(t.templeA, t.templeN, t.templeR, t.templeO, 2.0, 2.0, 0.95, 0.48, 0.28, '#ffec9e', 0.62);
 
-    const movingStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.4, 1.4, 1.1, 0.76, 0.14, '#8cefff', 0.54, 0.26);
+    const movingStone = buildSuite(t.stoneA, t.stoneN, t.stoneR, t.stoneO, 1.4, 1.4, 1.15, 0.72, 0.16, '#8cefff', 0.54, 0.26);
     movingStone.color.set('#cdebf5');
 
-    const aqueductStone = buildSuite(t.aqA, t.aqN, t.aqR, t.aqO, 1.6, 1.6, 1.2, 0.88, 0.04, '#9be8d8', 0.44, 0.25);
-    const basaltStone = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.7, 1.7, 1.35, 0.9, 0.08, '#f0a67d', 0.48, 0.22);
-    const mossStone = buildSuite(t.mossA, t.mossN, t.mossR, t.mossO, 1.8, 1.8, 1.2, 0.88, 0.04, '#b8f09c', 0.4, 0.24);
-    const snowTop = buildSuite(t.snowA, t.snowN, t.snowR, t.snowO, 1.8, 1.8, 0.78, 0.72, 0.06, '#dff4ff', 0.62, 0.22);
+    const aqueductStone = buildSuite(t.aqA, t.aqN, t.aqR, t.aqO, 1.6, 1.6, 1.25, 0.74, 0.08, '#9be8d8', 0.48, 0.25);
+    const basaltStone = buildSuite(t.cliffA, t.cliffN, t.cliffR, t.cliffO, 1.7, 1.7, 1.38, 0.86, 0.1, '#f0a67d', 0.5, 0.22);
+    const mossStone = buildSuite(t.mossA, t.mossN, t.mossR, t.mossO, 1.8, 1.8, 1.25, 0.72, 0.06, '#b8f09c', 0.44, 0.24);
+    const snowTop = buildSuite(t.snowA, t.snowN, t.snowR, t.snowO, 1.8, 1.8, 0.8, 0.64, 0.08, '#dff4ff', 0.64, 0.22);
 
     const hempRope = applyGhibliRimShader(
       new THREE.MeshStandardMaterial({
@@ -318,7 +317,8 @@ export function GhibliOrganicTreeProp({
 
 /**
  * Hunyuan3D-2 Ornate Ancient Carved Crystal Shrine Checkpoint Lantern (`checkpoint_lantern.glb`).
- * Completely replaces stretched cobblestone cylinder with a radiant sculpted pagoda shrine!
+ * Tuned with differentiated glazed ceramic specular sheen (low roughness + metallic rim highlight)
+ * AND a grounded dark ambient contact shadow disc so the shrine feels firmly anchored to the island!
  */
 export function CheckpointLanternProp({
   position = [0, 0, 0],
@@ -334,11 +334,46 @@ export function CheckpointLanternProp({
   const { scene } = useGLTF('/assets/models/checkpoint_lantern.glb', DRACO_PATH);
   const crystalRef = useRef<THREE.Mesh>(null);
 
-  const model = useMemo(() => {
-    const m = prepareHunyuanModel(scene, maxAniso, 'sit-on-top', 0, '#9ef5e8', 0.56);
+  const { model, groundShadowMat } = useMemo(() => {
+    const m = scene.clone(true);
+    m.traverse((node) => {
+      if (node instanceof THREE.Mesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+        const orig = node.material as THREE.MeshStandardMaterial | undefined;
+        if (orig && orig.isMeshStandardMaterial) {
+          const mat = orig.clone();
+          if (mat.map) {
+            mat.map.anisotropy = maxAniso;
+            mat.map.colorSpace = THREE.SRGBColorSpace;
+          }
+          // Glazed turquoise ceramic tiles & gilded bronze pillars catch crisp golden sunset specular highlights!
+          mat.roughness = 0.30;
+          mat.metalness = 0.24;
+          applyGhibliRimShader(mat, { rimColor: '#ffe6a3', rimStrength: 0.72, rimPower: 2.2 });
+          node.material = mat;
+        }
+      }
+    });
     m.scale.setScalar(scale);
     alignObjectToSurface(m, -0.02, 'sit-on-top', true);
-    return m;
+
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(32, 32, 8, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(14, 14, 24, 0.72)');
+    grad.addColorStop(0.6, 'rgba(14, 14, 24, 0.32)');
+    grad.addColorStop(1, 'rgba(14, 14, 24, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    const gsm = new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(c),
+      transparent: true,
+      depthWrite: false,
+    });
+    return { model: m, groundShadowMat: gsm };
   }, [scene, maxAniso, scale]);
 
   useFrame((state) => {
@@ -351,8 +386,11 @@ export function CheckpointLanternProp({
 
   return (
     <group position={position}>
+      {/* Grounded contact shadow disc firmly planting pavilion base onto meadow/stone/snow */}
+      <mesh position={[0, 0.025, 0]} rotation={[-Math.PI / 2, 0, 0]} material={groundShadowMat}>
+        <planeGeometry args={[2.9 * scale, 2.9 * scale]} />
+      </mesh>
       <primitive object={model} />
-      {/* Floating glowing rune crystal crown signaling active vs ready checkpoint */}
       <mesh ref={crystalRef} position={[0, 2.68 * scale, 0]}>
         <octahedronGeometry args={[0.26, 0]} />
         <meshStandardMaterial

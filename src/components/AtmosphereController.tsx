@@ -559,9 +559,9 @@ export function PlayerContactShadows() {
     canvas.height = 64;
     const ctx = canvas.getContext('2d')!;
     const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(18, 16, 30, 0.65)');
-    grad.addColorStop(0.55, 'rgba(18, 16, 30, 0.28)');
-    grad.addColorStop(1, 'rgba(18, 16, 30, 0.0)');
+    grad.addColorStop(0, 'rgba(12, 14, 24, 0.78)');
+    grad.addColorStop(0.55, 'rgba(12, 14, 24, 0.36)');
+    grad.addColorStop(1, 'rgba(12, 14, 24, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
     const tex = new THREE.CanvasTexture(canvas);
@@ -708,19 +708,19 @@ export function AtmosphereController() {
       <directionalLight
         ref={sunRef}
         position={[48, 34, -64]}
-        intensity={2.85}
+        intensity={2.95}
         color="#ffc470"
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
         shadow-camera-near={5}
-        shadow-camera-far={165}
-        shadow-camera-left={-30}
-        shadow-camera-right={30}
-        shadow-camera-top={30}
-        shadow-camera-bottom={-30}
-        shadow-bias={-0.00035}
-        shadow-normalBias={0.03}
+        shadow-camera-far={155}
+        shadow-camera-left={-22}
+        shadow-camera-right={22}
+        shadow-camera-top={22}
+        shadow-camera-bottom={-22}
+        shadow-bias={-0.00025}
+        shadow-normalBias={0.025}
       />
 
       {/* Rich Cool Twilight Indigo-Violet Shadow Fill Bounce for cinematic film contrast */}
@@ -731,7 +731,7 @@ export function AtmosphereController() {
       <FloatingAtmosphericParticles />
 
       <EffectComposer multisampling={0}>
-        <N8AO halfRes aoRadius={1.35} intensity={1.7} distanceFalloff={1.15} quality="medium" />
+        <N8AO halfRes aoRadius={1.55} intensity={2.05} distanceFalloff={1.08} quality="medium" />
         <Bloom mipmapBlur luminanceThreshold={0.96} intensity={0.44} radius={0.66} />
         <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
       </EffectComposer>

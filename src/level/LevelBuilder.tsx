@@ -13,7 +13,6 @@ import {
   BouncyMushroomProp,
   CheckpointLanternProp,
   FloatingIslandUnderside,
-  FoliageBushProp,
   RuinArchProp,
   SnowShrineProp,
   StonePillarColumnProp,
@@ -110,7 +109,7 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
 
         {useRoundedPlateau ? (
           <group>
-            {/* Sculpted beveled 14-sided stone & grass/snow plateau with stepped lower stone rim */}
+            {/* High-segment 28-sided smooth organic plateau wrapped in sculpted rim moss boulders! */}
             <mesh
               position={[0, h / 2 - 0.19, 0]}
               scale={[cylScaleX, 1, cylScaleZ]}
@@ -118,7 +117,7 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
               receiveShadow
               material={plateauMats}
             >
-              <cylinderGeometry args={[cylRadius * 0.99, cylRadius * 0.91, 0.38, 14]} />
+              <cylinderGeometry args={[cylRadius * 0.99, cylRadius * 0.92, 0.38, 28]} />
             </mesh>
             <mesh
               position={[0, h / 2 - 0.54, 0]}
@@ -127,7 +126,7 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
               receiveShadow
               material={rimMat}
             >
-              <cylinderGeometry args={[cylRadius * 0.93, cylRadius * 0.78, 0.36, 12]} />
+              <cylinderGeometry args={[cylRadius * 0.94, cylRadius * 0.78, 0.36, 24]} />
             </mesh>
           </group>
         ) : (
@@ -196,26 +195,6 @@ function StaticPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
           </RigidBody>
         </group>
       )}
-
-      {/* Hunyuan3D-2 Sculpted Flowering Moss Shrubs on Start Meadow & Lush Biome Platforms */}
-      {stage.propTag === 'start_meadow' && (
-        <group position={[x, y, z]}>
-          <FoliageBushProp position={[-2.95, 0, -2.95]} rotationY={0.4} scale={0.78} />
-          <FoliageBushProp position={[3.05, 0, -2.85]} rotationY={2.1} scale={0.72} />
-          <FoliageBushProp position={[3.2, 0, 2.2]} rotationY={4.0} scale={0.84} />
-        </group>
-      )}
-      {stage.propTag !== 'start_meadow' &&
-        !stage.isSummit &&
-        w >= 4.2 &&
-        (stage.zone === 'tundra' || stage.zone === 'aqueduct' || stage.zone === 'windmill') &&
-        stage.index % 2 === 0 && (
-          <FoliageBushProp
-            position={[x + (stage.index % 4 === 0 ? 1 : -1) * w * 0.34, y, z + d * 0.22]}
-            rotationY={stage.index * 1.4}
-            scale={0.58}
-          />
-        )}
 
       {/* Celestial Biome Fluted Sanctuary Columns */}
       {stage.propTag === 'temple_sanctuary' && w >= 5.6 && (

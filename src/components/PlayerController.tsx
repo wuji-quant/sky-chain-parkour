@@ -23,7 +23,12 @@ import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/ch
 import { CompanionAIController } from '../physics/companionAI';
 import { CHECKPOINT_LIST, extractCheckpoints, getAllStagesForSession } from '../level/levelData';
 import { INITIAL_SPAWN, QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
-import { networkTransport, PlayerAnimState } from '../network/syncProtocol';
+import {
+  networkTransport,
+  PlayerAnimState,
+  PlayerStateSnapshot,
+  PullEventPacket,
+} from '../network/syncProtocol';
 import { soundEngine } from '../audio/soundEngine';
 
 const MAX_P = PHYSICS.MAX_PARTY_SIZE;
@@ -76,6 +81,10 @@ declare global {
         endlessMode: boolean;
         qualityTier: QualityTier;
         showPerfOverlay: boolean;
+        roomId: string | null;
+        roomStatus: string;
+        roomOnlineCount: number;
+        roomLocalSlot: number;
         chainDistance: number;
         chainTension: number;
         anyDangling: boolean;
@@ -135,10 +144,74 @@ export function PlayerController() {
   const handledResetNonceRef = useRef(0);
   const prevPartySizeRef = useRef(partySize);
   const settleFramesRef = useRef(0);
+  const remoteSnapshotsRef = useRef<Map<number, { snapshot: PlayerStateSnapshot; receivedAt: number }>>(new Map());
+  const remotePullsRef = useRef<Map<number, { event: PullEventPacket; receivedAt: number }>>(new Map());
+  const prevLocalWinchingRef = useRef(false);
 
   useEffect(() => {
     soundEngine.setMuted(muted);
   }, [muted]);
+
+  // Subscribe to WebSocketRoomTransport / LocalLoopbackTransport room roster, peer states, pull & level events
+  useEffect(() => {
+    const unsubRoom = networkTransport.subscribeRoomState((room) => {
+      useGameStore.getState().syncRoomNetworkState(room);
+      // Clean stale snapshots for slots that left the room
+      const activeSet = new Set(room.onlineSlots);
+      for (const slot of remoteSnapshotsRef.current.keys()) {
+        if (!activeSet.has(slot)) {
+          remoteSnapshotsRef.current.delete(slot);
+        }
+      }
+    });
+
+    const unsubNet = networkTransport.subscribe((envelope) => {
+      if (envelope.kind === 'player') {
+        if (runtimeRef.remoteSlots.has(envelope.payload.id)) {
+          remoteSnapshotsRef.current.set(envelope.payload.id, {
+            snapshot: envelope.payload,
+            receivedAt: performance.now(),
+          });
+        }
+      } else if (envelope.kind === 'pull') {
+        if (runtimeRef.remoteSlots.has(envelope.payload.fromSlot)) {
+          remotePullsRef.current.set(envelope.payload.fromSlot, {
+            event: envelope.payload,
+            receivedAt: performance.now(),
+          });
+        }
+      } else if (envelope.kind === 'event') {
+        const ev = envelope.payload;
+        if (ev.type === 'crumble_trigger' && ev.platformId) {
+          const cr = runtimeRef.crumblePlatforms.get(ev.platformId);
+          if (cr && cr.state === 'solid') {
+            cr.state = 'shaking';
+            cr.timer = 0;
+          }
+        } else if (ev.type === 'checkpoint_activate' && ev.checkpointId) {
+          const cp = CHECKPOINT_LIST.find((c) => c.id === ev.checkpointId);
+          if (cp) {
+            const st = useGameStore.getState();
+            if (st.activeCheckpointId !== cp.id) {
+              st.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
+              soundEngine.playCheckpointChime();
+            }
+          }
+        } else if (ev.type === 'summit_reached') {
+          const st = useGameStore.getState();
+          if (!st.summitReached) {
+            st.markSummit();
+            soundEngine.playSummitFanfare();
+          }
+        }
+      }
+    });
+
+    return () => {
+      unsubRoom();
+      unsubNet();
+    };
+  }, []);
 
   const getScratchRay = (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): RAPIER.Ray => {
     if (!rayRef.current) {
@@ -385,6 +458,10 @@ export function PlayerController() {
           endlessMode: s.endlessMode,
           qualityTier: s.qualityTier,
           showPerfOverlay: s.showPerfOverlay,
+          roomId: s.roomId,
+          roomStatus: s.roomStatus,
+          roomOnlineCount: s.roomOnlineCount,
+          roomLocalSlot: s.roomLocalSlot,
           chainDistance: runtimeRef.maxChainDistance,
           chainTension: runtimeRef.maxChainTension,
           anyDangling: runtimeRef.anyDangling,
@@ -671,12 +748,15 @@ export function PlayerController() {
     runtimeRef.tick += 1;
 
     const leadIdx = Math.min(store.activeLeadIndex, n - 1);
-    const localP2Idx = store.controlMode === 'local' && n >= 2 ? (leadIdx === 0 ? 1 : 0) : -1;
+    const isOnlineRoom = store.roomStatus === 'connected';
+    const remoteSlots = runtimeRef.remoteSlots;
+    const localP2Idx = !isOnlineRoom && store.controlMode === 'local' && n >= 2 ? (leadIdx === 0 ? 1 : 0) : -1;
     const camYaw = runtimeRef.cameraYaw;
     _forward.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
     _right.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
     const keys = keysRef.current;
     const nowSec = state.clock.elapsedTime;
+    const nowPerf = performance.now();
 
     for (let i = 0; i < MAX_P; i++) {
       _justJumped[i] = false;
@@ -753,6 +833,46 @@ export function PlayerController() {
     for (let i = 0; i < n; i++) {
       const m = runtimeRef.party[i];
       const b = bodyRefs.current[i]!;
+
+      // Remote human peer driven by live WebSocket snapshots (smoothly interpolated into physics + chain!)
+      if (isOnlineRoom && remoteSlots.has(i)) {
+        const remoteEntry = remoteSnapshotsRef.current.get(i);
+        if (remoteEntry) {
+          const snap = remoteEntry.snapshot;
+          const distSq =
+            (snap.position.x - m.pos.x) ** 2 +
+            (snap.position.y - m.pos.y) ** 2 +
+            (snap.position.z - m.pos.z) ** 2;
+          if (distSq > 36) {
+            m.pos.set(snap.position.x, snap.position.y, snap.position.z);
+          } else {
+            const blend = 1 - Math.exp(-18 * dt);
+            m.pos.x = THREE.MathUtils.lerp(m.pos.x, snap.position.x, blend);
+            m.pos.y = THREE.MathUtils.lerp(m.pos.y, snap.position.y, blend);
+            m.pos.z = THREE.MathUtils.lerp(m.pos.z, snap.position.z, blend);
+          }
+          m.vel.set(snap.velocity.x, snap.velocity.y, snap.velocity.z);
+          const remSpd = Math.hypot(m.vel.x, m.vel.z);
+          const remAccel = (remSpd - prevHorizSpdRef.current[i]) / Math.max(dt, 0.008);
+          m.horizAccel = THREE.MathUtils.lerp(m.horizAccel, remAccel, 1 - Math.exp(-12 * dt));
+          prevHorizSpdRef.current[i] = remSpd;
+
+          let remDYaw = snap.yaw - m.yaw;
+          while (remDYaw > Math.PI) remDYaw -= Math.PI * 2;
+          while (remDYaw < -Math.PI) remDYaw += Math.PI * 2;
+          m.turnRate = THREE.MathUtils.lerp(m.turnRate, remDYaw / Math.max(dt, 0.008), 1 - Math.exp(-10 * dt));
+          m.yaw = snap.yaw;
+          prevYawRef.current[i] = snap.yaw;
+
+          m.grounded = snap.grounded;
+          m.bracing = snap.bracing;
+          m.anim = snap.animState;
+          _wantWinchArr[i] = snap.bracing;
+          b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
+        }
+        continue;
+      }
+
       let speedScale = 1.0;
       _wish.set(0, 0, 0);
 
@@ -1134,6 +1254,11 @@ export function PlayerController() {
       for (let i = 0; i < n; i++) {
         const m = runtimeRef.party[i];
         const b = bodyRefs.current[i]!;
+        if (isOnlineRoom && remoteSlots.has(i)) {
+          // Remote peers remain authoritative over their own pose; still mirror dangling flag for UI
+          m.dangling = chainRes.danglingFlags[i];
+          continue;
+        }
         if (m.ledgeState === 'none') {
           m.vel.add(chainRes.deltaVels[i]);
           const fix = chainRes.posFixes[i];
@@ -1151,6 +1276,31 @@ export function PlayerController() {
         m.dangling = m.ledgeState === 'none' && chainRes.danglingFlags[i];
         m.bracing = m.ledgeState === 'none' && chainRes.bracingFlags[i];
       }
+
+      // Apply incoming remote F-winch pull rescue force onto local player if a remote teammate is hoisting us!
+      if (isOnlineRoom) {
+        const localM = runtimeRef.party[leadIdx];
+        if (localM.ledgeState === 'none') {
+          for (const entry of remotePullsRef.current.values()) {
+            if (nowPerf - entry.receivedAt > 280 || !entry.event.active) continue;
+            if (entry.event.targetSlot !== leadIdx) continue;
+            const ax = entry.event.anchorPos.x;
+            const ay = entry.event.anchorPos.y;
+            const az = entry.event.anchorPos.z;
+            const dx = ax - localM.pos.x;
+            const dy = ay + 0.55 - localM.pos.y;
+            const dz = az - localM.pos.z;
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist > 0.85) {
+              const pullGain = Math.min(PHYSICS.CHAIN_HOIST_SPEED * 1.15, dist * 2.6);
+              localM.vel.x += ((dx / dist) * pullGain - localM.vel.x) * Math.min(1, dt * 6.5);
+              localM.vel.y = Math.max(localM.vel.y + 18 * dt, Math.min(8.2, (dy / dist) * pullGain + 2.2));
+              localM.vel.z += ((dz / dist) * pullGain - localM.vel.z) * Math.min(1, dt * 6.5);
+              actWinch = true;
+            }
+          }
+        }
+      }
     } else {
       runtimeRef.party[0].dangling = false;
       runtimeRef.party[0].bracing = false;
@@ -1165,32 +1315,90 @@ export function PlayerController() {
     for (let i = 0; i < n; i++) {
       const m = runtimeRef.party[i];
       const b = bodyRefs.current[i]!;
-      b.setLinvel({ x: m.vel.x, y: m.vel.y, z: m.vel.z }, true);
+      const isRemotePeer = isOnlineRoom && remoteSlots.has(i);
+      if (isRemotePeer) {
+        b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      } else {
+        b.setLinvel({ x: m.vel.x, y: m.vel.y, z: m.vel.z }, true);
+      }
 
       if (m.ledgeState === 'hang') anyLedgeHang = true;
       if (m.inUpdraft) anyUpdraft = true;
 
-      const hSpd = Math.hypot(m.vel.x, m.vel.z);
-      m.anim = ((): PlayerAnimState => {
-        if (m.ledgeState === 'mantle') return 'ledge_mantle';
-        if (m.ledgeState === 'hang') return m.ledgeShimmyDir !== 0 ? 'ledge_shimmy' : 'ledge_hang';
-        if (m.bracing) return 'brace';
-        if (m.dangling) return 'dangle';
-        if (!m.grounded) {
-          if (m.jumpLaunchTimer > 0 && m.vel.y > 0) return 'jump_start';
-          if (m.vel.y > 2.2) return 'jump_ascend';
-          if (m.vel.y >= -2.2) return 'jump_apex';
-          return 'fall';
-        }
-        if (m.landImpactTimer > 0.08 && hSpd < 4.5) return 'land';
-        if (hSpd > 3.6) return 'run';
-        if (hSpd > 0.35) return 'walk';
-        return 'idle';
-      })();
+      if (!isRemotePeer) {
+        const hSpd = Math.hypot(m.vel.x, m.vel.z);
+        m.anim = ((): PlayerAnimState => {
+          if (m.ledgeState === 'mantle') return 'ledge_mantle';
+          if (m.ledgeState === 'hang') return m.ledgeShimmyDir !== 0 ? 'ledge_shimmy' : 'ledge_hang';
+          if (m.bracing) return 'brace';
+          if (m.dangling) return 'dangle';
+          if (!m.grounded) {
+            if (m.jumpLaunchTimer > 0 && m.vel.y > 0) return 'jump_start';
+            if (m.vel.y > 2.2) return 'jump_ascend';
+            if (m.vel.y >= -2.2) return 'jump_apex';
+            return 'fall';
+          }
+          if (m.landImpactTimer > 0.08 && hSpd < 4.5) return 'land';
+          if (hSpd > 3.6) return 'run';
+          if (hSpd > 0.35) return 'walk';
+          return 'idle';
+        })();
+      }
 
       if (m.pos.y >= PHYSICS.VOID_RESET_Y) allBelowVoid = false;
       if (m.pos.y < -32) anyDeepFall = true;
       if (m.pos.y > maxPartyY) maxPartyY = m.pos.y;
+    }
+
+    // Broadcast local player pose, pull rescue & (for host) chain snapshot over WebSocket when online
+    if (isOnlineRoom) {
+      const localM = runtimeRef.party[leadIdx];
+      networkTransport.sendPlayerSnapshot({
+        id: leadIdx,
+        tick: runtimeRef.tick,
+        position: { x: localM.pos.x, y: localM.pos.y, z: localM.pos.z },
+        velocity: { x: localM.vel.x, y: localM.vel.y, z: localM.vel.z },
+        yaw: localM.yaw,
+        grounded: localM.grounded,
+        bracing: localM.bracing,
+        animState: localM.anim,
+      });
+
+      const localPulling = Boolean(_wantWinchArr[leadIdx] && localM.grounded && n > 1);
+      if (localPulling || prevLocalWinchingRef.current) {
+        // Choose adjacent neighbor slot being winched (prefer a dangling neighbor)
+        let targetSlot = leadIdx + 1 < n ? leadIdx + 1 : Math.max(0, leadIdx - 1);
+        if (leadIdx > 0 && runtimeRef.party[leadIdx - 1].dangling) {
+          targetSlot = leadIdx - 1;
+        } else if (leadIdx + 1 < n && runtimeRef.party[leadIdx + 1].dangling) {
+          targetSlot = leadIdx + 1;
+        }
+        networkTransport.sendPullEvent({
+          tick: runtimeRef.tick,
+          fromSlot: leadIdx,
+          targetSlot,
+          active: localPulling,
+          effectiveLength: minEffLen,
+          anchorPos: { x: localM.pos.x, y: localM.pos.y, z: localM.pos.z },
+        });
+      }
+      prevLocalWinchingRef.current = localPulling;
+
+      if (store.roomMode === 'host' && n > 1) {
+        networkTransport.sendChainSnapshot({
+          tick: runtimeRef.tick,
+          partySize: n,
+          maxTension: maxTens,
+          segments: runtimeRef.segments.slice(0, n - 1).map((seg) => ({
+            fromId: seg.fromId,
+            toId: seg.toId,
+            distance: seg.distance,
+            effectiveLength: seg.effectiveLength,
+            tension: seg.tension,
+            winchingBy: seg.winchingBy,
+          })),
+        });
+      }
     }
 
     runtimeRef.maxChainDistance = maxDist;
@@ -1212,7 +1420,24 @@ export function PlayerController() {
     }
     soundEngine.updateAmbience(Math.max(0, lead.pos.y), leadSpeed + (lead.inCrosswind ? 4.5 : 0), anyUpdraft);
 
-    if (allBelowVoid || anyDeepFall) {
+    if (isOnlineRoom) {
+      if (lead.pos.y < PHYSICS.VOID_RESET_Y) {
+        const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
+        const bLead = bodyRefs.current[leadIdx];
+        const found = findSafeClearancePosition(rapier, world, spawn[0], spawn[1], spawn[2], bLead, _safePosTmp);
+        const px = found ? _safePosTmp.x : spawn[0];
+        const py = found ? _safePosTmp.y : spawn[1];
+        const pz = found ? _safePosTmp.z : spawn[2];
+        if (bLead) {
+          bLead.setTranslation({ x: px, y: py, z: pz }, true);
+          bLead.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        }
+        lead.pos.set(px, py, pz);
+        lead.vel.set(0, 0, 0);
+        store.showToast(`坠入云海，已返回 ${store.activeCheckpointLabel}`);
+        return;
+      }
+    } else if (allBelowVoid || anyDeepFall) {
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
       teleportParty(spawn);
       store.showToast(

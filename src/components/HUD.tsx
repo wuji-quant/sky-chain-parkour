@@ -50,6 +50,13 @@ export function HUD() {
   const cameraDistance = useGameStore((s) => s.cameraDistance);
   const toastMessage = useGameStore((s) => s.toastMessage);
   const toastNonce = useGameStore((s) => s.toastNonce);
+  const roomId = useGameStore((s) => s.roomId);
+  const roomStatus = useGameStore((s) => s.roomStatus);
+  const roomMode = useGameStore((s) => s.roomMode);
+  const roomLocalSlot = useGameStore((s) => s.roomLocalSlot);
+  const roomOnlineCount = useGameStore((s) => s.roomOnlineCount);
+  const roomMaxPlayers = useGameStore((s) => s.roomMaxPlayers);
+  const showToast = useGameStore((s) => s.showToast);
 
   const addPartyMember = useGameStore((s) => s.addPartyMember);
   const removePartyMember = useGameStore((s) => s.removePartyMember);
@@ -158,6 +165,15 @@ export function HUD() {
     window.dispatchEvent(new Event('skychain:lock-pointer'));
   };
 
+  const copyRoomInviteUrl = () => {
+    if (!roomId) return;
+    const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`;
+    navigator.clipboard?.writeText(inviteUrl).then(
+      () => showToast(`已复制联机邀请链接：?room=${roomId}`),
+      () => showToast(`分享链接：${inviteUrl}`)
+    );
+  };
+
   const zoneInfo = ZONE_LABELS[zone];
 
   return (
@@ -236,8 +252,31 @@ export function HUD() {
         </div>
       )}
 
-      {/* Top-Right: Live Party Resize (+ / -), Modes, Warp & Settings */}
+      {/* Top-Right: Online Room Pill (when ?room= present), Live Party Resize (+ / -), Modes, Warp & Settings */}
       <div className="hud-actions">
+        {roomId && (
+          <button
+            className={`hud-btn hud-room-pill hud-room-${roomStatus}`}
+            onClick={copyRoomInviteUrl}
+            title="点击复制联机邀请链接分享给好友"
+            data-testid="room-badge"
+          >
+            <span className="hud-room-dot" />
+            <span>
+              房间 <strong>{roomId}</strong>
+            </span>
+            <span className="hud-room-meta">
+              {roomStatus === 'connected'
+                ? `${roomOnlineCount}/${roomMaxPlayers} 在线 · #${roomLocalSlot + 1}${roomMode === 'host' ? '房主' : ''}`
+                : roomStatus === 'connecting'
+                  ? '连接中…'
+                  : roomStatus === 'reconnecting'
+                    ? '重连中…'
+                    : '离线回退'}
+            </span>
+          </button>
+        )}
+
         <div className="hud-party-pill" title="随时实时增减游玩人数（快捷键 [ / ]）">
           <button
             className="hud-party-btn"

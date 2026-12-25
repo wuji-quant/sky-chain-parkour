@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "verify:level": "node scripts/verify_level.mjs",
     "verify:physics": "node scripts/verify_physics.mjs"
   },

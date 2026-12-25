@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import type { RapierRigidBody } from '@react-three/rapier';
 import { create } from 'zustand';
 import { AltitudeZone, getZoneForAltitude, PHYSICS } from '../physics/constants';
-import { PlayerAnimState, PlayerId } from '../network/syncProtocol';
+import {
+  MAX_ROOM_PLAYERS,
+  networkTransport,
+  PlayerAnimState,
+  PlayerId,
+  RoomConnectionStatus,
+  RoomNetworkState,
+} from '../network/syncProtocol';
 
 export type QualityTier = 'low' | 'high' | 'ultra';
 
@@ -180,6 +187,7 @@ export const runtimeRef = {
   partySize: 2,
   activeLeadIndex: 0,
   activeChunkIdx: 0,
+  remoteSlots: new Set<number>(),
   qualityTier: initialQuality as QualityTier,
   party: createInitialParty(),
   segments: createInitialSegments(),
@@ -253,6 +261,17 @@ export interface GameState {
   hardResetRequested: boolean;
   warpTarget: [number, number, number] | null;
 
+  // Online WebSocket Room state (?room=<id>)
+  roomId: string | null;
+  roomStatus: RoomConnectionStatus;
+  roomMode: 'offline' | 'host' | 'client';
+  roomLocalSlot: PlayerId;
+  roomHostSlot: PlayerId;
+  roomOnlineSlots: PlayerId[];
+  roomOnlineCount: number;
+  roomMaxPlayers: number;
+  roomFallbackReason: string | null;
+
   syncDiscreteTelemetry: (data: {
     altitude: number;
     chainDistance: number;
@@ -264,6 +283,7 @@ export interface GameState {
     hoistingBy: PlayerId | null;
     dt: number;
   }) => void;
+  syncRoomNetworkState: (room: RoomNetworkState) => void;
   addPartyMember: () => void;
   removePartyMember: () => void;
   setPartySize: (size: number) => void;
@@ -325,6 +345,72 @@ export const useGameStore = create<GameState>((set, get) => ({
   resetNonce: 0,
   hardResetRequested: false,
   warpTarget: null,
+
+  roomId: networkTransport.getRoomState().roomId,
+  roomStatus: networkTransport.getRoomState().status,
+  roomMode: networkTransport.getRoomState().mode,
+  roomLocalSlot: networkTransport.getRoomState().localSlot,
+  roomHostSlot: networkTransport.getRoomState().hostSlot,
+  roomOnlineSlots: networkTransport.getRoomState().onlineSlots,
+  roomOnlineCount: networkTransport.getRoomState().onlineCount,
+  roomMaxPlayers: MAX_ROOM_PLAYERS,
+  roomFallbackReason: networkTransport.getRoomState().fallbackReason,
+
+  syncRoomNetworkState: (room) => {
+    const prev = get();
+    const isConnected = room.status === 'connected';
+
+    runtimeRef.remoteSlots.clear();
+    if (isConnected) {
+      for (const s of room.onlineSlots) {
+        if (s !== room.localSlot) runtimeRef.remoteSlots.add(s);
+      }
+    }
+
+    let nextPartySize = prev.partySize;
+    let nextLead = prev.activeLeadIndex;
+    if (isConnected) {
+      const maxSlotNeeded = room.onlineSlots.reduce((acc, s) => Math.max(acc, s + 1), room.localSlot + 1);
+      nextPartySize = Math.min(PHYSICS.MAX_PARTY_SIZE, Math.max(prev.partySize, 2, maxSlotNeeded));
+      nextLead = Math.min(room.localSlot, nextPartySize - 1);
+      runtimeRef.partySize = nextPartySize;
+      runtimeRef.activeLeadIndex = nextLead;
+    }
+
+    let toastMsg: string | null = null;
+    if (room.status === 'connected' && prev.roomStatus !== 'connected') {
+      toastMsg = `已连入联机房间 ${room.roomId} · 槽位 #${room.localSlot + 1}（${room.onlineCount}/${room.maxPlayers} 在线）`;
+    } else if (room.status === 'connected' && prev.roomStatus === 'connected' && room.onlineCount !== prev.roomOnlineCount) {
+      toastMsg =
+        room.onlineCount > prev.roomOnlineCount
+          ? `新旅人加入房间 ${room.roomId}（当前 ${room.onlineCount}/${room.maxPlayers} 在线）`
+          : `有旅人离开房间 ${room.roomId}（当前 ${room.onlineCount}/${room.maxPlayers} 在线）`;
+    } else if (room.status === 'fallback' && prev.roomStatus !== 'fallback') {
+      toastMsg = room.fallbackReason ?? '联机房间暂不可用，已平滑回退本地离线模式';
+    } else if (room.status === 'reconnecting' && prev.roomStatus !== 'reconnecting') {
+      toastMsg = `房间 ${room.roomId} 连接中断，正在尝试重连…`;
+    }
+
+    set((s) => ({
+      roomId: room.roomId,
+      roomStatus: room.status,
+      roomMode: room.mode,
+      roomLocalSlot: room.localSlot,
+      roomHostSlot: room.hostSlot,
+      roomOnlineSlots: room.onlineSlots,
+      roomOnlineCount: room.onlineCount,
+      roomMaxPlayers: room.maxPlayers,
+      roomFallbackReason: room.fallbackReason,
+      partySize: nextPartySize,
+      activeLeadIndex: nextLead,
+      ...(toastMsg
+        ? {
+            toastMessage: toastMsg,
+            toastNonce: s.toastNonce + 1,
+          }
+        : {}),
+    }));
+  },
 
   syncDiscreteTelemetry: ({
     altitude,
@@ -440,6 +526,10 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   cycleLeadMember: () => {
     const s = get();
+    if (s.roomStatus === 'connected') {
+      s.showToast(`联机房间模式下主控固定为你的槽位 #${s.roomLocalSlot + 1}`);
+      return;
+    }
     if (s.partySize <= 1) return;
     const nextLead = (s.activeLeadIndex + 1) % s.partySize;
     runtimeRef.activeLeadIndex = nextLead;
@@ -452,6 +542,10 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   toggleControlMode: () => {
     const s = get();
+    if (s.roomStatus === 'connected') {
+      s.showToast(`当前为在线多人房间 ${s.roomId}（${s.roomOnlineCount}/${s.roomMaxPlayers} 人在线）`);
+      return;
+    }
     if (s.partySize < 2) {
       s.showToast('请先点击 [+ 队友] 增加至 2 人以上再切换双人同键盘');
       return;

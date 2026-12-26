@@ -106,7 +106,7 @@ function getGrassSeaMaterial(
       uSunColor: sharedAtmosphereUniforms.uSunColor,
       uHemiSky: sharedAtmosphereUniforms.uHemiSky,
       uHemiGnd: sharedAtmosphereUniforms.uHemiGnd,
-      uSunDir: { value: new THREE.Vector3(0.56, 0.34, -0.75).normalize() },
+      uSunDir: sharedAtmosphereUniforms.uSunDir,
     },
     vertexShader: `
       attribute vec3 aRootPos;
@@ -218,17 +218,17 @@ function getGrassSeaMaterial(
         vec3 albedo = mix(groundCol * 0.86, midCol, smoothstep(0.04, 0.48, vT));
         albedo = mix(albedo, tipCol, smoothstep(0.45, 0.98, vT));
 
-        // 3. Soft analytical Ghibli lighting (warm sunset wrap + cool hemisphere ambient + backlit translucency!)
+        // 3. Soft analytical Zelda/Ghibli lighting (warm sunlight wrap + cool sky bounce + golden backlit SSS!)
         vec3 N = normalize(vWorldNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
-        float sunWrap = smoothstep(-0.35, 0.95, dot(N, uSunDir));
+        float sunWrap = smoothstep(-0.30, 0.90, dot(N, uSunDir));
         float backLight = pow(clamp(dot(V, -uSunDir), 0.0, 1.0), 2.4) * (0.25 + 0.75 * vT);
-        vec3 hemi = mix(uHemiGnd, uHemiSky, 0.35 + 0.65 * vT) * 0.56;
-        vec3 direct = uSunColor * (0.58 + 0.64 * sunWrap) * (0.62 + 0.45 * vT);
-        vec3 sss = vec3(0.55, 0.72, 0.22) * uSunColor * backLight * 0.38;
+        vec3 hemi = mix(uHemiGnd, uHemiSky, 0.38 + 0.62 * vT) * 0.56;
+        vec3 direct = uSunColor * (0.56 + 0.62 * sunWrap) * (0.64 + 0.42 * vT);
+        vec3 sss = vec3(0.62, 0.68, 0.28) * uSunColor * backLight * 0.34;
 
-        // Soft micro-AO near the soil root so grass looks lush and grounded without needing expensive SSAO!
-        float rootAo = mix(0.68, 1.06, smoothstep(0.0, 0.46, vT));
+        // Soft micro-AO near the soil root so grass looks lush and grounded without harsh seams
+        float rootAo = mix(0.66, 1.04, smoothstep(0.0, 0.48, vT));
         vec3 col = albedo * (hemi + direct) * rootAo + sss;
 
         // 4. Exponential height-matched atmospheric sunset fog
@@ -300,12 +300,12 @@ export function ChunkLushGrassSea({
 
       const tipPalette =
         s.zone === 'tundra'
-          ? ['#a6e258', '#bce868', '#8ad452', '#cfe872']
+          ? ['#7ba85e', '#92ba6e', '#6e9a54', '#b3bf6e']
           : s.zone === 'aqueduct'
-            ? ['#7ed88c', '#98e29a', '#6cc882', '#b0e69e']
+            ? ['#72a87c', '#89ba8a', '#669972', '#a6be7e']
             : s.zone === 'windmill'
-              ? ['#d4cf64', '#e6d874', '#b8c456', '#ebd87e']
-              : ['#9ab868', '#b4c678', '#86a85c', '#c2cc84'];
+              ? ['#d8ae48', '#e4c25e', '#c2973a', '#b8ad54']
+              : ['#c9a652', '#d8ba68', '#a69c56', '#b8a85e'];
 
       for (let i = 0; i < rawCount; i++) {
         // Uniform disk sampling extending lush blades cleanly out to the mossy island perimeter

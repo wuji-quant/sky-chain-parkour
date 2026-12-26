@@ -18,7 +18,9 @@ import {
   SummitTempleAltarProp,
   UpdraftWindTotemProp,
   useExtractedGLBMesh,
+  useExtractedV10MultiMesh,
   useScenicMaterialSet,
+  useV10PreparedScene,
   WindmillTowerProp,
 } from '../components/ScenicModules';
 import { ChunkFoliageEcosystem, FoliageWindTicker } from '../components/FoliageEcosystem';
@@ -96,7 +98,7 @@ function selectDeckMaterial(stage: LevelStage, mats: MaterialSet) {
     case 'pillars':
       return mats.basaltStone;
     case 'windmill':
-      return mats.cliffRock;
+      return mats.autumnStone;
     case 'aqueduct':
       return mats.aqueductStone;
     case 'tundra':
@@ -107,9 +109,11 @@ function selectDeckMaterial(stage: LevelStage, mats: MaterialSet) {
 
 function selectRimMaterial(stage: LevelStage, mats: MaterialSet) {
   if (stage.zone === 'celestial') return mats.temple;
+  if (stage.zone === 'snowpeak') return mats.snowTop;
   if (stage.zone === 'aqueduct') return mats.aqueductStone;
   if (stage.zone === 'pillars') return mats.basaltStone;
-  return mats.cliffRock;
+  if (stage.zone === 'windmill') return mats.autumnStone;
+  return mats.stone;
 }
 
 function useObstacleRegistration(id: string, x: number, y: number, z: number, radius: number, enabled = true) {
@@ -123,19 +127,64 @@ function useObstacleRegistration(id: string, x: number, y: number, z: number, ra
 }
 
 /**
- * Instanced v7 A100 PBR+Draco Island Undersides & Carved Lotus Stepping Pillars per Chunk:
- * Compresses 25–40 individual island underside & column draw calls down to JUST 3 InstancedMesh calls!
+ * v10 Crisp Multi-Material Blender 4.2.3 Instanced Island Foundations & Carved Ivory Pillars:
+ * Replaces legacy melted-clay AI undersides with beveled Zonai/Eastern terraced ivory-and-bronze
+ * architecture (`v10_sky_island_base.glb` & `v10_ivory_pillar.glb`) in minimal InstancedMesh draw calls!
  */
-function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
-  const sculptIslandMesh = useExtractedGLBMesh('/assets/models/floating_island_sculpt_a.glb', '#ffbf78', 0.48);
-  const crystalIslandMesh = useExtractedGLBMesh('/assets/models/floating_island_crystal_b.glb', '#7ef2ff', 0.54);
-  const pillarMesh = useExtractedGLBMesh('/assets/models/carved_stepping_pillar.glb', '#ffd494', 0.52);
-  const brokenBridgeMesh = useExtractedGLBMesh('/assets/models/broken_aqueduct_bridge.glb', '#ffd89e', 0.48);
-  const timberBeamMesh = useExtractedGLBMesh('/assets/models/hanging_timber_beam.glb', '#ffcb80', 0.46);
+function MultiPartInstancedGroup({
+  parts,
+  items,
+  castShadow = false,
+}: {
+  parts: { geom: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[];
+  items: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number }[];
+  castShadow?: boolean;
+}) {
+  const refs = useRef<(THREE.InstancedMesh | null)[]>([]);
 
-  const sculptRef = useRef<THREE.InstancedMesh>(null);
-  const crystalRef = useRef<THREE.InstancedMesh>(null);
-  const pillarRef = useRef<THREE.InstancedMesh>(null);
+  useEffect(() => {
+    if (items.length === 0) return;
+    for (let p = 0; p < parts.length; p++) {
+      const mesh = refs.current[p];
+      if (!mesh) continue;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        _dummy.position.set(it.x, it.y, it.z);
+        _dummy.rotation.set(0, it.ry, 0);
+        _dummy.scale.set(it.sx, it.sy, it.sz);
+        _dummy.updateMatrix();
+        mesh.setMatrixAt(i, _dummy.matrix);
+      }
+      mesh.count = items.length;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }, [parts, items]);
+
+  if (items.length === 0) return null;
+  return (
+    <>
+      {parts.map((part, pIdx) => (
+        <instancedMesh
+          key={pIdx}
+          ref={(el) => {
+            refs.current[pIdx] = el;
+          }}
+          args={[part.geom, part.mat, items.length]}
+          castShadow={castShadow}
+          receiveShadow
+          frustumCulled={false}
+        />
+      ))}
+    </>
+  );
+}
+
+function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
+  const v10IslandBase = useExtractedV10MultiMesh('/assets/models/v10_sky_island_base.glb', '#ffebc2', 0.42);
+  const v10Pillar = useExtractedV10MultiMesh('/assets/models/v10_ivory_pillar.glb', '#ffebc2', 0.44);
+  const brokenBridgeMesh = useExtractedGLBMesh('/assets/models/broken_aqueduct_bridge.glb', '#ffebc2', 0.44);
+  const timberBeamMesh = useExtractedGLBMesh('/assets/models/hanging_timber_beam.glb', '#ffdfa0', 0.42);
+
   const brokenBridgeRef = useRef<THREE.InstancedMesh>(null);
   const timberBeamRef = useRef<THREE.InstancedMesh>(null);
 
@@ -149,60 +198,37 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       sz: number;
       ry: number;
     }
-    const sculpt: UnderItem[] = [];
-    const crystal: UnderItem[] = [];
+    const islands: UnderItem[] = [];
     const pillars: UnderItem[] = [];
     const brokenBridges: UnderItem[] = [];
     const timberBeams: UnderItem[] = [];
-
-    const pushIsland = (
-      list: UnderItem[],
-      refAsset: { size: THREE.Vector3 } | null,
-      x: number,
-      y: number,
-      z: number,
-      w: number,
-      h: number,
-      d: number,
-      ry = 0
-    ) => {
-      if (!refAsset) return;
-      const sx = (w * 1.04) / Math.max(refAsset.size.x, 0.1);
-      const szScale = (d * 1.04) / Math.max(refAsset.size.z, 0.1);
-      const targetH = Math.max(h * 1.15, Math.min(w, d) * 0.78);
-      const sy = targetH / Math.max(refAsset.size.y, 0.1);
-      list.push({ x, y: y - 0.3, z, sx, sy, sz: szScale, ry });
-    };
 
     for (const s of stages) {
       const [x, y, z] = s.position;
       const [w, h, d] = s.size;
       const yawJitter = (s.index * 1.37) % (Math.PI * 2);
-      if (s.type === 'static' || s.type === 'bounce' || s.type === 'updraft' || s.type === 'wind_cannon') {
-        if (s.zone === 'pillars' || s.zone === 'snowpeak' || s.zone === 'celestial') {
-          pushIsland(crystal, crystalIslandMesh, x, y, z, w, h, d, yawJitter);
-        } else {
-          pushIsland(sculpt, sculptIslandMesh, x, y, z, w, h, d, yawJitter);
-        }
-      } else if (s.type === 'pendulum') {
-        pushIsland(
-          s.zone === 'pillars' || s.zone === 'snowpeak' || s.zone === 'celestial' ? crystal : sculpt,
-          s.zone === 'pillars' || s.zone === 'snowpeak' || s.zone === 'celestial' ? crystalIslandMesh : sculptIslandMesh,
-          x,
-          y,
-          z,
-          w,
-          h,
-          d,
-          s.rotationY ?? 0
-        );
-      } else if (s.type === 'pillar' && pillarMesh) {
-        const sx = (w * 1.01) / Math.max(pillarMesh.size.x, 0.1);
-        const szScale = (d * 1.01) / Math.max(pillarMesh.size.z, 0.1);
-        const sy = Math.max(h * 0.78, w * 1.55) / Math.max(pillarMesh.size.y, 0.1);
+      if (
+        (s.type === 'static' ||
+          s.type === 'bounce' ||
+          s.type === 'updraft' ||
+          s.type === 'wind_cannon' ||
+          s.type === 'boost_ring_chain' ||
+          s.type === 'launch_pad' ||
+          s.type === 'ruin_gauntlet' ||
+          s.type === 'pendulum') &&
+        v10IslandBase
+      ) {
+        const sx = (w * 1.03) / Math.max(v10IslandBase.size.x, 0.1);
+        const szScale = (d * 1.03) / Math.max(v10IslandBase.size.z, 0.1);
+        const targetH = Math.max(h * 1.25, Math.min(w, d) * 0.72);
+        const sy = targetH / Math.max(v10IslandBase.size.y, 0.1);
+        islands.push({ x, y: y - 0.34, z, sx, sy, sz: szScale, ry: s.type === 'ruin_gauntlet' || s.type === 'pendulum' ? (s.rotationY ?? 0) : yawJitter });
+      } else if (s.type === 'pillar' && v10Pillar) {
+        const sx = (w * 1.02) / Math.max(v10Pillar.size.x, 0.1);
+        const szScale = (d * 1.02) / Math.max(v10Pillar.size.z, 0.1);
+        const sy = Math.max(h * 0.85, w * 1.6) / Math.max(v10Pillar.size.y, 0.1);
         pillars.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
       } else if (s.type === 'broken_bridge' && brokenBridgeMesh) {
-        // Exact 1:1 non-circular viaduct bridge fit: flat roadbed top at y=0 matches CuboidCollider flush!
         const sx = (w * 1.03) / Math.max(brokenBridgeMesh.size.x, 0.1);
         const sy = Math.max(h * 1.65, w * 0.92) / Math.max(brokenBridgeMesh.size.y, 0.1);
         const szScale = (d * 1.01) / Math.max(brokenBridgeMesh.size.z, 0.1);
@@ -214,8 +240,8 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
         timberBeams.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
       }
     }
-    return { sculpt, crystal, pillars, brokenBridges, timberBeams };
-  }, [stages, sculptIslandMesh, crystalIslandMesh, pillarMesh, brokenBridgeMesh, timberBeamMesh]);
+    return { islands, pillars, brokenBridges, timberBeams };
+  }, [stages, v10IslandBase, v10Pillar, brokenBridgeMesh, timberBeamMesh]);
 
   useEffect(() => {
     const fill = (
@@ -234,40 +260,14 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       mesh.count = items.length;
       mesh.instanceMatrix.needsUpdate = true;
     };
-    fill(sculptRef.current, buckets.sculpt);
-    fill(crystalRef.current, buckets.crystal);
-    fill(pillarRef.current, buckets.pillars);
     fill(brokenBridgeRef.current, buckets.brokenBridges);
     fill(timberBeamRef.current, buckets.timberBeams);
   }, [buckets]);
 
   return (
     <group name="chunk-instanced-understructures">
-      {sculptIslandMesh && buckets.sculpt.length > 0 && (
-        <instancedMesh
-          ref={sculptRef}
-          args={[sculptIslandMesh.geom, sculptIslandMesh.mat, buckets.sculpt.length]}
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-      {crystalIslandMesh && buckets.crystal.length > 0 && (
-        <instancedMesh
-          ref={crystalRef}
-          args={[crystalIslandMesh.geom, crystalIslandMesh.mat, buckets.crystal.length]}
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-      {pillarMesh && buckets.pillars.length > 0 && (
-        <instancedMesh
-          ref={pillarRef}
-          args={[pillarMesh.geom, pillarMesh.mat, buckets.pillars.length]}
-          castShadow
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
+      {v10IslandBase && <MultiPartInstancedGroup parts={v10IslandBase.parts} items={buckets.islands} />}
+      {v10Pillar && <MultiPartInstancedGroup parts={v10Pillar.parts} items={buckets.pillars} castShadow />}
       {brokenBridgeMesh && buckets.brokenBridges.length > 0 && (
         <instancedMesh
           ref={brokenBridgeRef}
@@ -1408,16 +1408,16 @@ function DistantLandmarksInstanced({
           islandRef.current.setMatrixAt(iIdx, _dummy.matrix);
           const hex =
             s.zone === 'celestial'
-              ? '#f2e0aa'
+              ? '#efe0b4'
               : s.zone === 'snowpeak'
-                ? '#c8dff2'
+                ? '#dce2ea'
                 : s.zone === 'pillars'
-                  ? '#8a828f'
+                  ? '#c8c0b2'
                   : s.zone === 'windmill'
-                    ? '#b58d6b'
+                    ? '#d2b678'
                     : s.zone === 'aqueduct'
-                      ? '#87a89e'
-                      : '#6ea161';
+                      ? '#b8c8bc'
+                      : '#7ea16c';
           _tmpCol.set(hex);
           islandRef.current.setColorAt(iIdx, _tmpCol);
           iIdx++;
@@ -1451,7 +1451,7 @@ function DistantLandmarksInstanced({
  * - Animated cyan-gold speed chevrons + directional BoostRampVolume registration.
  */
 function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
-  const rampAsset = useExtractedGLBMesh('/assets/models/angled_rune_ramp.glb', '#66f5ff', 0.68);
+  const slideAsset = useExtractedV10MultiMesh('/assets/models/v10_banked_sky_slide.glb', '#ffe9a8', 0.52);
   const chevronsRef = useRef<THREE.Group>(null);
   const cfg = stage.boostRamp!;
   const placed = useMemo(() => computeFlushBridgePlacement(cfg.start, cfg.end, 0.06), [cfg.start, cfg.end]);
@@ -1486,7 +1486,6 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
     const kids = chevronsRef.current.children;
     for (let i = 0; i < kids.length; i++) {
       const phase = (t * 2.2 + i / kids.length) % 1;
-      // Local -Z points uphill from start (+Z) toward end (-Z) in computeFlushBridgePlacement!
       kids[i].position.z = (0.45 - phase * 0.9) * placed.slopeLen;
       const sc = 0.78 + Math.sin(phase * Math.PI) * 0.3;
       kids[i].scale.set(sc, 1, sc);
@@ -1494,34 +1493,37 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
   });
 
   const modelScale = useMemo<[number, number, number]>(() => {
-    if (!rampAsset) return [cfg.width, 0.78, placed.slopeLen];
+    if (!slideAsset) return [cfg.width / 3.8, 1, placed.slopeLen / 3.6];
     return [
-      (cfg.width * 1.02) / Math.max(rampAsset.size.x, 0.1),
-      0.82 / Math.max(rampAsset.size.y, 0.1),
-      (placed.slopeLen * 1.01) / Math.max(rampAsset.size.z, 0.1),
+      cfg.width / Math.max(slideAsset.size.x, 0.1),
+      1.0,
+      placed.slopeLen / Math.max(slideAsset.size.z, 0.1),
     ];
-  }, [rampAsset, cfg.width, placed.slopeLen]);
+  }, [slideAsset, cfg.width, placed.slopeLen]);
 
   return (
     <RigidBody type="fixed" position={placed.mid} quaternion={placed.quat} colliders={false}>
-      {/* Exact coplanar zero-friction tilted deck collider (0.78m thick prevents high-speed tunneling!) */}
       <CuboidCollider
         position={[0, -0.39, 0]}
         args={[cfg.width * 0.5, 0.39, placed.slopeLen * 0.5 + 0.24]}
         friction={0}
         restitution={0}
       />
-      {rampAsset && (
-        <mesh geometry={rampAsset.geom} material={rampAsset.mat} scale={modelScale} castShadow receiveShadow />
+      {slideAsset && (
+        <group scale={modelScale} rotation={[0, Math.PI, 0]}>
+          {slideAsset.parts.map((part, idx) => (
+            <mesh key={idx} geometry={part.geom} material={part.mat} castShadow receiveShadow />
+          ))}
+        </group>
       )}
       <group ref={chevronsRef} position={[0, 0.055, 0]}>
         {[0, 1, 2].map((idx) => (
           <mesh key={idx} rotation={[-Math.PI / 2, 0, Math.PI / 2]}>
             <ringGeometry args={[0.38, 0.58, 3]} />
             <meshStandardMaterial
-              color={isShortcut ? '#ffe899' : '#9efcff'}
-              emissive={isShortcut ? '#ffaa22' : '#2ee8ff'}
-              emissiveIntensity={2.0}
+              color={isShortcut ? '#ffe899' : '#d8ffec'}
+              emissive={isShortcut ? '#f2a22e' : '#3ee0a8'}
+              emissiveIntensity={1.85}
               side={THREE.DoubleSide}
               transparent
               opacity={0.82}
@@ -1618,9 +1620,9 @@ function WindCannonPlatform({
         <mesh position={[0, 0, cfg.length * 0.5]} rotation={[Math.PI / 2, 0, 0]}>
           <cylinderGeometry args={[cfg.radius * 0.72, cfg.radius * 0.56, cfg.length, 12, 1, true]} />
           <meshBasicMaterial
-            color={isShortcut ? '#ffe588' : '#8ef7ff'}
+            color={isShortcut ? '#ffe588' : '#a8f5dc'}
             transparent
-            opacity={0.13}
+            opacity={0.11}
             side={THREE.DoubleSide}
             depthWrite={false}
           />
@@ -1630,8 +1632,8 @@ function WindCannonPlatform({
             <mesh key={idx}>
               <torusGeometry args={[cfg.radius * 0.56, 0.075, 6, 16]} />
               <meshStandardMaterial
-                color={isShortcut ? '#fff0b8' : '#d8ffff'}
-                emissive={isShortcut ? '#ffae33' : '#4cecff'}
+                color={isShortcut ? '#fff0b8' : '#e2fff2'}
+                emissive={isShortcut ? '#f2a82e' : '#4ce6b4'}
                 emissiveIntensity={1.65}
                 transparent
                 opacity={0.72}
@@ -1835,8 +1837,787 @@ function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
   );
 }
 
+// ============================================================================
+// v10 Seven High-Playability Interactive Mechanics (100% deterministic `gameSeconds()`)
+// ============================================================================
+
+/**
+ * v10 Mechanic #1: Banked Curved Sky-Slide (`弧形倾斜云道 / 竞速滑道`)
+ * 6 seamlessly overlapping carved ivory-and-bronze banked curved segments (`v10_banked_sky_slide.glb`)!
+ */
+function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
+  const slideAsset = useExtractedV10MultiMesh('/assets/models/v10_banked_sky_slide.glb', '#ffebc2', 0.48);
+  const cfg = stage.skySlide!;
+  const chevronsRef = useRef<THREE.Group>(null);
+
+  const segmentQuats = useMemo(() => {
+    const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+    return cfg.segments.map((seg) => {
+      euler.set(-seg.pitch, seg.yaw, seg.roll, 'YXZ');
+      const q = new THREE.Quaternion().setFromEuler(euler);
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q).normalize();
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
+      const normal = new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize();
+      return { q, fwd, right, normal };
+    });
+  }, [cfg.segments]);
+
+  useEffect(() => {
+    const ids: string[] = [];
+    cfg.segments.forEach((seg, idx) => {
+      const sid = `${stage.id}_seg${idx}`;
+      ids.push(sid);
+      const frame = segmentQuats[idx];
+      courseMechanismsRef.skySlideSegments.set(sid, {
+        id: sid,
+        center: new THREE.Vector3(...seg.center),
+        forward: frame.fwd,
+        right: frame.right,
+        normal: frame.normal,
+        halfWidth: cfg.width * 0.5,
+        halfLen: seg.length * 0.5 + 0.35,
+        speedMult: cfg.speedMult,
+        launchBonusVy: cfg.launchBonusVy,
+        isExitLip: idx >= cfg.segments.length - 2,
+      });
+    });
+    return () => {
+      ids.forEach((id) => courseMechanismsRef.skySlideSegments.delete(id));
+    };
+  }, [stage.id, cfg.segments, cfg.width, cfg.speedMult, cfg.launchBonusVy, segmentQuats]);
+
+  useFrame((state) => {
+    if (!chunkActive || !chevronsRef.current) return;
+    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
+    const kids = chevronsRef.current.children;
+    for (let i = 0; i < kids.length; i++) {
+      const pulse = 0.72 + 0.28 * Math.sin(t * 5.2 - i * 0.85);
+      kids[i].scale.setScalar(pulse);
+    }
+  });
+
+  const segScale = useMemo<[number, number, number]>(() => {
+    if (!slideAsset) return [1, 1, 1];
+    return [
+      cfg.width / Math.max(slideAsset.size.x, 0.1),
+      1.0,
+      3.72 / Math.max(slideAsset.size.z, 0.1),
+    ];
+  }, [slideAsset, cfg.width]);
+
+  const partRefs = useRef<(THREE.InstancedMesh | null)[]>([]);
+  useEffect(() => {
+    if (!slideAsset) return;
+    for (let p = 0; p < slideAsset.parts.length; p++) {
+      const mesh = partRefs.current[p];
+      if (!mesh) continue;
+      for (let i = 0; i < cfg.segments.length; i++) {
+        const seg = cfg.segments[i];
+        _dummy.position.set(seg.center[0], seg.center[1], seg.center[2]);
+        _dummy.quaternion.copy(segmentQuats[i].q);
+        _dummy.scale.set(segScale[0], segScale[1], segScale[2]);
+        _dummy.updateMatrix();
+        mesh.setMatrixAt(i, _dummy.matrix);
+      }
+      mesh.count = cfg.segments.length;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }, [slideAsset, cfg.segments, segmentQuats, segScale]);
+
+  return (
+    <group name={`sky-slide-${stage.id}`}>
+      {/* Single instanced multi-part visual pass for all 6 curved banked segments (4 draw calls total!) */}
+      {slideAsset &&
+        slideAsset.parts.map((part, pIdx) => (
+          <instancedMesh
+            key={pIdx}
+            ref={(el) => {
+              partRefs.current[pIdx] = el;
+            }}
+            args={[part.geom, part.mat, cfg.segments.length]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          />
+        ))}
+      {cfg.segments.map((seg, idx) => (
+        <RigidBody
+          key={idx}
+          type="fixed"
+          position={seg.center}
+          quaternion={segmentQuats[idx].q}
+          colliders={false}
+        >
+          {/* Flush zero-friction curved slide deck (extended +0.34m at ends -> zero segment seams!) */}
+          <CuboidCollider
+            position={[0, -0.39, 0]}
+            args={[cfg.width * 0.5, 0.39, seg.length * 0.5 + 0.34]}
+            friction={0}
+            restitution={0}
+          />
+        </RigidBody>
+      ))}
+      <group ref={chevronsRef}>
+        {cfg.segments.map((seg, idx) => (
+          <mesh
+            key={idx}
+            position={[seg.center[0], seg.center[1] + 0.14, seg.center[2]]}
+            quaternion={segmentQuats[idx].q}
+          >
+            <boxGeometry args={[0.35, 0.04, 0.85]} />
+            <meshStandardMaterial
+              color="#fff0b8"
+              emissive="#f2b838"
+              emissiveIntensity={1.65}
+              transparent
+              opacity={0.78}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+/**
+ * v10 Mechanic #2: Suspended 3-Ring Aerial Boost Tunnel (`串联空中风环加速隧道`)
+ * Anchor island + 3 floating carved gilded `v10_sky_boost_ring.glb` halos accelerating travelers along a dragon arc!
+ */
+function BoostRingChainPlatform({
+  stage,
+  mats,
+  chunkActive,
+}: {
+  stage: LevelStage;
+  mats: MaterialSet;
+  chunkActive: boolean;
+}) {
+  const ringAsset = useExtractedV10MultiMesh('/assets/models/v10_sky_boost_ring.glb', '#ffe999', 0.56);
+  const ringsGroupRef = useRef<THREE.Group>(null);
+  const [x, y, z] = stage.position;
+  const [w, h, d] = stage.size;
+  const cfg = stage.boostRingChain!;
+  const r = Math.min(w, d) * 0.5;
+
+  const ringQuats = useMemo(
+    () =>
+      cfg.rings.map((ring) => {
+        const dir = new THREE.Vector3(...ring.dir).normalize();
+        return new THREE.Quaternion().setFromUnitVectors(Z_AXIS, dir);
+      }),
+    [cfg.rings]
+  );
+
+  useEffect(() => {
+    const ids: string[] = [];
+    cfg.rings.forEach((ring, idx) => {
+      const rid = `${stage.id}_ring${idx}`;
+      ids.push(rid);
+      courseMechanismsRef.boostRings.set(rid, {
+        id: rid,
+        chainIndex: idx,
+        center: new THREE.Vector3(...ring.center),
+        dir: new THREE.Vector3(...ring.dir).normalize(),
+        radius: ring.radius,
+        launchVel: new THREE.Vector3(...ring.launchVel),
+        lastTriggered: [-10, -10, -10, -10],
+      });
+    });
+    return () => {
+      ids.forEach((id) => courseMechanismsRef.boostRings.delete(id));
+    };
+  }, [stage.id, cfg.rings]);
+
+  useFrame((state) => {
+    if (!chunkActive || !ringsGroupRef.current) return;
+    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
+    const kids = ringsGroupRef.current.children;
+    for (let i = 0; i < kids.length; i++) {
+      const sc = 1.0 + Math.sin(t * 2.6 - i * 0.9) * 0.04;
+      kids[i].scale.setScalar(sc);
+    }
+  });
+
+  const deckMat = selectDeckMaterial(stage, mats);
+  const rimMat = selectRimMaterial(stage, mats);
+  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
+
+  return (
+    <group name={`boost-ring-chain-${stage.id}`}>
+      {/* Solid carved entry launch terrace */}
+      <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
+        <CylinderCollider args={[h / 2, r]} friction={0.86} restitution={0} />
+        <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
+          <cylinderGeometry args={[r, r * 0.92, 0.38, 22]} />
+        </mesh>
+      </RigidBody>
+
+      {/* 3 Floating Gilded Boost Rings (ZERO solid interior obstruction -> rope & teammates soar right through!) */}
+      <group ref={ringsGroupRef}>
+        {cfg.rings.map((ring, idx) => (
+          <group key={idx} position={ring.center} quaternion={ringQuats[idx]}>
+            {ringAsset &&
+              ringAsset.parts.map((part, pIdx) => (
+                <mesh key={pIdx} geometry={part.geom} material={part.mat} castShadow receiveShadow />
+              ))}
+            <mesh>
+              <torusGeometry args={[1.95, 0.08, 8, 24]} />
+              <meshStandardMaterial
+                color="#fff3c2"
+                emissive="#f5ba38"
+                emissiveIntensity={2.1}
+                transparent
+                opacity={0.78}
+                depthWrite={false}
+              />
+            </mesh>
+          </group>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+/**
+ * v10 Mechanic #3: Giant Slow-Swing Pendulum Cradle Platform (`巨型天工摆锤浮台`)
+ * Wide 5.2m octagonal stone cradle (`v10_pendulum_cradle.glb`) swinging slowly & predictably while staying level!
+ */
+function PendulumSwingPlatform({
+  stage,
+  mats,
+  chunkActive,
+}: {
+  stage: LevelStage;
+  mats: MaterialSet;
+  chunkActive: boolean;
+}) {
+  const cradleModel = useV10PreparedScene('/assets/models/v10_pendulum_cradle.glb', 'pendulum_cradle', '#ffebc2', 0.45);
+  const bodyRef = useRef<RapierRigidBody>(null);
+  const cableVisRef = useRef<THREE.Group>(null);
+  const cfg = stage.pendulumPlatform!;
+  const [px, py, pz] = cfg.pivot;
+  const fwdX = Math.sin(cfg.swingAxisYaw);
+  const fwdZ = Math.cos(cfg.swingAxisYaw);
+  const baseQuat = useMemo(
+    () => new THREE.Quaternion().setFromAxisAngle(Y_AXIS, cfg.swingAxisYaw),
+    [cfg.swingAxisYaw]
+  );
+
+  const mpId = `${stage.id}_pendulum_cradle`;
+  const prevPosRef = useRef(new THREE.Vector3(px, py - cfg.armLength, pz));
+  const initCarryRef = useRef(false);
+
+  useEffect(() => {
+    runtimeRef.movingPlatforms.set(mpId, {
+      id: mpId,
+      position: new THREE.Vector3(px, py - cfg.armLength, pz),
+      prevPosition: new THREE.Vector3(px, py - cfg.armLength, pz),
+      delta: new THREE.Vector3(),
+      halfSize: new THREE.Vector3(cfg.deckRadius, 0.6, cfg.deckRadius),
+    });
+    return () => {
+      runtimeRef.movingPlatforms.delete(mpId);
+    };
+  }, [mpId, px, py, pz, cfg.armLength, cfg.deckRadius]);
+
+  useEffect(() => {
+    bodyRef.current?.setEnabled(chunkActive);
+    initCarryRef.current = false;
+  }, [chunkActive]);
+
+  useFrame((state) => {
+    if (!chunkActive) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
+    const angle = Math.sin(t * cfg.speed + cfg.phase) * cfg.maxAngle;
+    const horiz = Math.sin(angle) * cfg.armLength;
+    const vert = -Math.cos(angle) * cfg.armLength;
+
+    const nx = px + fwdX * horiz;
+    const ny = py + vert;
+    const nz = pz + fwdZ * horiz;
+
+    body.setNextKinematicTranslation({ x: nx, y: ny, z: nz });
+    body.setNextKinematicRotation(baseQuat);
+
+    if (cableVisRef.current) {
+      cableVisRef.current.rotation.x = -angle;
+    }
+
+    const mp = runtimeRef.movingPlatforms.get(mpId);
+    if (mp) {
+      if (!initCarryRef.current) {
+        mp.position.set(nx, ny, nz);
+        mp.prevPosition.set(nx, ny, nz);
+        mp.delta.set(0, 0, 0);
+        prevPosRef.current.set(nx, ny, nz);
+        initCarryRef.current = true;
+      } else {
+        mp.prevPosition.copy(prevPosRef.current);
+        mp.position.set(nx, ny, nz);
+        const dx = nx - prevPosRef.current.x;
+        const dy = ny - prevPosRef.current.y;
+        const dz = nz - prevPosRef.current.z;
+        if (dx * dx + dy * dy + dz * dz < 4.0) {
+          mp.delta.set(dx, dy, dz);
+        } else {
+          mp.delta.set(0, 0, 0);
+        }
+        prevPosRef.current.set(nx, ny, nz);
+      }
+    }
+  });
+
+  const cableLen = Math.max(1.2, cfg.armLength - 4.15);
+
+  return (
+    <group name={`pendulum-platform-${stage.id}`}>
+      {/* Overhead ornate celestial bronze gantry beam */}
+      <group position={[px, py, pz]} rotation={[0, cfg.swingAxisYaw, 0]}>
+        <mesh castShadow material={mats.goldAccent}>
+          <boxGeometry args={[7.4, 0.58, 0.72]} />
+        </mesh>
+        {[-3.4, 3.4].map((ox, i) => (
+          <mesh key={i} position={[ox, 0.45, 0]} material={mats.stone}>
+            <octahedronGeometry args={[0.52, 0]} />
+          </mesh>
+        ))}
+        {/* Upper suspension cable swinging smoothly down to the cradle yoke */}
+        <group ref={cableVisRef}>
+          <mesh position={[0, -cableLen * 0.5, 0]} material={mats.goldAccent}>
+            <cylinderGeometry args={[0.09, 0.09, cableLen, 8]} />
+          </mesh>
+        </group>
+      </group>
+
+      {/* Level swinging octagonal carved stone cradle (flush top at local Y=0!) */}
+      <RigidBody
+        ref={bodyRef}
+        type="kinematicPosition"
+        ccd
+        position={[px, py - cfg.armLength, pz]}
+        rotation={[0, cfg.swingAxisYaw, 0]}
+        colliders={false}
+      >
+        <CylinderCollider position={[0, -0.52, 0]} args={[0.52, cfg.deckRadius]} friction={0.94} restitution={0} />
+        <primitive object={cradleModel} />
+      </RigidBody>
+    </group>
+  );
+}
+
+/**
+ * v10 Mechanic #4: Directional Lotus Launch Pad (`定向弹射莲台 / 风压发射台`)
+ * Sculpted 8-petal `v10_lotus_launch_pad.glb` + floating luminous parabolic trajectory guide motes!
+ */
+function LotusLaunchPadPlatform({
+  stage,
+  mats,
+  chunkActive,
+}: {
+  stage: LevelStage;
+  mats: MaterialSet;
+  chunkActive: boolean;
+}) {
+  const lotusModel = useV10PreparedScene('/assets/models/v10_lotus_launch_pad.glb', 'lotus_launch_pad', '#ffe8a3', 0.52);
+  const pulseRef = useRef<THREE.Group>(null);
+  const motesRef = useRef<THREE.Group>(null);
+  const [x, y, z] = stage.position;
+  const [w, h, d] = stage.size;
+  const cfg = stage.launchPad!;
+  const r = Math.min(w, d) * 0.5;
+  const yaw = stage.rotationY ?? 0;
+
+  useEffect(() => {
+    courseMechanismsRef.launchPads.set(stage.id, {
+      id: stage.id,
+      center: new THREE.Vector3(x, y, z),
+      radius: cfg.radius,
+      launchVel: new THREE.Vector3(...cfg.launchVel),
+      lastLaunchTime: -10,
+      lastTriggeredByPlayer: [-10, -10, -10, -10],
+    });
+    return () => {
+      courseMechanismsRef.launchPads.delete(stage.id);
+    };
+  }, [stage.id, x, y, z, cfg.radius, cfg.launchVel]);
+
+  // Precompute 8 analytical parabolic arc points guiding the player's eye across the cloud valley!
+  const arcPoints = useMemo(() => {
+    const pts: [number, number, number][] = [];
+    const [vx, vy, vz] = cfg.launchVel;
+    const g = PHYSICS.GRAVITY;
+    for (let k = 1; k <= 8; k++) {
+      const t = (k / 9) * cfg.flightTime;
+      pts.push([x + vx * t, y + 0.9 + vy * t + 0.5 * g * t * t, z + vz * t]);
+    }
+    return pts;
+  }, [x, y, z, cfg.launchVel, cfg.flightTime]);
+
+  useFrame((state) => {
+    if (!chunkActive) return;
+    const t = state.clock.elapsedTime;
+    const pad = courseMechanismsRef.launchPads.get(stage.id);
+    if (pulseRef.current && pad) {
+      const since = t - pad.lastLaunchTime;
+      if (since >= 0 && since < 0.55) {
+        const sp = Math.sin(since * 20) * Math.exp(-since * 5) * 0.25;
+        pulseRef.current.scale.set(1 - sp * 0.4, 1 + sp, 1 - sp * 0.4);
+      } else {
+        pulseRef.current.scale.setScalar(1);
+      }
+    }
+    if (motesRef.current) {
+      const kids = motesRef.current.children;
+      for (let i = 0; i < kids.length; i++) {
+        const sc = 0.72 + 0.35 * Math.sin(t * 4.2 - i * 0.65);
+        kids[i].scale.setScalar(sc);
+      }
+    }
+  });
+
+  const deckMat = selectDeckMaterial(stage, mats);
+  const rimMat = selectRimMaterial(stage, mats);
+  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
+
+  return (
+    <group name={`launch-pad-${stage.id}`}>
+      <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
+        <CylinderCollider args={[h / 2, r]} friction={0.86} restitution={0} />
+        <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
+          <cylinderGeometry args={[r, r * 0.92, 0.38, 22]} />
+        </mesh>
+      </RigidBody>
+
+      <group position={[x, y + 0.04, z]} rotation={[0, yaw, 0]} ref={pulseRef}>
+        <primitive object={lotusModel} />
+      </group>
+
+      {/* Floating Jade-Gold Parabolic Trajectory Sightline Motes */}
+      <group ref={motesRef}>
+        {arcPoints.map((pt, idx) => (
+          <mesh key={idx} position={pt}>
+            <octahedronGeometry args={[0.24, 0]} />
+            <meshStandardMaterial
+              color="#d8ffec"
+              emissive="#4ee6b4"
+              emissiveIntensity={1.9}
+              transparent
+              opacity={0.78}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+/**
+ * v10 Mechanic #5: Rhythm Flip-Bridge (`节奏翻转石板桥`)
+ * 3 sequential beveled ivory & bronze slabs (`v10_rhythm_flip_slab.glb`) with clear golden warning telegraph!
+ */
+function FlipBridgePanel({
+  panel,
+  cycleSec,
+  panelWidth,
+  panelDepth,
+  slabParts,
+  chunkActive,
+}: {
+  panel: NonNullable<LevelStage['flipBridge']>['panels'][number];
+  cycleSec: number;
+  panelWidth: number;
+  panelDepth: number;
+  slabParts: { geom: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[] | null;
+  chunkActive: boolean;
+}) {
+  const bodyRef = useRef<RapierRigidBody>(null);
+  const warnMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const baseQuat = useMemo(() => new THREE.Quaternion().setFromAxisAngle(Y_AXIS, panel.yaw), [panel.yaw]);
+  const flipQuat = useMemo(() => new THREE.Quaternion(), []);
+  const finalQuat = useMemo(() => new THREE.Quaternion(), []);
+  const X_AXIS = useMemo(() => new THREE.Vector3(1, 0, 0), []);
+
+  useEffect(() => {
+    bodyRef.current?.setEnabled(chunkActive);
+  }, [chunkActive]);
+
+  useFrame((state) => {
+    if (!chunkActive) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    const t = (onlineGame ? gameSeconds() : state.clock.elapsedTime) + panel.phaseOffset;
+    const cycles = Math.floor(t / cycleSec);
+    const localT = t - cycles * cycleSec;
+
+    // 0..2.35s: Flat safe | 2.35..3.25s: 0.9s golden telegraph shimmer | 3.25..4.05s: Smooth 180° flip | 4.05..4.40s: Settled
+    let flipAngle = cycles * Math.PI;
+    let warnIntensity = 0.35;
+    if (localT >= 2.35 && localT < 3.25) {
+      const u = (localT - 2.35) / 0.9;
+      flipAngle += Math.sin(u * Math.PI * 6) * 0.055 * (0.4 + 0.6 * u);
+      warnIntensity = 1.6 + u * 2.4;
+    } else if (localT >= 3.25 && localT < 4.05) {
+      const u = (localT - 3.25) / 0.8;
+      const eased = 0.5 - 0.5 * Math.cos(u * Math.PI);
+      flipAngle += eased * Math.PI;
+      warnIntensity = 2.8;
+    } else if (localT >= 4.05) {
+      flipAngle += Math.PI;
+      warnIntensity = 0.45;
+    }
+
+    flipQuat.setFromAxisAngle(X_AXIS, flipAngle);
+    finalQuat.copy(baseQuat).multiply(flipQuat);
+    body.setNextKinematicRotation(finalQuat);
+
+    if (warnMatRef.current) {
+      warnMatRef.current.emissiveIntensity = warnIntensity;
+    }
+  });
+
+  const [cx, cy, cz] = panel.center;
+
+  return (
+    <RigidBody
+      ref={bodyRef}
+      type="kinematicPosition"
+      ccd
+      position={[cx, cy - 0.26, cz]}
+      rotation={[0, panel.yaw, 0]}
+      colliders={false}
+    >
+      <CuboidCollider args={[panelWidth * 0.5, 0.26, panelDepth * 0.5]} friction={0.92} restitution={0} />
+      {slabParts &&
+        slabParts.map((part, idx) => (
+          <mesh key={idx} geometry={part.geom} material={part.mat} castShadow receiveShadow />
+        ))}
+      {/* Glowing warning strip along front/back edges (brightens sharply 0.9s before flipping!) */}
+      <mesh position={[0, 0, 0]}>
+        <boxGeometry args={[panelWidth + 0.08, 0.55, 0.14]} />
+        <meshStandardMaterial
+          ref={warnMatRef}
+          color="#ffe699"
+          emissive="#f59822"
+          emissiveIntensity={0.35}
+          roughness={0.25}
+        />
+      </mesh>
+    </RigidBody>
+  );
+}
+
+function RhythmFlipBridgePlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
+  const slabAsset = useExtractedV10MultiMesh('/assets/models/v10_rhythm_flip_slab.glb', '#ffe5a8', 0.46);
+  const cfg = stage.flipBridge!;
+
+  return (
+    <group name={`flip-bridge-${stage.id}`}>
+      {cfg.panels.map((panel, idx) => (
+        <FlipBridgePanel
+          key={idx}
+          panel={panel}
+          cycleSec={cfg.cycleSec}
+          panelWidth={cfg.panelWidth}
+          panelDepth={cfg.panelDepth}
+          slabParts={slabAsset?.parts ?? null}
+          chunkActive={chunkActive}
+        />
+      ))}
+    </group>
+  );
+}
+
+/**
+ * v10 Mechanic #6: Wide Smooth Drifting Sky-Barge (`宽幅巡航浮空石舟`)
+ * Broad 6.0m × 4.8m carved sky ferry (`v10_drifting_sky_barge.glb`) gliding serenely along a curved cloud arc!
+ */
+function DriftingSkyBargePlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
+  const bargeModel = useV10PreparedScene('/assets/models/v10_drifting_sky_barge.glb', 'drifting_sky_barge', '#ffebc2', 0.46);
+  const bodyRef = useRef<RapierRigidBody>(null);
+  const cfg = stage.skyBarge!;
+  const mpId = `${stage.id}_sky_barge`;
+
+  const p0 = useMemo(() => new THREE.Vector3(...cfg.startPoint), [cfg.startPoint]);
+  const p1 = useMemo(() => new THREE.Vector3(...cfg.arcBow), [cfg.arcBow]);
+  const p2 = useMemo(() => new THREE.Vector3(...cfg.endPoint), [cfg.endPoint]);
+  const baseQuat = useMemo(() => new THREE.Quaternion().setFromAxisAngle(Y_AXIS, cfg.yaw), [cfg.yaw]);
+  const prevPosRef = useRef(p0.clone());
+  const initCarryRef = useRef(false);
+
+  useEffect(() => {
+    runtimeRef.movingPlatforms.set(mpId, {
+      id: mpId,
+      position: p0.clone(),
+      prevPosition: p0.clone(),
+      delta: new THREE.Vector3(),
+      halfSize: new THREE.Vector3(cfg.deckWidth * 0.55, 0.72, cfg.deckDepth * 0.55),
+    });
+    return () => {
+      runtimeRef.movingPlatforms.delete(mpId);
+    };
+  }, [mpId, p0, cfg.deckWidth, cfg.deckDepth]);
+
+  useEffect(() => {
+    bodyRef.current?.setEnabled(chunkActive);
+    initCarryRef.current = false;
+  }, [chunkActive]);
+
+  useFrame((state) => {
+    if (!chunkActive) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
+    const raw = 0.5 - 0.5 * Math.cos(t * cfg.speed + cfg.phase);
+    // Soft boarding dwell pauses at start (raw <= 0.08) and end (raw >= 0.92)!
+    const u = THREE.MathUtils.smoothstep(raw, 0.08, 0.92);
+    const inv = 1 - u;
+
+    const nx = inv * inv * p0.x + 2 * inv * u * p1.x + u * u * p2.x;
+    const ny = inv * inv * p0.y + 2 * inv * u * p1.y + u * u * p2.y;
+    const nz = inv * inv * p0.z + 2 * inv * u * p1.z + u * u * p2.z;
+
+    body.setNextKinematicTranslation({ x: nx, y: ny, z: nz });
+    body.setNextKinematicRotation(baseQuat);
+
+    const mp = runtimeRef.movingPlatforms.get(mpId);
+    if (mp) {
+      if (!initCarryRef.current) {
+        mp.position.set(nx, ny, nz);
+        mp.prevPosition.set(nx, ny, nz);
+        mp.delta.set(0, 0, 0);
+        prevPosRef.current.set(nx, ny, nz);
+        initCarryRef.current = true;
+      } else {
+        mp.prevPosition.copy(prevPosRef.current);
+        mp.position.set(nx, ny, nz);
+        const dx = nx - prevPosRef.current.x;
+        const dy = ny - prevPosRef.current.y;
+        const dz = nz - prevPosRef.current.z;
+        if (dx * dx + dy * dy + dz * dz < 4.0) {
+          mp.delta.set(dx, dy, dz);
+        } else {
+          mp.delta.set(0, 0, 0);
+        }
+        prevPosRef.current.set(nx, ny, nz);
+      }
+    }
+  });
+
+  return (
+    <group name={`sky-barge-${stage.id}`}>
+      {/* Subtle luminous boarding beacon rings marking start & end cruise moorings */}
+      {[cfg.startPoint, cfg.endPoint].map((pt, idx) => (
+        <mesh key={idx} position={[pt[0], pt[1] - 0.12, pt[2]]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[1.65, 0.06, 6, 20]} />
+          <meshStandardMaterial
+            color="#d8ffec"
+            emissive="#4ee6b4"
+            emissiveIntensity={1.55}
+            transparent
+            opacity={0.55}
+            depthWrite={false}
+          />
+        </mesh>
+      ))}
+
+      <RigidBody
+        ref={bodyRef}
+        type="kinematicPosition"
+        ccd
+        position={cfg.startPoint}
+        rotation={[0, cfg.yaw, 0]}
+        colliders={false}
+      >
+        {/* Exact flush wide ferry deck collider (top strictly at local Y=0!) */}
+        <CuboidCollider
+          position={[0, -0.68, 0]}
+          args={[cfg.deckWidth * 0.5, 0.68, cfg.deckDepth * 0.5]}
+          friction={0.95}
+          restitution={0}
+        />
+        <primitive object={bargeModel} />
+      </RigidBody>
+    </group>
+  );
+}
+
+/**
+ * v10 Mechanic #7: Multi-Route Celestial Ruin Gauntlet (`多路径立体古殿复合段`)
+ * Wide sanctuary terrace crowned by sculpted Blender `v10_celestial_ruin_arch.glb`:
+ * - Center 3.8m walk-through arch
+ * - Outer-eave stepped mantle climb ledges (`Y = +1.15m` step -> `Y = +2.65m` eave -> `Y = +4.90m` high roof beam!)
+ */
+function RuinGauntletPlatform({
+  stage,
+  mats,
+}: {
+  stage: LevelStage;
+  mats: MaterialSet;
+}) {
+  const archModel = useV10PreparedScene('/assets/models/v10_celestial_ruin_arch.glb', 'celestial_ruin_arch', '#ffebc2', 0.46);
+  const [x, y, z] = stage.position;
+  const [w, h, d] = stage.size;
+  const cfg = stage.ruinGauntlet!;
+  const yaw = cfg.archYaw;
+
+  const deckMat = selectDeckMaterial(stage, mats);
+
+  return (
+    <RigidBody type="fixed" position={[x, y, z]} rotation={[0, yaw, 0]} colliders={false}>
+      {/* Main sanctuary deck (top flush at local Y=0) */}
+      <CuboidCollider position={[0, -h * 0.5, 0]} args={[w * 0.5, h * 0.5, d * 0.5]} friction={0.88} restitution={0} />
+      <mesh position={[0, -0.18, 0]} castShadow receiveShadow material={deckMat}>
+        <boxGeometry args={[w, 0.36, d]} />
+      </mesh>
+      <mesh position={[0, -0.40, 0]} material={mats.goldAccent}>
+        <boxGeometry args={[w + 0.16, 0.12, d + 0.16]} />
+      </mesh>
+
+      {/* Monumental Blender 4.2.3 Celestial Ruin Gatehouse (`v10_celestial_ruin_arch.glb`) */}
+      <primitive object={archModel} />
+
+      {/* Exact 1:1 Archway Colliders matched to manifest_v10.json (pillarOffsetX=±2.45, eaveTopY=2.65, highBeamTopY=4.90) */}
+      <CuboidCollider position={[-2.45, 2.15, 0]} args={[0.56, 2.15, 0.58]} friction={0} />
+      <CuboidCollider position={[2.45, 2.15, 0]} args={[0.56, 2.15, 0.58]} friction={0} />
+
+      {/* Flanking low stone climb steps (Y = +1.15m) -> intuitive outer-eave mantle route! */}
+      {[-1, 1].map((sx) => (
+        <group key={sx}>
+          <CuboidCollider position={[sx * 3.75, 0.575, -1.65]} args={[0.85, 0.575, 0.92]} friction={0.88} />
+          <mesh position={[sx * 3.75, 0.575, -1.65]} castShadow receiveShadow material={mats.stone}>
+            <boxGeometry args={[1.7, 1.15, 1.84]} />
+          </mesh>
+          {/* Outer Eave Walkable Mantle Shelf (top strictly at Y=2.65m!) */}
+          <CuboidCollider position={[sx * 3.45, 2.43, 0]} args={[0.82, 0.22, 0.92]} friction={0.88} />
+        </group>
+      ))}
+
+      {/* Grand High Speedrun Roof Beam (flat walkable top strictly at Y=4.90m!) */}
+      <CuboidCollider position={[0, 4.55, 0]} args={[3.9, 0.35, 0.92]} friction={0.88} />
+    </RigidBody>
+  );
+}
+
 function renderInteractiveStage(stage: LevelStage, mats: MaterialSet, chunkActive: boolean) {
   switch (stage.type) {
+    case 'sky_slide':
+      return <BankedSkySlidePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
+    case 'boost_ring_chain':
+      return <BoostRingChainPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
+    case 'pendulum_platform':
+      return <PendulumSwingPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
+    case 'launch_pad':
+      return <LotusLaunchPadPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
+    case 'flip_bridge':
+      return <RhythmFlipBridgePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
+    case 'sky_barge':
+      return <DriftingSkyBargePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
+    case 'ruin_gauntlet':
+      return <RuinGauntletPlatform key={stage.id} stage={stage} mats={mats} />;
     case 'pillar':
       return <PillarPlatform key={stage.id} stage={stage} />;
     case 'bounce':
@@ -1907,7 +2688,7 @@ export function LevelBuilder() {
       {chunks.map(([chunkIdx, stages]) => {
         const chunkCenterY = chunkIdx * PHYSICS.CHUNK_HEIGHT + PHYSICS.CHUNK_HEIGHT * 0.5;
         const dy = Math.abs(chunkCenterY - activeY);
-        const isActive = dy <= PHYSICS.ACTIVE_PHYSICS_WINDOW + 12;
+        const isActive = dy <= PHYSICS.ACTIVE_PHYSICS_WINDOW + 4;
 
         return (
           <group key={`chunk-pool-${chunkIdx}`} name={`chunk-pool-${chunkIdx}`} visible={isActive}>

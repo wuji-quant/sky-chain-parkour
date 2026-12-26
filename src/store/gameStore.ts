@@ -115,6 +115,14 @@ export interface DustBurstEvent {
   isGrass: boolean;
 }
 
+export interface CloudRingEvent {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  tint: string;
+}
+
 export interface PartyMemberRuntime {
   id: number;
   body: RapierRigidBody | null;
@@ -129,6 +137,8 @@ export interface PartyMemberRuntime {
   dangling: boolean;
   inUpdraft: boolean;
   inCrosswind: boolean;
+  inSpeedGlide: boolean;
+  airJumpsRemaining: number;
   ledgeState: 'none' | 'hang' | 'mantle';
   ledgeShimmyDir: number;
   mantleProgress: number;
@@ -161,6 +171,8 @@ function createInitialParty(): PartyMemberRuntime[] {
     dangling: false,
     inUpdraft: false,
     inCrosswind: false,
+    inSpeedGlide: false,
+    airJumpsRemaining: PHYSICS.DOUBLE_JUMP_MAX_CHARGES,
     ledgeState: 'none',
     ledgeShimmyDir: 0,
     mantleProgress: 0,
@@ -221,6 +233,8 @@ export const runtimeRef = {
   },
   focusAltitudeY: 0,
   dustQueue: [] as DustBurstEvent[],
+  cloudRingQueue: [] as CloudRingEvent[],
+  fovKick: 0,
   cameraYaw: 0,
   cameraPitch: 0.28,
   cameraDistance: 8.2,
@@ -582,8 +596,8 @@ export const useGameStore = create<GameState>((set, get) => ({
       endlessMode: next,
       endlessChunksGenerated: next ? Math.max(2, s.endlessChunksGenerated) : s.endlessChunksGenerated,
       toastMessage: next
-        ? '无尽攀爬模式已开启：663m 神殿之上将持续生成无限高空关卡！'
-        : '已切回 663m 主线挑战模式',
+        ? '无尽攀爬模式已开启：670m 神殿之上将持续生成无限高空关卡！'
+        : '已切回 670m 主线挑战模式',
       toastNonce: s.toastNonce + 1,
     }));
   },
@@ -696,7 +710,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       summitReached: true,
       summitTimeSec: runtimeRef.elapsedSec,
       endlessChunksGenerated: Math.max(2, s.endlessChunksGenerated),
-      toastMessage: '抵达 663m 苍穹金色神殿！可继续开启无尽攀爬模式！',
+      toastMessage: '抵达 670m 苍穹金色神殿！可继续开启无尽攀爬模式！',
       toastNonce: s.toastNonce + 1,
     }));
   },
@@ -759,5 +773,7 @@ export function clearPartyForMenu() {
   runtimeRef.chainDebug.snagEscapes = 0;
   runtimeRef.chainDebug.graceActive = false;
   runtimeRef.dustQueue.length=0;
+  runtimeRef.cloudRingQueue.length=0;
+  runtimeRef.fovKick=0;
   resetRequestedAt = -Infinity;
 }

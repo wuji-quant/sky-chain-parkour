@@ -405,7 +405,7 @@ function getAlignedRimRockAsset(scene: THREE.Object3D, key: string, maxAniso: nu
   return entry;
 }
 
-const FLOWER_COLORS = ['#fff8dc', '#ffd257', '#ff99b4', '#94e4ff', '#e4b8ff', '#ffb878'];
+const FLOWER_COLORS = ['#fff7e0', '#f2cb5e', '#e8b976', '#a8d5f0', '#f5e4b8'];
 
 /**
  * Production Zero-Stutter Instanced 3D Ecosystem:
@@ -483,39 +483,15 @@ export function ChunkFoliageEcosystem({
 
       const vineTint =
         s.zone === 'snowpeak'
-          ? '#a3c8de'
+          ? '#c4d2dc'
           : s.zone === 'windmill'
-            ? '#c9b45b'
+            ? '#c9a64c'
             : s.zone === 'celestial'
-              ? '#e3d07a'
-              : '#78cc66';
+              ? '#ddc46c'
+              : '#6ea05a';
 
-      // 1. Flush-Aligned Rim-Hugging Mossy Cliff Rocks seated strictly 2.5cm BELOW exact CylinderCollider rim!
-      if (!isSummit && !isPillar && s.zone !== 'celestial') {
-        const rimCount = isStart ? 22 : Math.min(14, Math.max(7, Math.round(exactR * 3.8)));
-        for (let i = 0; i < rimCount; i++) {
-          const ang = (i / rimCount) * Math.PI * 2 + (rand() - 0.5) * 0.16;
-          const isFrontJumpLane = isStart && Math.sin(ang) < -0.78 && Math.abs(Math.cos(ang)) < 0.36;
-          const distScale = isFrontJumpLane ? 1.07 : 1.015 + (rand() - 0.5) * 0.025;
-          const bx = x + Math.cos(ang) * exactR * distScale;
-          const bz = z + Math.sin(ang) * exactR * distScale;
-          const sc = (isStart ? 0.86 : 0.62) + rand() * 0.28;
-          const item: InstanceItem = {
-            x: bx,
-            y: y - (isFrontJumpLane ? 0.11 : 0.022 + rand() * 0.015),
-            z: bz,
-            sx: sc * (1.06 + rand() * 0.24),
-            sy: sc * (0.82 + rand() * 0.22),
-            sz: sc * (1.06 + rand() * 0.24),
-            ry: -ang + Math.PI * 0.5 + (rand() - 0.5) * 0.6,
-            rx: (rand() - 0.5) * 0.04,
-            rz: (rand() - 0.5) * 0.04,
-            color: '#ffffff',
-          };
-          if (i % 2 === 0) rimRocksA.push(item);
-          else rimRocksB.push(item);
-        }
-      }
+      // 1. Clean architectural island rims: v10_sky_island_base.glb frames every island crisply
+      //    with beveled ivory-stone & bronze trim -> ZERO legacy dark olive play-doh rim boulders!
 
       // 2. Subtle Flat Ground Pebbles (max 8cm tall -> zero trip/clip look)
       if (!isSummit) {

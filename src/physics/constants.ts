@@ -6,6 +6,12 @@ export const PHYSICS = {
   APEX_VY_THRESHOLD: 1.85,
   JUMP_VELOCITY: 13.05,
   JUMP_CUT_MULTIPLIER: 0.54,
+  DOUBLE_JUMP_VELOCITY: 11.45, // Crisp Cloud-Step air double-jump vertical lift
+  DOUBLE_JUMP_TURN_BOOST: 1.08, // Instant sharp 60°-180° dragon-turn horizontal snap!
+  DOUBLE_JUMP_MAX_CHARGES: 1,
+  DOUBLE_JUMP_MIN_AIR_SEC: 0.09, // Prevents accidental same-frame burn right off ground
+  FOV_BASE: 56,
+  FOV_MAX_BOOST: 67,
   RUN_SPEED: 8.35,
   GROUND_ACCEL: 68.0,
   GROUND_DECEL: 58.0,
@@ -66,7 +72,7 @@ export const PHYSICS = {
   VISIBLE_LANDMARK_WINDOW: 165,
 
   VOID_RESET_Y: -20.0,
-  SUMMIT_ALTITUDE: 656,
+  SUMMIT_ALTITUDE: 670,
 } as const;
 
 export type AltitudeZone =
@@ -114,7 +120,7 @@ export const ZONE_LABELS: Record<AltitudeZone, { zh: string; subtitle: string; c
   },
   celestial: {
     zh: '苍穹金色神殿',
-    subtitle: '550–656m+ · Celestial Golden Temple',
+    subtitle: '550–670m+ · Celestial Golden Temple',
     color: '#ffe585',
   },
 };

@@ -200,6 +200,90 @@ export function simulateBunnyHopChain(hops = 5): BunnyHopChainResult {
 }
 
 /**
+ * Computes crisp Air Double-Jump / Cloud-Step velocity:
+ * - Instant sharp directional steering (60°–180° mid-air dragon-turn reversal with zero sluggishness!)
+ * - Clean vertical reset & secondary cloud-ring boost (`DOUBLE_JUMP_VELOCITY`)
+ */
+export function computeDoubleJumpVelocity(
+  curVx: number,
+  curVy: number,
+  curVz: number,
+  wishX: number,
+  wishZ: number,
+  runSpeed: number = PHYSICS.RUN_SPEED
+): Vec3Like {
+  let vx = curVx;
+  let vz = curVz;
+  const hWish = Math.hypot(wishX, wishZ);
+  if (hWish > 1e-4) {
+    const dx = wishX / hWish;
+    const dz = wishZ / hWish;
+    const curSpd = Math.hypot(curVx, curVz);
+    const snapSpd = Math.min(runSpeed * 1.38, Math.max(curSpd * 0.96, runSpeed * PHYSICS.DOUBLE_JUMP_TURN_BOOST));
+    vx = dx * snapSpd;
+    vz = dz * snapSpd;
+  }
+  return {
+    x: vx,
+    y: Math.max(PHYSICS.DOUBLE_JUMP_VELOCITY, curVy * 0.35 + PHYSICS.DOUBLE_JUMP_VELOCITY * 0.85),
+    z: vz,
+  };
+}
+
+/**
+ * Simulates a conservative 60Hz primary-jump + Cloud-Step air double-jump trajectory
+ * (triggers second jump near apex `vy <= 1.2` without holding apex hang) to compute exact
+ * safe dragon-path wide-span horizontal reach at `targetDy`.
+ */
+export function computeDoubleJumpReachAtDy(
+  targetDy: number,
+  primaryJumpVy: number = PHYSICS.JUMP_VELOCITY,
+  doubleJumpVy: number = PHYSICS.DOUBLE_JUMP_VELOCITY,
+  runSpeed: number = PHYSICS.RUN_SPEED,
+  holdingJump = false
+): { reachable: boolean; peakY: number; maxHorizDist: number; airtimeSec: number } {
+  const dt = 1 / 60;
+  let y = 0;
+  let vy = primaryJumpVy;
+  let x = 0;
+  let peakY = 0;
+  let lastValidX = 0;
+  let lastValidT = 0;
+  let crossedTarget = targetDy <= 0;
+  let usedSecond = false;
+  let curHorizSpeed = runSpeed;
+
+  for (let step = 1; step <= 320; step++) {
+    const t = step * dt;
+    if (!usedSecond && t >= 0.24 && vy <= 1.2) {
+      usedSecond = true;
+      vy = doubleJumpVy;
+      curHorizSpeed = runSpeed * PHYSICS.DOUBLE_JUMP_TURN_BOOST;
+    }
+    const gMult = computeAirGravityMultiplier(vy, holdingJump);
+    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
+    y += vy * dt;
+    x += curHorizSpeed * dt;
+    if (y > peakY) peakY = y;
+
+    if (y >= targetDy) {
+      crossedTarget = true;
+      lastValidX = x;
+      lastValidT = t;
+    } else if (vy < 0 && usedSecond && crossedTarget) {
+      break;
+    }
+  }
+
+  return {
+    reachable: crossedTarget && peakY >= targetDy + 0.22,
+    peakY,
+    maxHorizDist: lastValidX,
+    airtimeSec: lastValidT,
+  };
+}
+
+/**
  * Simulates a conservative 60Hz jump trajectory (WITHOUT apex hold cheat, so even brief taps clear it!)
  * to determine exact maximum horizontal reach (edge-to-edge) at a given vertical step `targetDy`.
  */

@@ -4,6 +4,7 @@ import { useRapier } from '@react-three/rapier';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { runtimeRef, useGameStore } from '../store/gameStore';
+import { PHYSICS } from '../physics/constants';
 import { soundEngine } from '../audio/soundEngine';
 
 // Zero-GC module-level scratch pool
@@ -199,6 +200,23 @@ export function FollowCamera() {
     }
 
     camera.lookAt(_currentLook);
+
+    // v10 Subtle Dynamic FOV Breathing (responds organically to sprint, double-jump cloud-step, sky-slide & boost rings!)
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const hSpeed = Math.hypot(lead.vel.x, lead.vel.z);
+      const speedFovAdd = THREE.MathUtils.clamp((hSpeed - PHYSICS.RUN_SPEED * 0.65) * 0.52, 0, 5.5);
+      runtimeRef.fovKick = THREE.MathUtils.lerp(runtimeRef.fovKick, 0, 1 - Math.exp(-4.5 * dt));
+      const targetFov = THREE.MathUtils.clamp(
+        PHYSICS.FOV_BASE + speedFovAdd + runtimeRef.fovKick,
+        PHYSICS.FOV_BASE,
+        PHYSICS.FOV_MAX_BOOST
+      );
+      const nextFov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-6.5 * dt));
+      if (Math.abs(nextFov - camera.fov) > 0.02) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+      }
+    }
   });
 
   return null;

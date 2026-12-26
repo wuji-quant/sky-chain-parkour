@@ -120,10 +120,10 @@ export default function App() {
           antialias: qualityTier !== 'low',
           powerPreference: 'high-performance',
           toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.08,
+          toneMappingExposure: 1.02,
         }}
       >
-        <color attach="background" args={['#d9a578']} />
+        <color attach="background" args={['#d8e3e6']} />
         <Suspense fallback={null}>
           <AtmosphereController />
           <Physics

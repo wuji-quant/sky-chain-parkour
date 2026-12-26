@@ -3,7 +3,7 @@ import { useThree } from '@react-three/fiber';
 import { useTexture } from '@react-three/drei';
 import { CylinderCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
-import { applyGhibliRimShader, foliageWindTimeUniform } from '../graphics/ghibliMaterials';
+import { applyGhibliRimShader, foliageWindTimeUniform, v10AtmosphereShaderUniforms } from '../graphics/ghibliMaterials';
 import { runtimeRef, useGameStore } from '../store/gameStore';
 
 export type StylizedTreeVariant = 'pine' | 'broadleaf' | 'sakura';
@@ -193,13 +193,12 @@ function buildAlphaLeafCardMaterial(
 
   const rimCol = new THREE.Color(options.rimColor);
   const sssCol = new THREE.Color(options.sssColor);
-  const sunDir = new THREE.Vector3(0.56, 0.34, -0.75).normalize();
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = foliageWindTimeUniform;
     shader.uniforms.uLeafRimCol = { value: rimCol };
     shader.uniforms.uLeafSssCol = { value: sssCol };
-    shader.uniforms.uLeafSunDir = { value: sunDir };
+    shader.uniforms.uLeafSunDir = v10AtmosphereShaderUniforms.uV10SunDir;
     shader.uniforms.uLeafWindAmp = { value: options.windAmp };
 
     shader.vertexShader = shader.vertexShader
@@ -464,30 +463,31 @@ export function useStylizedFoliageMaterials() {
     );
 
     const pineMat = buildAlphaLeafCardMaterial(tex.leafPine, maxAniso, {
-      tint: '#e8fad8',
-      rimColor: '#ffe794',
-      sssColor: '#8cd959',
+      tint: '#bdd8ae',
+      rimColor: '#ffe7a6',
+      sssColor: '#7eb85c',
       windAmp: 0.11,
     });
 
     const snowPineMat = buildAlphaLeafCardMaterial(tex.leafPine, maxAniso, {
-      tint: '#dcf0ff',
-      rimColor: '#ffffff',
-      sssColor: '#b8e0ff',
-      windAmp: 0.1,
+      tint: '#e4eaf0',
+      rimColor: '#fff6e0',
+      sssColor: '#c2d4e8',
+      windAmp: 0.09,
     });
 
     const broadleafMat = buildAlphaLeafCardMaterial(tex.leafBroad, maxAniso, {
-      tint: '#f2ffe6',
-      rimColor: '#ffed99',
-      sssColor: '#9ee65e',
+      tint: '#c8ddb4',
+      rimColor: '#ffeba6',
+      sssColor: '#8ec262',
       windAmp: 0.12,
     });
 
-    const sakuraMat = buildAlphaLeafCardMaterial(tex.leafSakura, maxAniso, {
-      tint: '#fff5f8',
-      rimColor: '#ffe3ec',
-      sssColor: '#ffadc4',
+    // Zelda: Tears of the Kingdom Great Sky Island signature Gilded Autumn Ginkgo Gold foliage!
+    const sakuraMat = buildAlphaLeafCardMaterial(tex.leafBroad, maxAniso, {
+      tint: '#f2c452',
+      rimColor: '#fff0b2',
+      sssColor: '#e6a634',
       windAmp: 0.14,
     });
 

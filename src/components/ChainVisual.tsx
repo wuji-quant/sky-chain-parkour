@@ -146,6 +146,9 @@ export function ChainVisual() {
       lastResetNonceRef.current = runtimeRef.chainResetNonce;
     }
     const graceActive = performance.now() < runtimeRef.chainGraceUntilMs;
+    // CRITICAL: Never invoke Rapier `projectPoint` before `world.step()` initializes the BVH
+    // (main menu / lobby / loading keep <Physics paused={true}> — querying early panics WASM!).
+    const queriesReady = runtimeRef.tick >= 2 && runtimeRef.party[0]?.body !== null;
 
     _partyHandles.clear();
     for (let i = 0; i < partySize; i++) {
@@ -159,6 +162,7 @@ export function ChainVisual() {
       idx: number,
       recordClamp: boolean
     ): number => {
+      if (!queriesReady) return 10.0;
       const nd = rope.pos[idx];
       _ptObj.x = nd.x;
       _ptObj.y = nd.y;
@@ -256,6 +260,7 @@ export function ChainVisual() {
       rope: VerletRopeState,
       idx: number
     ): void => {
+      if (!queriesReady) return;
       _segDir.set(toVec.x - fromX, toVec.y - fromY, toVec.z - fromZ);
       const len = _segDir.length();
       if (len < 0.08 || len > 8.0) return;
@@ -399,6 +404,14 @@ export function ChainVisual() {
           for (let i = 1; i < NODES_PER_SEG - 1; i++) {
             resolveNode3DCollision(rope, i, iter === ITERATIONS - 1);
           }
+        }
+      }
+
+      if (!queriesReady) {
+        // Gentle analytical floor clamp during paused Main Menu / Lobby preview
+        const menuFloorY = Math.min(aAnchor.y, bAnchor.y) - 0.58;
+        for (let i = 1; i < NODES_PER_SEG - 1; i++) {
+          if (rope.pos[i].y < menuFloorY) rope.pos[i].y = menuFloorY;
         }
       }
 

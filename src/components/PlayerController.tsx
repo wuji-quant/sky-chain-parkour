@@ -16,9 +16,10 @@ import {
   isWalkableSlopeNormal,
   normalToSlopeDeg,
   projectVelocityOntoSlope,
+  simulateBunnyHopChain,
   simulateRampRunAndJump,
 } from '../physics/slopePhysics';
-import { detectGrabbleLedge, LedgeGrabInfo, probeLedgeShimmy } from '../physics/ledgeDetector';
+import { detectGrabbleLedge, detectRimStepUp, LedgeGrabInfo, probeLedgeShimmy } from '../physics/ledgeDetector';
 import { findSafeClearancePosition, hasCapsuleClearance } from '../physics/clearanceCheck';
 import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
@@ -90,6 +91,10 @@ declare global {
         chainTension: number;
         anyDangling: boolean;
         activeWinching: boolean;
+        leadPos: [number, number, number];
+        leadVel: [number, number, number];
+        leadGrounded: boolean;
+        leadLedgeState: string;
         checkpoints: typeof CHECKPOINT_LIST;
       };
       getPerf: () => typeof runtimeRef.perf & { qualityTier: QualityTier };
@@ -103,6 +108,7 @@ declare global {
       runPhysicsSelfTest: () => {
         flat: ReturnType<typeof simulateRampRunAndJump>;
         slope35: ReturnType<typeof simulateRampRunAndJump>;
+        bunnyHop: ReturnType<typeof simulateBunnyHopChain>;
         pass: boolean;
       };
     };
@@ -130,6 +136,13 @@ export function PlayerController() {
   const jumpCutRef = useRef<boolean[]>([false, false, false, false]);
   const ledgeInfoRef = useRef<(LedgeGrabInfo | null)[]>([null, null, null, null]);
   const ledgeCooldownRef = useRef<number[]>([0, 0, 0, 0]);
+  const rimStepCooldownRef = useRef<number[]>([0, 0, 0, 0]);
+  const mantleDurationRef = useRef<number[]>([
+    PHYSICS.MANTLE_FAST_DURATION,
+    PHYSICS.MANTLE_FAST_DURATION,
+    PHYSICS.MANTLE_FAST_DURATION,
+    PHYSICS.MANTLE_FAST_DURATION,
+  ]);
   const mantleStartRef = useRef<THREE.Vector3[]>(
     Array.from({ length: MAX_P }, () => new THREE.Vector3())
   );
@@ -141,6 +154,7 @@ export function PlayerController() {
   const groundSlopeDegRef = useRef<number[]>([0, 0, 0, 0]);
   const prevGroundedRef = useRef<boolean[]>([true, true, true, true]);
   const prevVyRef = useRef<number[]>([0, 0, 0, 0]);
+  const prevVelScaleRef = useRef(1.0);
   const hudAccumRef = useRef(0);
   const handledResetNonceRef = useRef(0);
   const prevPartySizeRef = useRef(partySize);
@@ -307,6 +321,7 @@ export function PlayerController() {
       runtimeRef.party[i].jumpLaunchTimer = 0;
       ledgeInfoRef.current[i] = null;
       ledgeCooldownRef.current[i] = 0;
+      rimStepCooldownRef.current[i] = 0;
       coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
       jumpBufRef.current[i] = 0;
       detachRef.current[i] = 0;
@@ -467,6 +482,16 @@ export function PlayerController() {
           chainTension: runtimeRef.maxChainTension,
           anyDangling: runtimeRef.anyDangling,
           activeWinching: runtimeRef.activeWinching,
+          leadPos: (() => {
+            const lm = runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)];
+            return [lm.pos.x, lm.pos.y, lm.pos.z] as [number, number, number];
+          })(),
+          leadVel: (() => {
+            const lm = runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)];
+            return [lm.vel.x, lm.vel.y, lm.vel.z] as [number, number, number];
+          })(),
+          leadGrounded: runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)].grounded,
+          leadLedgeState: runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)].ledgeState,
           checkpoints: CHECKPOINT_LIST,
         };
       },
@@ -491,13 +516,16 @@ export function PlayerController() {
       runPhysicsSelfTest: () => {
         const flat = simulateRampRunAndJump(0);
         const slope35 = simulateRampRunAndJump(35);
+        const bunnyHop = simulateBunnyHopChain(5);
         const speedRatio = slope35.steadyRunSpeed3D / Math.max(0.01, flat.steadyRunSpeed3D);
         const pass =
           speedRatio >= 0.99 &&
           !slope35.reSnappedDuringDetach &&
           slope35.peakHeightAboveTakeoff >= flat.peakHeightAboveTakeoff * 0.98 &&
-          slope35.peakClearanceAboveSlope >= 1.55;
-        return { flat, slope35, pass };
+          slope35.peakClearanceAboveSlope >= 1.55 &&
+          bunnyHop.minMomentumRetention >= 0.96 &&
+          bunnyHop.peakHeightDelta < 0.05;
+        return { flat, slope35, bunnyHop, pass };
       },
     };
     return () => {
@@ -663,7 +691,8 @@ export function PlayerController() {
       const dx = pos.x - pad.center.x;
       const dz = pos.z - pad.center.z;
       const dy = footY - pad.center.y;
-      if (dx * dx + dz * dz <= pad.radius * pad.radius && dy >= -0.45 && dy <= 0.85 && vel.y <= 3.5) {
+      const captureR = pad.radius + 0.24;
+      if (dx * dx + dz * dz <= captureR * captureR && dy >= -0.65 && dy <= 0.95 && vel.y <= 4.0) {
         vel.y = pad.power;
         pad.lastBounceTime = nowSec;
         return true;
@@ -706,6 +735,11 @@ export function PlayerController() {
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.04);
+    // Keep Rapier displacement strictly equal to `dt` even if a background tab or webview throttles below 25 FPS!
+    const rawStepDt = Math.min(Math.max(delta, 0.001), 0.25);
+    const velScale = rawStepDt > 0.045 ? dt / rawStepDt : 1.0;
+    const prevVelScale = prevVelScaleRef.current;
+    prevVelScaleRef.current = velScale;
     const store = useGameStore.getState();
     const n = store.partySize;
     runtimeRef.partySize = n;
@@ -770,10 +804,12 @@ export function PlayerController() {
       const t = b.translation();
       const v = b.linvel();
       m.pos.set(t.x, t.y, t.z);
-      m.vel.set(v.x, v.y, v.z);
+      const invScale = prevVelScale < 0.99 ? 1 / prevVelScale : 1;
+      m.vel.set(v.x * invScale, v.y * invScale, v.z * invScale);
 
       detachRef.current[i] = Math.max(0, detachRef.current[i] - dt);
       ledgeCooldownRef.current[i] = Math.max(0, ledgeCooldownRef.current[i] - dt);
+      rimStepCooldownRef.current[i] = Math.max(0, rimStepCooldownRef.current[i] - dt);
       m.landImpactTimer = Math.max(0, m.landImpactTimer - dt);
       m.jumpLaunchTimer = Math.max(0, m.jumpLaunchTimer - dt);
 
@@ -792,8 +828,9 @@ export function PlayerController() {
       let grounded = false;
       if (m.ledgeState === 'none' && detachRef.current[i] <= 0) {
         const surf = probeGroundSurface(m.pos, b, groundNormalsRef.current[i]);
+        // Tolerate tiny Rapier contact-resolve rebound on flat touchdown so buffered bunny-hops NEVER miss a frame!
         const maxGroundedVy =
-          surf.slopeDeg > 4 ? PHYSICS.RUN_SPEED * Math.sin((surf.slopeDeg * Math.PI) / 180) + 1.4 : 1.25;
+          surf.slopeDeg > 4 ? PHYSICS.RUN_SPEED * Math.sin((surf.slopeDeg * Math.PI) / 180) + 1.8 : 2.15;
         grounded = surf.grounded && m.vel.y <= maxGroundedVy;
         groundSlopeDegRef.current[i] = grounded ? surf.slopeDeg : 0;
 
@@ -811,6 +848,11 @@ export function PlayerController() {
         groundSlopeDegRef.current[i] = 0;
       }
       m.slopeDeg = groundSlopeDegRef.current[i];
+
+      // Clear stale jumpCut whenever grounded or already descending -> prevents phantom short hops on buffered re-jumps!
+      if (grounded || m.vel.y <= 0.5) {
+        jumpCutRef.current[i] = false;
+      }
 
       if (grounded && !prevGroundedRef.current[i] && prevVyRef.current[i] < -2.9) {
         const impact = THREE.MathUtils.clamp((-prevVyRef.current[i] - 2.5) / 14.0, 0.25, 1.0);
@@ -830,7 +872,9 @@ export function PlayerController() {
       m.grounded = grounded;
 
       if (m.ledgeState === 'none') {
-        applyMovingPlatformCarry(b, m.pos, grounded);
+        if (runtimeRef.movingPlatforms.size > 0) {
+          applyMovingPlatformCarry(b, m.pos, grounded);
+        }
         checkCrumbleStep(m.pos, grounded);
       }
 
@@ -995,6 +1039,8 @@ export function PlayerController() {
             info.mantleTargetPos.copy(_safePosTmp);
             m.ledgeState = 'mantle';
             m.mantleProgress = 0;
+            mantleDurationRef.current[i] =
+              info.relHeight <= 1.35 ? PHYSICS.MANTLE_FAST_DURATION : PHYSICS.MANTLE_HIGH_DURATION;
             mantleStartRef.current[i].copy(m.pos);
             jumpBufRef.current[i] = 0;
             if (isLead) soundEngine.playJump();
@@ -1017,25 +1063,27 @@ export function PlayerController() {
         if (!info) {
           m.ledgeState = 'none';
         } else {
-          m.mantleProgress = Math.min(1, m.mantleProgress + dt / 0.46);
+          const dur = Math.max(0.16, mantleDurationRef.current[i]);
+          m.mantleProgress = Math.min(1, m.mantleProgress + dt / dur);
           const p = m.mantleProgress;
           const startP = mantleStartRef.current[i];
           const destP = info.mantleTargetPos;
-          const lipTopX = THREE.MathUtils.lerp(startP.x, destP.x, 0.22);
-          const lipTopZ = THREE.MathUtils.lerp(startP.z, destP.z, 0.22);
-          const lipTopY = destP.y + 0.08;
+          const lipTopX = THREE.MathUtils.lerp(startP.x, destP.x, 0.28);
+          const lipTopZ = THREE.MathUtils.lerp(startP.z, destP.z, 0.28);
+          const lipTopY = destP.y + 0.07;
 
-          if (p < 0.56) {
-            const u = p / 0.56;
-            const e = u * u * (3 - 2 * u);
+          // Snappy cubic ease-out climb curve (0.19s–0.25s total) -> zero robotic pause!
+          if (p < 0.54) {
+            const u = p / 0.54;
+            const e = 1 - (1 - u) * (1 - u) * (1 - u);
             m.pos.set(
               THREE.MathUtils.lerp(startP.x, lipTopX, e),
               THREE.MathUtils.lerp(startP.y, lipTopY, e),
               THREE.MathUtils.lerp(startP.z, lipTopZ, e)
             );
           } else {
-            const u = (p - 0.56) / 0.44;
-            const e = u * u * (3 - 2 * u);
+            const u = (p - 0.54) / 0.46;
+            const e = 1 - (1 - u) * (1 - u);
             m.pos.set(
               THREE.MathUtils.lerp(lipTopX, destP.x, e),
               THREE.MathUtils.lerp(lipTopY, destP.y, e),
@@ -1047,6 +1095,44 @@ export function PlayerController() {
           m.vel.set(0, 0, 0);
           b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
 
+          // Early Mantle Jump Cancel (>=60% progress): press or buffer Space to vault straight into the next jump!
+          const isLead = i === leadIdx;
+          const isP2 = i === localP2Idx;
+          const wantJumpCancel =
+            p >= PHYSICS.MANTLE_CANCEL_PROGRESS && (isLead || isP2) && jumpBufRef.current[i] > 0;
+
+          if (wantJumpCancel) {
+            const launchX = THREE.MathUtils.lerp(m.pos.x, destP.x, 0.65);
+            const launchY = Math.max(m.pos.y, destP.y);
+            const launchZ = THREE.MathUtils.lerp(m.pos.z, destP.z, 0.65);
+            if (hasCapsuleClearance(rapier, world, launchX, launchY, launchZ, b)) {
+              m.pos.set(launchX, launchY, launchZ);
+            } else if (findSafeClearancePosition(rapier, world, destP.x, destP.y, destP.z, b, _safePosTmp)) {
+              m.pos.copy(_safePosTmp);
+            }
+            b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
+
+            const hasDir = _wish.lengthSq() > 1e-4;
+            const fwdX = hasDir ? _wish.x : -info.wallNormal.x;
+            const fwdZ = hasDir ? _wish.z : -info.wallNormal.z;
+            const carrySpd = PHYSICS.RUN_SPEED * 0.96;
+            m.vel.set(fwdX * carrySpd, PHYSICS.JUMP_VELOCITY * 0.98, fwdZ * carrySpd);
+            m.ledgeState = 'none';
+            m.grounded = false;
+            m.mantleProgress = 0;
+            m.landImpactTimer = 0;
+            m.jumpLaunchTimer = 0.12;
+            coyoteRef.current[i] = 0;
+            jumpBufRef.current[i] = 0;
+            jumpCutRef.current[i] = false;
+            detachRef.current[i] = PHYSICS.DETACH_WINDOW;
+            ledgeInfoRef.current[i] = null;
+            ledgeCooldownRef.current[i] = 0.2;
+            _justJumped[i] = true;
+            if (isLead) soundEngine.playJump();
+            continue;
+          }
+
           if (p >= 1) {
             // Final ShapeCast anti-clipping guarantee on landing!
             if (!hasCapsuleClearance(rapier, world, m.pos.x, m.pos.y, m.pos.z, b)) {
@@ -1054,17 +1140,25 @@ export function PlayerController() {
               m.pos.copy(_safePosTmp);
               b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
             }
+            // Carry smooth forward momentum into run instead of dead-stopping at 0!
+            const hasDir = _wish.lengthSq() > 1e-4;
+            const carryX = hasDir ? _wish.x : -info.wallNormal.x;
+            const carryZ = hasDir ? _wish.z : -info.wallNormal.z;
+            const carrySpd = PHYSICS.RUN_SPEED * (hasDir ? PHYSICS.MANTLE_EXIT_CARRY_SPEED : 0.34);
+            m.vel.set(carryX * carrySpd, 0, carryZ * carrySpd);
+
             m.ledgeState = 'none';
             m.grounded = true;
             m.mantleProgress = 0;
+            coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
             ledgeInfoRef.current[i] = null;
-            ledgeCooldownRef.current[i] = 0.22;
+            ledgeCooldownRef.current[i] = 0.16;
             const zoneNow = getZoneForAltitude(Math.max(0, m.pos.y));
             runtimeRef.dustQueue.push({
               x: m.pos.x,
               y: m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET,
               z: m.pos.z,
-              intensity: 0.4,
+              intensity: 0.36,
               isGrass: zoneNow === 'tundra' || zoneNow === 'aqueduct',
             });
           }
@@ -1190,11 +1284,31 @@ export function PlayerController() {
         if (i === leadIdx) soundEngine.playBounce();
       }
 
-      if (!m.grounded && ledgeCooldownRef.current[i] <= 0 && detachRef.current[i] <= 0.05 && !inUp) {
+      // Tier 1: Airborne Rim Forgiveness (`0.02m .. 0.46m` below top rim) -> glides onto pillar/island lip without bonking!
+      if (!m.grounded && !inUp && rimStepCooldownRef.current[i] <= 0 && m.vel.y <= 5.5) {
+        const hSpd = Math.hypot(m.vel.x, m.vel.z);
+        if (_wish.lengthSq() > 0.04 || hSpd > 1.2) {
+          const rx = _wish.lengthSq() > 0.04 ? _wish.x : m.vel.x;
+          const rz = _wish.lengthSq() > 0.04 ? _wish.z : m.vel.z;
+          const rim = detectRimStepUp(rapier, world, b, m.pos, rx, rz);
+          if (rim) {
+            m.pos.set(rim.targetX, rim.targetY, rim.targetZ);
+            b.setTranslation({ x: rim.targetX, y: rim.targetY, z: rim.targetZ }, true);
+            m.vel.y = Math.max(0, m.vel.y * 0.2);
+            m.grounded = true;
+            coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
+            rimStepCooldownRef.current[i] = 0.14;
+            continue;
+          }
+        }
+      }
+
+      // Tier 2: Cylindrical-Friendly Auto-Mantle / Ledge Grab (`0.42m .. 2.38m` -> ZERO dead zone with Rim Forgiveness!)
+      if (!m.grounded && ledgeCooldownRef.current[i] <= 0 && detachRef.current[i] <= 0.04 && !inUp) {
         const beingHoistedNearEdge = m.dangling || runtimeRef.activeWinching;
-        if (m.vel.y < 4.2 || beingHoistedNearEdge) {
-          let px = _wish.lengthSq() > 0.04 ? _wish.x : Math.sin(m.yaw);
-          let pz = _wish.lengthSq() > 0.04 ? _wish.z : Math.cos(m.yaw);
+        if (m.vel.y < 6.0 || beingHoistedNearEdge) {
+          let px = _wish.lengthSq() > 0.04 ? _wish.x : Math.hypot(m.vel.x, m.vel.z) > 1.0 ? m.vel.x : Math.sin(m.yaw);
+          let pz = _wish.lengthSq() > 0.04 ? _wish.z : Math.hypot(m.vel.x, m.vel.z) > 1.0 ? m.vel.z : Math.cos(m.yaw);
           if (beingHoistedNearEdge && i !== leadIdx) {
             const leadPos = runtimeRef.party[leadIdx].pos;
             const dxL = leadPos.x - m.pos.x;
@@ -1209,15 +1323,20 @@ export function PlayerController() {
             ledgeInfoRef.current[i] = found;
             m.yaw = found.facingYaw;
             m.vel.set(0, 0, 0);
-            const relH = found.ledgeY - (m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET);
-            const fastVault =
+            const wantAutoMantle =
               (i !== leadIdx && i !== localP2Idx) ||
               beingHoistedNearEdge ||
-              (relH < 1.38 && _wish.lengthSq() > 0.25 && Math.hypot(m.vel.x, m.vel.z) > 2.2);
-            if (fastVault) {
+              _wish.lengthSq() > 0.06 ||
+              holdingJump ||
+              jumpBufRef.current[i] > 0;
+            if (wantAutoMantle) {
               m.ledgeState = 'mantle';
               m.mantleProgress = 0;
+              mantleDurationRef.current[i] =
+                found.relHeight <= 1.35 ? PHYSICS.MANTLE_FAST_DURATION : PHYSICS.MANTLE_HIGH_DURATION;
               mantleStartRef.current[i].copy(m.pos);
+              jumpBufRef.current[i] = 0;
+              if (i === leadIdx) soundEngine.playJump();
             } else {
               m.ledgeState = 'hang';
               m.pos.copy(found.hangPos);
@@ -1228,24 +1347,26 @@ export function PlayerController() {
       }
     }
 
-    // 3. Pairwise soft body anti-overlap separation
-    const minBodyDist = PHYSICS.PLAYER_RADIUS * 2.25;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const a = runtimeRef.party[i];
-        const b = runtimeRef.party[j];
-        if (Math.abs(a.pos.y - b.pos.y) > 1.35) continue;
-        const sx = b.pos.x - a.pos.x;
-        const sz = b.pos.z - a.pos.z;
-        const d = Math.hypot(sx, sz);
-        if (d < minBodyDist && d > 1e-4) {
-          const push = (minBodyDist - d) * 8.0 * dt;
-          const nx = sx / d;
-          const nz = sz / d;
-          a.vel.x -= nx * push;
-          a.vel.z -= nz * push;
-          b.vel.x += nx * push;
-          b.vel.z += nz * push;
+    // 3. Pairwise soft body anti-overlap separation (100% SKIPPED in Solo mode!)
+    if (n > 1) {
+      const minBodyDist = PHYSICS.PLAYER_RADIUS * 2.25;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const a = runtimeRef.party[i];
+          const b = runtimeRef.party[j];
+          if (Math.abs(a.pos.y - b.pos.y) > 1.35) continue;
+          const sx = b.pos.x - a.pos.x;
+          const sz = b.pos.z - a.pos.z;
+          const d = Math.hypot(sx, sz);
+          if (d < minBodyDist && d > 1e-4) {
+            const push = (minBodyDist - d) * 8.0 * dt;
+            const nx = sx / d;
+            const nz = sz / d;
+            a.vel.x -= nx * push;
+            a.vel.z -= nz * push;
+            b.vel.x += nx * push;
+            b.vel.z += nz * push;
+          }
         }
       }
     }
@@ -1348,7 +1469,7 @@ export function PlayerController() {
           m.vel.x *= s;
           m.vel.z *= s;
         }
-        b.setLinvel({ x: m.vel.x, y: m.vel.y, z: m.vel.z }, true);
+        b.setLinvel({ x: m.vel.x * velScale, y: m.vel.y * velScale, z: m.vel.z * velScale }, true);
       }
 
       if (m.ledgeState === 'hang') anyLedgeHang = true;
@@ -1553,7 +1674,7 @@ export function PlayerController() {
           position={[INITIAL_SPAWN[0] + (idx - 0.5) * 1.4, INITIAL_SPAWN[1], INITIAL_SPAWN[2] + (idx % 2) * 0.4]}
           lockRotations
           gravityScale={0}
-          linearDamping={0.12}
+          linearDamping={0}
           colliders={false}
           userData={{ playerId: idx }}
         >

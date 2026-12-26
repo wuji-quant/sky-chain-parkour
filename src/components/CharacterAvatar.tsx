@@ -129,13 +129,32 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   }, [softCape]);
 
   const smoothYawRef = useRef(Math.PI);
+  const visualInitializedRef = useRef(false);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const m = runtimeRef.party[memberIndex];
     if (!m || !rootRef.current) return;
 
-    rootRef.current.position.set(m.pos.x, m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET, m.pos.z);
+    const targetX = m.pos.x;
+    const targetY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
+    const targetZ = m.pos.z;
+    const curPos = rootRef.current.position;
+    const distSq =
+      (targetX - curPos.x) * (targetX - curPos.x) +
+      (targetY - curPos.y) * (targetY - curPos.y) +
+      (targetZ - curPos.z) * (targetZ - curPos.z);
+
+    // High-frequency exponential smoothing bridges deterministic 60Hz Rapier steps smoothly onto 120Hz/144Hz monitors!
+    if (!visualInitializedRef.current || distSq > 1.44) {
+      curPos.set(targetX, targetY, targetZ);
+      visualInitializedRef.current = true;
+    } else {
+      const alpha = 1 - Math.exp(-46.0 * dt);
+      curPos.x = THREE.MathUtils.lerp(curPos.x, targetX, alpha);
+      curPos.y = THREE.MathUtils.lerp(curPos.y, targetY, alpha);
+      curPos.z = THREE.MathUtils.lerp(curPos.z, targetZ, alpha);
+    }
 
     let diff = m.yaw - smoothYawRef.current;
     while (diff > Math.PI) diff -= Math.PI * 2;

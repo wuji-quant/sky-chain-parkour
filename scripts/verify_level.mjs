@@ -116,6 +116,42 @@ for (let i = 0; i < allStages.length - 1; i++) {
     );
     failures++;
   }
+
+  // Per-module flow & climbability rhythm audit (checks precision targets & bounce vaults!)
+  const nextIsPrecision =
+    next.type === 'pillar' || next.type === 'crumble' || next.type === 'crosswind' || next.type === 'seesaw';
+  if (cur.type === 'bounce' && nextIsPrecision && (dy > 5.95 || edgeGap > 2.75)) {
+    console.error(
+      `FAIL (Flow Audit): ${cur.id}(bounce) -> ${next.id}(${next.type}) too tight for smooth flow: dy=${dy.toFixed(2)}m, gap=${edgeGap.toFixed(2)}m`
+    );
+    failures++;
+  }
+  if (cur.type !== 'bounce' && cur.type !== 'updraft' && nextIsPrecision && (dy > 2.25 || edgeGap > 3.15)) {
+    console.error(
+      `FAIL (Flow Audit): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}) breaks bunny-hop rhythm: dy=${dy.toFixed(2)}m, gap=${edgeGap.toFixed(2)}m`
+    );
+    failures++;
+  }
+}
+
+// Per-module collider climb-wall thickness & footprint audit (all 10 module types must support Rim Step + Cylindrical Mantle!)
+const moduleStats = new Map();
+for (const s of allStages) {
+  const minGrabWallH = s.type === 'pillar' ? 1.56 : s.size[1];
+  const minFootprint = s.type === 'bridge' ? (s.bridgeWidth ?? s.size[0]) : Math.min(s.size[0], s.size[2]);
+  if (minGrabWallH < 0.7) {
+    console.error(`FAIL (Mantle Audit): ${s.id}(${s.type}) collider wall thickness ${minGrabWallH}m < 0.70m`);
+    failures++;
+  }
+  if (minFootprint < 1.55) {
+    console.error(`FAIL (Footprint Audit): ${s.id}(${s.type}) walkable width ${minFootprint}m < 1.55m`);
+    failures++;
+  }
+  const st = moduleStats.get(s.type) ?? { count: 0, minW: Infinity, minH: Infinity };
+  st.count += 1;
+  st.minW = Math.min(st.minW, minFootprint);
+  st.minH = Math.min(st.minH, minGrabWallH);
+  moduleStats.set(s.type, st);
 }
 
 const types = new Set(LEVEL_STAGES.map((s) => s.type));
@@ -124,6 +160,10 @@ const checkpoints = LEVEL_STAGES.filter((s) => s.checkpoint);
 
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
 console.log(`Core Mechanics (${types.size}, ZERO moving stones): ${[...types].join(', ')}`);
+console.log(
+  'Module Climb/Footprint Audit: ' +
+    [...moduleStats.entries()].map(([k, v]) => `${k}(n=${v.count},minW=${v.minW.toFixed(2)}m,wall=${v.minH.toFixed(2)}m)`).join(' | ')
+);
 console.log(`Core Checkpoints (${checkpoints.length}): ${checkpoints.map((c) => `${c.checkpoint.id}@${Math.round(c.position[1])}m`).join(' | ')}`);
 console.log(`Core Summit Altitude: ${coreMaxAlt.toFixed(1)}m | Endless Chunk 2 Top: ${endless2[endless2.length - 1].position[1].toFixed(1)}m`);
 console.log(
@@ -135,7 +175,7 @@ if (zones.size < 6) {
   process.exit(1);
 }
 if (failures > 0) {
-  console.error(`Level verification FAILED with ${failures} unreachable transitions.`);
+  console.error(`Level verification FAILED with ${failures} audit failures.`);
   process.exit(1);
 }
-console.log(`PASS: All ${LEVEL_STAGES.length} core + ${endless1.length + endless2.length} endless stages verified ZERO floating stones, 100% circular collider parity & 100% ballistically reachable!`);
+console.log(`PASS: All ${LEVEL_STAGES.length} core + ${endless1.length + endless2.length} endless stages passed 10-module climbability, bunny-hop rhythm, circular collider parity & 100% ballistic checks!`);

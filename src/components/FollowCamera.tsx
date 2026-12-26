@@ -187,8 +187,15 @@ export function FollowCamera() {
       _currentLook.copy(_pivot);
       initializedRef.current = true;
     } else {
-      camera.position.lerp(_desiredPos, 1 - Math.exp(-16.0 * dt));
-      _currentLook.lerp(_pivot, 1 - Math.exp(-18.0 * dt));
+      // Decoupled crisp horizontal + silky vertical tracking eliminates 60Hz-in-120Hz jump judder!
+      const hAlpha = 1 - Math.exp(-22.0 * dt);
+      const vAlpha = 1 - Math.exp(-19.0 * dt);
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, _desiredPos.x, hAlpha);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, _desiredPos.y, vAlpha);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, _desiredPos.z, hAlpha);
+      _currentLook.x = THREE.MathUtils.lerp(_currentLook.x, _pivot.x, hAlpha);
+      _currentLook.y = THREE.MathUtils.lerp(_currentLook.y, _pivot.y, vAlpha);
+      _currentLook.z = THREE.MathUtils.lerp(_currentLook.z, _pivot.z, hAlpha);
     }
 
     camera.lookAt(_currentLook);

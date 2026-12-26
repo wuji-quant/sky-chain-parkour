@@ -340,12 +340,16 @@ function StaticPlatform({
         {stage.zone === 'aqueduct' && w >= 4.2 && (
           <group position={[0, h / 2, 0]}>
             {[-1, 1].map((side) => (
-              <group key={side} position={[side * (cylRadius * 0.82), 0.24, 0]}>
-                <CuboidCollider args={[0.16, 0.24, cylRadius * 0.48]} friction={0} restitution={0} />
-                <mesh castShadow receiveShadow material={mats.aqueductStone}>
-                  <boxGeometry args={[0.32, 0.48, cylRadius * 0.96]} />
-                </mesh>
-              </group>
+              <mesh
+                key={side}
+                position={[side * (cylRadius * 0.88), 0.08, 0]}
+                castShadow
+                receiveShadow
+                material={mats.aqueductStone}
+              >
+                {/* Low decorative carved aqueduct curb (no blocking wall collider -> 360° silky mantling!) */}
+                <boxGeometry args={[0.24, 0.16, cylRadius * 0.82]} />
+              </mesh>
             ))}
           </group>
         )}
@@ -429,11 +433,11 @@ function PillarPlatform({ stage }: { stage: LevelStage }) {
 
   return (
     <RigidBody type="fixed" position={[x, y, z]} rotation={[0, yaw, 0]} colliders={false}>
-      {/* Exact 1:1 lotus-capital CylinderCollider + deep column shaft collider; visual is instanced carved_stepping_pillar.glb */}
-      <CylinderCollider position={[0, -0.35, 0]} args={[0.35, r]} friction={0.88} restitution={0} />
+      {/* Continuous smooth 1.56m grab-zone CylinderCollider (ZERO capital overhang lip!) + deep column shaft collider */}
+      <CylinderCollider position={[0, -0.78, 0]} args={[0.78, r]} friction={0.86} restitution={0} />
       <CylinderCollider
-        position={[0, -Math.max(1.2, h * 0.45), 0]}
-        args={[Math.max(1.0, h * 0.42), r * 0.68]}
+        position={[0, -Math.max(1.5, h * 0.52), 0]}
+        args={[Math.max(1.0, h * 0.42), r * 0.85]}
         friction={0}
         restitution={0}
       />
@@ -482,7 +486,8 @@ function BouncePlatform({
       </RigidBody>
 
       <RigidBody type="fixed" position={[x, y + 0.65, z]} colliders={false}>
-        <CylinderCollider args={[0.65, bounce.radius * 0.78]} friction={0.2} restitution={0.15} />
+        {/* Zero friction/restitution cap prevents pre-trigger side skid or bounce flicker before checkBouncePad fires */}
+        <CylinderCollider args={[0.65, bounce.radius * 0.78]} friction={0} restitution={0} />
       </RigidBody>
       <BouncyMushroomProp
         position={[x, y, z]}
@@ -628,16 +633,16 @@ function BridgePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
         friction={0}
         restitution={0}
       />
-      {/* Smooth zero-friction invisible side handrail guard colliders aligned with rope posts! */}
+      {/* Smooth zero-friction invisible side handrail guard colliders pulled back at bridge ends for clean oblique entries! */}
       <CuboidCollider
         position={[-(geom.width * 0.5 - 0.06), 0.52, 0]}
-        args={[0.10, 0.52, geom.slopeLen * 0.48]}
+        args={[0.10, 0.52, geom.slopeLen * 0.44]}
         friction={0}
         restitution={0}
       />
       <CuboidCollider
         position={[geom.width * 0.5 - 0.06, 0.52, 0]}
-        args={[0.10, 0.52, geom.slopeLen * 0.48]}
+        args={[0.10, 0.52, geom.slopeLen * 0.44]}
         friction={0}
         restitution={0}
       />

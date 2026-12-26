@@ -15,10 +15,18 @@ export const PHYSICS = {
   AIR_DECEL: 9.5, // Clean mid-air braking to stick compact stepping landings
   MAX_FALL_SPEED: -35.0,
   COYOTE_TIME: 0.16,
-  JUMP_BUFFER_TIME: 0.18,
+  JUMP_BUFFER_TIME: 0.19,
   DETACH_WINDOW: 0.15, // Forced ground-detach grace period after every jump (zero slope snap!)
   MAX_CLIMB_SLOPE_DEG: 48.0,
-  AUTOSTEP_MAX_HEIGHT: 0.35,
+  AUTOSTEP_MAX_HEIGHT: 0.36,
+  BUNNY_HOP_MIN_PRESERVE: 0.97, // Guarantees >=97% run-speed momentum on buffered continuous jumps
+  RIM_STEP_MAX_HEIGHT: 0.46, // Airborne rim-forgiveness glide-up ceiling (zero dead zone with LEDGE_MIN_HEIGHT!)
+  LEDGE_MIN_HEIGHT: 0.42, // Waist/shin overlap with rim-forgiveness -> seamless 0.02m..2.38m capture
+  LEDGE_MAX_HEIGHT: 2.38, // Extends cleanly slightly above head height for forgiving climbs
+  MANTLE_FAST_DURATION: 0.19, // Snappy flow-state vault arc (relH <= 1.35m)
+  MANTLE_HIGH_DURATION: 0.25, // High reach mantle arc (relH > 1.35m)
+  MANTLE_CANCEL_PROGRESS: 0.60, // Early Mantle Jump Cancel window (>=60% progress -> instant next jump!)
+  MANTLE_EXIT_CARRY_SPEED: 0.78, // Preserves 78% run momentum cresting a ledge instead of dead-stopping
 
   PLAYER_RADIUS: 0.34,
   PLAYER_HALF_HEIGHT: 0.47,
@@ -51,7 +59,7 @@ export const PHYSICS = {
   VISIBLE_LANDMARK_WINDOW: 165,
 
   VOID_RESET_Y: -20.0,
-  SUMMIT_ALTITUDE: 661,
+  SUMMIT_ALTITUDE: 653,
 } as const;
 
 export type AltitudeZone =
@@ -99,7 +107,7 @@ export const ZONE_LABELS: Record<AltitudeZone, { zh: string; subtitle: string; c
   },
   celestial: {
     zh: '苍穹金色神殿',
-    subtitle: '550–661m+ · Celestial Golden Temple',
+    subtitle: '550–653m+ · Celestial Golden Temple',
     color: '#ffe585',
   },
 };

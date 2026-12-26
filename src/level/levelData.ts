@@ -238,25 +238,26 @@ function createStageFromStep(
         size = [5.8, 2.3, 5.8];
         break;
       case 'pillar':
-        size = [1.95, 4.4, 1.95];
+        // Sporty 2.25m carved lotus column: crisp target with clean bunny-hop runway & smooth cylindrical mantle arc
+        size = [2.25, 4.4, 2.25];
         break;
       case 'crumble':
-        size = [2.65, 1.1, 2.65];
+        size = [2.85, 1.15, 2.85];
         break;
       case 'bounce':
-        size = [3.85, 1.95, 3.85];
+        size = [3.95, 1.95, 3.95];
         break;
       case 'seesaw':
-        size = [6.6, 0.72, 1.85];
+        size = [6.6, 0.74, 2.1];
         break;
       case 'windmill':
-        size = [9.2, 0.74, 1.95];
+        size = [9.2, 0.74, 2.05];
         break;
       case 'pendulum':
-        size = [3.8, 1.75, 6.8];
+        size = [3.9, 1.75, 6.8];
         break;
       case 'crosswind':
-        size = [6.6, 0.72, 1.35];
+        size = [6.6, 0.74, 1.65];
         break;
       case 'updraft':
         size = [4.2, 2.0, 4.2];
@@ -292,38 +293,44 @@ function createStageFromStep(
     entryRadius = Math.min(size[0], size[2]) * 0.48;
   }
 
-  // Rhythmic, exhilarating vertical climbs (all safely verified against 13.05 m/s jump ballistic curve!)
+  // Transition-aware rhythmic climbs: flow-state bunny-hop cadence onto pillars/beams, exhilarating vaults off mushrooms!
+  const isPrecisionTarget =
+    spec.kind === 'pillar' || spec.kind === 'crumble' || spec.kind === 'crosswind' || spec.kind === 'seesaw';
   let dy: number;
   if (spec.dy !== undefined) {
     dy = spec.dy;
   } else if (cursor.prevWasBounce) {
-    dy = 6.45; // exhilarating mushroom vault (bounce apex = 7.21m!)
+    dy = isPrecisionTarget ? 5.75 : 6.2; // Generous +1.45m apex steering headroom when vaulting onto small targets!
   } else if (cursor.prevWasUpdraft) {
     dy = 1.05; // crisp updraft exit onto next ledge
   } else if (spec.kind === 'bridge') {
-    dy = 0.9; // flush bridge lead-in
+    dy = 0.85; // flush bridge lead-in
+  } else if (isPrecisionTarget) {
+    // Keep precision hops cleanly below 2.15m so every pillar/beam chain flows in uninterrupted bunny-hops!
+    dy = idx % 2 === 0 ? 2.12 : 1.98;
   } else {
-    const rhythm = idx % 3 === 0 ? 2.46 : idx % 2 === 0 ? 2.34 : 2.24;
-    dy = spec.kind === 'pillar' ? Math.min(2.48, rhythm + 0.06) : spec.kind === 'crumble' ? 2.28 : rhythm;
+    dy = idx % 3 === 0 ? 2.38 : idx % 2 === 0 ? 2.26 : 2.16;
   }
 
-  // Wider, punchier horizontal edge-to-edge jump gaps (2.85m..3.55m — clear rhythm, 100% ballistically reachable!)
-  const gapWave = ((idx * 29) % 5) * 0.14; // 0.00..0.56m rhythmic variation
+  // Sporty, flow-friendly edge-to-edge jump gaps tailored to landing footprint (zero awkward over-stretched pillar leaps!)
+  const gapWave = ((idx * 29) % 4) * 0.12; // 0.00..0.36m rhythmic variation
   const edgeGap =
     spec.gap ??
     (cursor.prevWasBounce
-      ? 3.35
+      ? isPrecisionTarget
+        ? 2.45
+        : 2.95
       : cursor.prevWasUpdraft
-        ? 2.85
+        ? 2.65
         : spec.kind === 'bridge'
           ? 1.15
           : spec.kind === 'pillar'
-            ? round2(2.9 + gapWave)
+            ? round2(2.48 + gapWave)
             : spec.kind === 'crumble'
-              ? round2(3.0 + gapWave * 0.8)
+              ? round2(2.62 + gapWave)
               : spec.kind === 'seesaw' || spec.kind === 'crosswind' || spec.kind === 'windmill'
-                ? 2.85
-                : round2(2.85 + gapWave));
+                ? round2(2.45 + gapWave * 0.7)
+                : round2(2.72 + gapWave));
 
   const centerDist = Math.max(3.1, cursor.exitRadius + entryRadius + edgeGap);
 
@@ -557,7 +564,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
   };
   stages.push(startStage);
 
-  // S02: Compact carved stepping stone column straight ahead (-Z) with crisp 2.95m edge gap!
+  // S02: Compact 2.25m carved lotus stepping column straight ahead (-Z) with crisp 2.67m flow gap!
   const s02: LevelStage = {
     id: 'S02',
     index: 2,
@@ -565,8 +572,8 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     zone: 'tundra',
     type: 'pillar',
     propTag: 'stone_pillar',
-    position: [0, 1.85, -8.25],
-    size: [2.15, 4.4, 2.15],
+    position: [0, 1.75, -8.0],
+    size: [2.25, 4.4, 2.25],
   };
   stages.push(s02);
 
@@ -578,11 +585,11 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     zone: 'tundra',
     type: 'bridge',
     propTag: 'timber_bridge',
-    position: [5.4, 5.1, -13.9],
-    size: [2.3, 0.74, 11.8],
-    bridgeStart: [1.85, 2.4, -9.9],
-    bridgeEnd: [8.95, 7.8, -17.9],
-    bridgeWidth: 2.3,
+    position: [5.4, 5.05, -13.85],
+    size: [2.4, 0.74, 11.8],
+    bridgeStart: [1.85, 2.35, -9.85],
+    bridgeEnd: [8.95, 7.75, -17.85],
+    bridgeWidth: 2.4,
   };
   stages.push(s03);
 
@@ -618,7 +625,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     { kind: 'pillar', name: '青石连跳柱 I', zone: 'tundra' },
     { kind: 'pillar', name: '青石连跳柱 II', zone: 'tundra' },
     { kind: 'crumble', name: '裂苔危石 II', zone: 'tundra' },
-    { kind: 'updraft', name: '云海林间气流柱', zone: 'tundra', upHeight: 26.0 },
+    { kind: 'updraft', name: '云海林间气流柱', zone: 'tundra', upHeight: 30.0 },
     { kind: 'pad', name: '高雾石盘', zone: 'tundra' },
     { kind: 'bounce', name: '苔崖红菇台', zone: 'tundra' },
     { kind: 'pillar', name: '藤蔓石柱', zone: 'tundra' },
@@ -646,7 +653,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     { kind: 'crumble', name: '崩落闸砖 I', zone: 'aqueduct' },
     { kind: 'pillar', name: '孤立水柱 I', zone: 'aqueduct' },
     { kind: 'pillar', name: '孤立水柱 II', zone: 'aqueduct' },
-    { kind: 'updraft', name: '水雾上升气流', zone: 'aqueduct', upHeight: 26.5 },
+    { kind: 'updraft', name: '水雾上升气流', zone: 'aqueduct', upHeight: 30.5 },
     { kind: 'pad', name: '渠顶断拱台', zone: 'aqueduct', propTag: 'ruin_arch' },
     { kind: 'seesaw', name: '古渠平衡梁 II', zone: 'aqueduct' },
     { kind: 'bounce', name: '水亭弹跃菇', zone: 'aqueduct' },
@@ -673,7 +680,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     { kind: 'crosswind', name: '横风窄木梁 II', zone: 'windmill', windMag: 4.6 },
     { kind: 'crumble', name: '裂风悬石 II', zone: 'windmill' },
     { kind: 'pillar', name: '绝壁独石柱', zone: 'windmill' },
-    { kind: 'updraft', name: '风车峡谷强气流', zone: 'windmill', upHeight: 27.5 },
+    { kind: 'updraft', name: '风车峡谷强气流', zone: 'windmill', upHeight: 31.5 },
     { kind: 'pad', name: '风车塔顶石坪', zone: 'windmill', propTag: 'ruin_arch' },
     { kind: 'windmill', name: '双旋风车翼 III', zone: 'windmill', spinDir: 1 },
     { kind: 'pendulum', name: '风塔巨木摆锤 II', zone: 'windmill' },
@@ -701,7 +708,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     { kind: 'pillar', name: '天柱连跃 I', zone: 'pillars' },
     { kind: 'pillar', name: '天柱连跃 II', zone: 'pillars' },
     { kind: 'pillar', name: '天柱连跃 III', zone: 'pillars' },
-    { kind: 'updraft', name: '石林深渊气流柱', zone: 'pillars', upHeight: 28.0 },
+    { kind: 'updraft', name: '石林深渊气流柱', zone: 'pillars', upHeight: 32.0 },
     { kind: 'pad', name: '断林石拱平台', zone: 'pillars', propTag: 'ruin_arch' },
     { kind: 'crumble', name: '断柱危板 III', zone: 'pillars' },
     { kind: 'bounce', name: '幽谷岩菇 III', zone: 'pillars' },
@@ -728,7 +735,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     { kind: 'pillar', name: '霜刃石柱 I', zone: 'snowpeak' },
     { kind: 'pillar', name: '霜刃石柱 II', zone: 'snowpeak' },
     { kind: 'crumble', name: '薄冰碎石板 II', zone: 'snowpeak' },
-    { kind: 'updraft', name: '雪峰寒流升空柱', zone: 'snowpeak', upHeight: 28.5 },
+    { kind: 'updraft', name: '雪峰寒流升空柱', zone: 'snowpeak', upHeight: 32.5 },
     { kind: 'pad', name: '冰冠石台', zone: 'snowpeak' },
     { kind: 'windmill', name: '冰封巨风车翼', zone: 'snowpeak', spinDir: -1 },
     { kind: 'crosswind', name: '雪暴窄独木桥 II', zone: 'snowpeak', windMag: 5.2 },
@@ -758,7 +765,7 @@ function buildCoreCourse(): { stages: LevelStage[]; finalCursor: CursorState } {
     { kind: 'bounce', name: '圣光弹跃菇 III', zone: 'celestial' },
     { kind: 'pendulum', name: '圣殿黄金巨摆 II', zone: 'celestial' },
     { kind: 'crumble', name: '碎金试炼石 III', zone: 'celestial' },
-    { kind: 'updraft', name: '升天金色光风柱', zone: 'celestial', upHeight: 29.0 },
+    { kind: 'updraft', name: '升天金色光风柱', zone: 'celestial', upHeight: 33.5 },
     { kind: 'bridge', name: '苍穹神殿朝圣天阶', zone: 'celestial', bridgeLen: 14.4, bridgeRise: 6.8 },
     { kind: 'pillar', name: '登顶礼仪玉柱', zone: 'celestial' },
   ];

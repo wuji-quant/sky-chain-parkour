@@ -1,7 +1,12 @@
-import { simulateRampRunAndJump, projectVelocityOntoSlope, computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
+import {
+  simulateRampRunAndJump,
+  simulateBunnyHopChain,
+  projectVelocityOntoSlope,
+  computeBallisticReachAtDy,
+} from '../src/physics/slopePhysics.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 
-console.log('=== Sky Chain Parkour v7 Crisp Jump & Slope Physics Verification ===');
+console.log('=== Sky Chain Parkour v8 Solo Bunny-Hop, Slope & Cylindrical Mantle Physics Verification ===');
 
 const flat = simulateRampRunAndJump(0);
 const slope25 = simulateRampRunAndJump(25);
@@ -22,6 +27,23 @@ const reachClimb = computeBallisticReachAtDy(2.4, PHYSICS.JUMP_VELOCITY, PHYSICS
 console.log(
   `Conservative Ballistic Reach (no apex hold): dy=0m -> ${reachFlat.maxHorizDist.toFixed(2)}m (peak ${reachFlat.peakY.toFixed(2)}m) | ` +
     `dy=2.40m -> ${reachClimb.maxHorizDist.toFixed(2)}m (reachable=${reachClimb.reachable})`
+);
+
+// 5-Hop Continuous Bunny-Hop Momentum & Height Consistency Benchmark
+const bhop = simulateBunnyHopChain(5);
+console.log(
+  `5-Hop Bunny-Hop Chain | MinMomentumRetention: ${(bhop.minMomentumRetention * 100).toFixed(1)}% | ` +
+    `PeakHeight: ${bhop.minPeakHeight.toFixed(3)}m..${bhop.maxPeakHeight.toFixed(3)}m (delta=${bhop.peakHeightDelta.toFixed(4)}m) | ` +
+    `TotalCarry: ${bhop.totalHorizDistance.toFixed(2)}m`
+);
+
+// Rim Forgiveness + Cylindrical Ledge Mantle Zero-Dead-Zone Envelope Check
+console.log(
+  `Climb Envelope | RimStep: 0.02..${PHYSICS.RIM_STEP_MAX_HEIGHT.toFixed(2)}m | ` +
+    `LedgeMantle: ${PHYSICS.LEDGE_MIN_HEIGHT.toFixed(2)}..${PHYSICS.LEDGE_MAX_HEIGHT.toFixed(2)}m | ` +
+    `DeadZone: ${Math.max(0, PHYSICS.LEDGE_MIN_HEIGHT - PHYSICS.RIM_STEP_MAX_HEIGHT).toFixed(3)}m | ` +
+    `Arc: ${PHYSICS.MANTLE_FAST_DURATION.toFixed(2)}s–${PHYSICS.MANTLE_HIGH_DURATION.toFixed(2)}s | ` +
+    `JumpCancel@>=${Math.round(PHYSICS.MANTLE_CANCEL_PROGRESS * 100)}% | ExitCarry=${Math.round(PHYSICS.MANTLE_EXIT_CARRY_SPEED * 100)}%`
 );
 
 const rad35 = (35 * Math.PI) / 180;
@@ -45,6 +67,20 @@ if (slope35.peakClearanceAboveSlope < 1.8) {
 if (!reachClimb.reachable || reachClimb.maxHorizDist < 5.0) {
   failures.push(`Ballistic reach at dy=2.40m insufficient: ${reachClimb.maxHorizDist.toFixed(2)}m`);
 }
+if (bhop.minMomentumRetention < 0.96) {
+  failures.push(`Bunny-hop horizontal retention too low: ${(bhop.minMomentumRetention * 100).toFixed(1)}% < 96%`);
+}
+if (bhop.peakHeightDelta > 0.02) {
+  failures.push(`Bunny-hop height degraded across consecutive hops: delta=${bhop.peakHeightDelta.toFixed(4)}m`);
+}
+if (PHYSICS.RIM_STEP_MAX_HEIGHT < PHYSICS.LEDGE_MIN_HEIGHT) {
+  failures.push(
+    `Dead zone between Rim Forgiveness (${PHYSICS.RIM_STEP_MAX_HEIGHT}m) and Ledge Mantle (${PHYSICS.LEDGE_MIN_HEIGHT}m)!`
+  );
+}
+if (PHYSICS.MANTLE_FAST_DURATION < 0.17 || PHYSICS.MANTLE_HIGH_DURATION > 0.27) {
+  failures.push(`Mantle duration out of snappy 0.18–0.26s flow range!`);
+}
 
 if (failures.length > 0) {
   console.error('PHYSICS VERIFICATION FAILED:');
@@ -53,6 +89,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `PASS: 0° Flat vs 35° Uphill parity confirmed! Speed parity=${(speedParity * 100).toFixed(1)}%, ` +
-    `35° PeakAboveTakeoff=${slope35.peakHeightAboveTakeoff.toFixed(2)}m vs Flat=${flat.peakHeightAboveTakeoff.toFixed(2)}m, Zero detach re-snap!`
+  `PASS: Slope parity=${(speedParity * 100).toFixed(1)}%, 5-Hop Bunny-Hop retention=${(bhop.minMomentumRetention * 100).toFixed(1)}% (delta=${bhop.peakHeightDelta.toFixed(4)}m), Zero Rim/Mantle dead zone!`
 );

@@ -10,9 +10,8 @@ export type StageType =
   | 'broken_bridge'
   | 'narrow_beam'
   | 'cantilever_ledge'
-  // 100% STATIC high-playability architectural mechanics (ZERO moving/swinging/flipping platforms, ZERO ring/wind-tube clutter!)
+  // 100% STATIC player-controlled parkour mechanics (ZERO moving/swinging/flipping platforms, ZERO blind launch_pad catapults, ZERO ring/wind tubes!)
   | 'sky_slide'
-  | 'launch_pad'
   | 'ruin_gauntlet';
 
 export type ScenicPropTag =
@@ -39,7 +38,6 @@ export type ScenicPropTag =
   | 'hanging_beam'
   | 'cantilever_corner'
   | 'banked_sky_slide'
-  | 'lotus_launch_pad'
   | 'celestial_ruin_gauntlet';
 
 export interface LevelStage {
@@ -59,6 +57,9 @@ export interface LevelStage {
   bridgeStart?: [number, number, number];
   bridgeEnd?: [number, number, number];
   bridgeWidth?: number;
+  /** Exact linear entry/exit edges for broken_bridge & narrow_beam (prevents sideways mid-span gaps!) */
+  spanStart?: [number, number, number];
+  spanEnd?: [number, number, number];
   boostRamp?: {
     start: [number, number, number];
     end: [number, number, number];
@@ -94,13 +95,6 @@ export interface LevelStage {
       roll: number;
       length: number;
     }[];
-  };
-  /** Directional Lotus Launch Pad (`定向弹射莲台` — 100% stationary carved stone catapult!) */
-  launchPad?: {
-    radius: number;
-    launchVel: [number, number, number];
-    flightTime: number;
-    exitPoint: [number, number, number];
   };
   /** Multi-Route Celestial Ruin Gauntlet (`多路径立体古殿复合段` — 100% static!) */
   ruinGauntlet?: {
@@ -140,10 +134,11 @@ export interface CheckpointEntry {
 }
 
 // ============================================================================
-// Pure Static Fast-Flow "Dragon-Path" Course Builder
-// - 100% STATIC solid geometry (ZERO swinging pendulums, drifting barges, flipping slabs,
-//   rotating gears/windmills, seesaws, moving platforms, or ring/wind-tube clutter!)
-// - Tight, punchy single-jump cadence (regular gaps ~1.35m..1.85m, regular dy <= 1.65m -> <=40% reach!)
+// Pure Static Fast-Flow "Dragon-Path" Course Builder (v10.3)
+// - 100% STATIC solid geometry & 100% player-controlled jumps/bounces!
+// - ZERO launch_pad catapult bugs, ZERO moving/swinging/flipping/rotating stages, ZERO ring/wind tubes!
+// - True edge-anchored endpoints on ALL linear spans (bridge, broken_bridge, narrow_beam, boost_ramp, sky_slide)
+//   so real 3D Rapier collider edge-to-edge gaps match planned crisp single-jump distances 1:1!
 // - Preserves all 13 exact checkpoint IDs and S10 crumble stage for room-hub parity!
 // ============================================================================
 
@@ -159,7 +154,6 @@ type StepKind =
   | 'narrow_beam'
   | 'cantilever_ledge'
   | 'sky_slide'
-  | 'launch_pad'
   | 'ruin_gauntlet';
 
 interface StepSpec {
@@ -179,8 +173,6 @@ interface StepSpec {
   cantileverTurn?: 1 | -1;
   slideCurveDeg?: number;
   slideRise?: number;
-  launchSpan?: number;
-  launchRise?: number;
   forkId?: string;
   rejoinId?: string;
 }
@@ -202,6 +194,7 @@ function headingToDir(heading: number): [number, number] {
 
 export function getStageEntryPoint(s: LevelStage): [number, number, number] {
   if (s.type === 'bridge' && s.bridgeStart) return [...s.bridgeStart];
+  if ((s.type === 'broken_bridge' || s.type === 'narrow_beam') && s.spanStart) return [...s.spanStart];
   if (s.type === 'boost_ramp' && s.boostRamp) return [...s.boostRamp.start];
   if (s.type === 'cantilever_ledge' && s.cantilever) return [...s.cantilever.entryPoint];
   if (s.type === 'sky_slide' && s.skySlide) return [...s.skySlide.entryPoint];
@@ -211,33 +204,44 @@ export function getStageEntryPoint(s: LevelStage): [number, number, number] {
 
 export function getStageExitPoint(s: LevelStage): [number, number, number] {
   if (s.type === 'bridge' && s.bridgeEnd) return [...s.bridgeEnd];
+  if ((s.type === 'broken_bridge' || s.type === 'narrow_beam') && s.spanEnd) return [...s.spanEnd];
   if (s.type === 'boost_ramp' && s.boostRamp) return [...s.boostRamp.end];
   if (s.type === 'cantilever_ledge' && s.cantilever) return [...s.cantilever.exitPoint];
   if (s.type === 'sky_slide' && s.skySlide) return [...s.skySlide.exitPoint];
-  if (s.type === 'launch_pad' && s.launchPad) return [...s.launchPad.exitPoint];
   if (s.type === 'ruin_gauntlet' && s.ruinGauntlet) return [...s.ruinGauntlet.exitPoint];
   return [...s.position];
 }
 
 export function getStageEntryRadius(s: LevelStage): number {
-  if (s.type === 'bridge') return 0.72;
-  if (s.type === 'boost_ramp') return 0.68;
-  if (s.type === 'sky_slide') return 1.1;
-  if (s.type === 'ruin_gauntlet') return 1.5;
-  if (s.type === 'cantilever_ledge' && s.cantilever) return s.cantilever.wingWidth * 0.45;
-  if (s.type === 'broken_bridge' || s.type === 'narrow_beam') return s.size[2] * 0.47;
-  return Math.min(s.size[0], s.size[2]) * 0.48;
+  // Edge-anchored spans already report their exact physical entry lip in getStageEntryPoint!
+  if (
+    s.type === 'bridge' ||
+    s.type === 'boost_ramp' ||
+    s.type === 'sky_slide' ||
+    s.type === 'broken_bridge' ||
+    s.type === 'narrow_beam'
+  ) {
+    return 0.0;
+  }
+  if (s.type === 'ruin_gauntlet') return 0.7;
+  if (s.type === 'cantilever_ledge') return 0.55;
+  return Math.min(s.size[0], s.size[2]) * 0.5;
 }
 
 export function getStageExitRadius(s: LevelStage): number {
-  if (s.type === 'bridge') return 0.72;
-  if (s.type === 'boost_ramp') return 0.68;
-  if (s.type === 'sky_slide') return 1.1;
-  if (s.type === 'launch_pad') return 2.1;
-  if (s.type === 'ruin_gauntlet') return 1.5;
-  if (s.type === 'cantilever_ledge' && s.cantilever) return s.cantilever.wingWidth * 0.45;
-  if (s.type === 'broken_bridge' || s.type === 'narrow_beam') return s.size[2] * 0.47;
-  return Math.min(s.size[0], s.size[2]) * 0.48;
+  // Edge-anchored spans already report their exact physical exit lip in getStageExitPoint!
+  if (
+    s.type === 'bridge' ||
+    s.type === 'boost_ramp' ||
+    s.type === 'sky_slide' ||
+    s.type === 'broken_bridge' ||
+    s.type === 'narrow_beam'
+  ) {
+    return 0.0;
+  }
+  if (s.type === 'ruin_gauntlet') return 0.7;
+  if (s.type === 'cantilever_ledge') return 0.55;
+  return Math.min(s.size[0], s.size[2]) * 0.5;
 }
 
 function defaultPropTag(zone: AltitudeZone, kind: StepKind): ScenicPropTag {
@@ -258,8 +262,6 @@ function defaultPropTag(zone: AltitudeZone, kind: StepKind): ScenicPropTag {
       return 'cantilever_corner';
     case 'sky_slide':
       return 'banked_sky_slide';
-    case 'launch_pad':
-      return 'lotus_launch_pad';
     case 'ruin_gauntlet':
       return 'celestial_ruin_gauntlet';
     case 'bridge':
@@ -335,34 +337,31 @@ function createStageFromStep(
         size = [6.6, 2.3, 6.6];
         break;
       case 'pillar':
-        size = [2.75, 4.4, 2.75];
+        size = [2.8, 4.4, 2.8];
         break;
       case 'crumble':
-        size = [3.15, 1.15, 3.15];
+        size = [3.2, 1.15, 3.2];
         break;
       case 'bounce':
-        size = [4.4, 1.95, 4.4];
-        break;
-      case 'launch_pad':
-        size = [4.8, 2.0, 4.8];
+        size = [4.5, 1.95, 4.5];
         break;
       case 'bridge':
-        size = [spec.zone === 'celestial' ? 3.3 : 2.75, 0.78, spec.bridgeLen ?? 13.6];
+        size = [spec.zone === 'celestial' ? 3.3 : 2.8, 0.78, spec.bridgeLen ?? 13.6];
         break;
       case 'boost_ramp':
-        size = [3.3, 0.8, spec.rampLen ?? 7.8];
+        size = [3.3, 0.8, spec.rampLen ?? 7.6];
         break;
       case 'broken_bridge':
-        size = [2.85, 1.15, 8.6];
+        size = [2.9, 1.15, 8.2];
         break;
       case 'narrow_beam':
-        size = [2.15, 0.85, 7.6];
+        size = [2.2, 0.85, 7.2];
         break;
       case 'cantilever_ledge':
         size = [5.4, 1.35, 5.4];
         break;
       case 'sky_slide':
-        size = [3.9, 0.82, 19.5];
+        size = [3.9, 0.82, 19.2];
         break;
       case 'ruin_gauntlet':
         size = [9.4, 2.1, 7.8];
@@ -374,7 +373,7 @@ function createStageFromStep(
           propTag === 'ruin_arch' ||
           propTag === 'aqueduct_arch' ||
           propTag === 'snow_shrine';
-        const diam = needsArch ? 6.2 : round2(3.85 + ((idx * 37) % 5) * 0.16);
+        const diam = needsArch ? 6.2 : round2(3.9 + ((idx * 37) % 5) * 0.16);
         size = [diam, 1.9, diam];
         break;
       }
@@ -382,64 +381,68 @@ function createStageFromStep(
   }
 
   let entryRadius: number;
-  if (spec.kind === 'bridge') entryRadius = 0.72;
-  else if (spec.kind === 'boost_ramp') entryRadius = 0.68;
-  else if (spec.kind === 'sky_slide') entryRadius = 1.1;
-  else if (spec.kind === 'ruin_gauntlet') entryRadius = 1.5;
-  else if (spec.kind === 'cantilever_ledge') entryRadius = 1.25;
-  else if (spec.kind === 'broken_bridge' || spec.kind === 'narrow_beam') entryRadius = size[2] * 0.47;
-  else entryRadius = Math.min(size[0], size[2]) * 0.48;
+  if (
+    spec.kind === 'bridge' ||
+    spec.kind === 'boost_ramp' ||
+    spec.kind === 'sky_slide' ||
+    spec.kind === 'broken_bridge' ||
+    spec.kind === 'narrow_beam'
+  ) {
+    entryRadius = 0.0;
+  } else if (spec.kind === 'ruin_gauntlet') {
+    entryRadius = 0.7;
+  } else if (spec.kind === 'cantilever_ledge') {
+    entryRadius = 0.55;
+  } else {
+    entryRadius = Math.min(size[0], size[2]) * 0.5;
+  }
 
   const isPrecisionTarget =
     spec.kind === 'pillar' || spec.kind === 'crumble' || spec.kind === 'narrow_beam';
 
-  // Fast-Flow Pure Single-Jump Vertical Calibration (generous margin below 3.11m single-jump peak!)
+  // Fast-Flow Pure Single-Jump Vertical Calibration (generous headroom below 3.11m single-jump peak!)
   let dy: number;
   if (spec.dy !== undefined) {
     dy = spec.dy;
   } else if (cursor.prevKind === 'bounce') {
-    dy = isPrecisionTarget ? 5.15 : 5.55;
+    dy = isPrecisionTarget ? 5.05 : 5.45;
   } else if (cursor.prevKind === 'boost_ramp') {
-    dy = isPrecisionTarget ? 1.5 : 1.75;
+    dy = isPrecisionTarget ? 1.45 : 1.65;
   } else if (cursor.prevKind === 'sky_slide') {
-    dy = isPrecisionTarget ? 1.45 : 1.75;
-  } else if (cursor.prevKind === 'launch_pad') {
-    dy = 0.15;
+    dy = isPrecisionTarget ? 1.4 : 1.65;
   } else if (spec.kind === 'bridge' || spec.kind === 'boost_ramp' || spec.kind === 'sky_slide') {
     dy = 0.55;
   } else if (isPrecisionTarget) {
-    dy = idx % 2 === 0 ? 1.48 : 1.32;
+    dy = idx % 2 === 0 ? 1.45 : 1.3;
   } else {
-    dy = idx % 3 === 0 ? 1.65 : 1.48;
+    dy = idx % 3 === 0 ? 1.6 : 1.45;
   }
 
-  // Tight, Punchy Fast-Paced Edge Gaps (~1.35m..1.85m regular, ~2.15m..2.50m off slides/ramps!)
+  // True 1:1 Edge-to-Edge Fast-Paced Gaps (~1.25m..1.85m regular, ~2.05m..2.30m off slides/ramps!)
   const gapWave = ((idx * 29) % 4) * 0.08;
   const edgeGap =
     spec.gap ??
     (cursor.prevKind === 'sky_slide'
       ? isPrecisionTarget
-        ? 2.15
-        : 2.45
+        ? 2.05
+        : 2.3
       : cursor.prevKind === 'boost_ramp'
         ? isPrecisionTarget
-          ? 2.1
-          : 2.4
-        : cursor.prevKind === 'launch_pad'
-          ? 1.15
-          : cursor.prevKind === 'bounce'
-            ? isPrecisionTarget
-              ? 1.65
-              : 1.95
-            : spec.kind === 'bridge' || spec.kind === 'boost_ramp' || spec.kind === 'sky_slide'
-              ? 0.95
-              : spec.kind === 'pillar' || spec.kind === 'narrow_beam'
-                ? round2(1.35 + gapWave)
-                : spec.kind === 'crumble'
-                  ? round2(1.42 + gapWave)
-                  : round2(1.55 + gapWave));
+          ? 2.0
+          : 2.25
+        : cursor.prevKind === 'bounce'
+          ? isPrecisionTarget
+            ? 1.55
+            : 1.85
+          : spec.kind === 'bridge' || spec.kind === 'boost_ramp' || spec.kind === 'sky_slide'
+            ? 1.1
+            : spec.kind === 'pillar' || spec.kind === 'narrow_beam'
+              ? round2(1.35 + gapWave)
+              : spec.kind === 'crumble'
+                ? round2(1.4 + gapWave)
+                : round2(1.5 + gapWave));
 
-  const centerDist = Math.max(2.6, cursor.exitRadius + entryRadius + edgeGap);
+  const centerDist = Math.max(2.4, cursor.exitRadius + entryRadius + edgeGap);
 
   let stage: LevelStage;
   let nextHeading = heading;
@@ -448,7 +451,7 @@ function createStageFromStep(
     const curveDeg = spec.slideCurveDeg ?? (idx % 2 === 0 ? 68 : -68);
     const curveRad = (curveDeg * Math.PI) / 180;
     const segCount = 6;
-    const segLen = 3.4;
+    const segLen = 3.35;
     const totalRise = spec.slideRise ?? 4.2;
     const startDist = cursor.exitRadius + edgeGap;
     let sx = cursor.x + dirX * startDist;
@@ -516,42 +519,6 @@ function createStageFromStep(
       },
       isEndless,
     };
-  } else if (spec.kind === 'launch_pad') {
-    const px = round2(cursor.x + dirX * centerDist);
-    const py = round2(cursor.y + dy);
-    const pz = round2(cursor.z + dirZ * centerDist);
-
-    const horizSpan = spec.launchSpan ?? 14.5;
-    const vertRise = spec.launchRise ?? 11.5;
-    const flightTime = 1.24;
-    const gAbs = 27.2;
-    const exX = round2(px + dirX * horizSpan);
-    const exY = round2(py + vertRise);
-    const exZ = round2(pz + dirZ * horizSpan);
-
-    const vx = (dirX * horizSpan) / flightTime;
-    const vz = (dirZ * horizSpan) / flightTime;
-    const vy = Math.min(25.2, (vertRise + 1.0 + 0.5 * gAbs * flightTime * flightTime) / flightTime);
-
-    stage = {
-      id,
-      index: idx,
-      name: spec.name,
-      zone: spec.zone,
-      type: 'launch_pad',
-      propTag,
-      branch: 'main',
-      position: [px, py, pz],
-      size,
-      rotationY: round2(travelYaw),
-      launchPad: {
-        radius: 2.25,
-        launchVel: [round2(vx), round2(vy), round2(vz)],
-        flightTime,
-        exitPoint: [exX, exY, exZ],
-      },
-      isEndless,
-    };
   } else if (spec.kind === 'ruin_gauntlet') {
     const px = round2(cursor.x + dirX * (cursor.exitRadius + edgeGap + 3.9));
     const py = round2(cursor.y + dy);
@@ -612,12 +579,37 @@ function createStageFromStep(
       bridgeWidth: size[0],
       isEndless,
     };
+  } else if (spec.kind === 'broken_bridge' || spec.kind === 'narrow_beam') {
+    // True linear entry -> exit placement so players walk front-to-back and leap off the far end cleanly!
+    const spanLen = size[2];
+    const startDist = cursor.exitRadius + edgeGap;
+    const sx0 = round2(cursor.x + dirX * startDist);
+    const sy0 = round2(cursor.y + dy);
+    const sz0 = round2(cursor.z + dirZ * startDist);
+    const sx1 = round2(sx0 + dirX * spanLen);
+    const sz1 = round2(sz0 + dirZ * spanLen);
+
+    stage = {
+      id,
+      index: idx,
+      name: spec.name,
+      zone: spec.zone,
+      type: spec.kind,
+      propTag,
+      branch: 'main',
+      position: [round2((sx0 + sx1) * 0.5), sy0, round2((sz0 + sz1) * 0.5)],
+      size,
+      rotationY: round2(travelYaw),
+      spanStart: [sx0, sy0, sz0],
+      spanEnd: [sx1, sy0, sz1],
+      isEndless,
+    };
   } else if (spec.kind === 'boost_ramp') {
     const startDist = cursor.exitRadius + edgeGap;
     const rx0 = round2(cursor.x + dirX * startDist);
     const ry0 = round2(cursor.y + dy);
     const rz0 = round2(cursor.z + dirZ * startDist);
-    const rLen = spec.rampLen ?? 7.8;
+    const rLen = spec.rampLen ?? 7.6;
     const pitchDeg = spec.rampPitchDeg ?? 20;
     const pitchRad = (pitchDeg * Math.PI) / 180;
     const horizLen = rLen * Math.cos(pitchRad);
@@ -651,7 +643,7 @@ function createStageFromStep(
     const turnSign: 1 | -1 = spec.cantileverTurn ?? (idx % 2 === 0 ? 1 : -1);
     const wingLen = 5.4;
     const wingWidth = 2.65;
-    const startDist = cursor.exitRadius + edgeGap;
+    const startDist = cursor.exitRadius + edgeGap + 0.55;
     const entX = round2(cursor.x + dirX * startDist);
     const entY = round2(cursor.y + dy);
     const entZ = round2(cursor.z + dirZ * startDist);
@@ -690,21 +682,7 @@ function createStageFromStep(
     const py = round2(cursor.y + dy);
     const pz = round2(cursor.z + dirZ * centerDist);
 
-    if (spec.kind === 'broken_bridge' || spec.kind === 'narrow_beam') {
-      stage = {
-        id,
-        index: idx,
-        name: spec.name,
-        zone: spec.zone,
-        type: spec.kind,
-        propTag,
-        branch: 'main',
-        position: [px, py, pz],
-        size,
-        rotationY: round2(travelYaw),
-        isEndless,
-      };
-    } else if (spec.kind === 'pillar') {
+    if (spec.kind === 'pillar') {
       stage = {
         id,
         index: idx,
@@ -729,7 +707,7 @@ function createStageFromStep(
         branch: 'main',
         position: [px, py, pz],
         size,
-        bounce: { power: 19.8, radius: 1.85 },
+        bounce: { power: 19.8, radius: 1.9 },
         isEndless,
       };
     } else if (spec.kind === 'crumble') {
@@ -784,9 +762,9 @@ function createStageFromStep(
 }
 
 /**
- * Pure Static High-Skill Speedrun Shortcut:
- * Boost Ramp -> Crumble Rune Disc -> Carved Stone Lotus Launch Pad aimed cleanly onto `rejoinStage`!
- * ZERO moving platforms, ZERO ring/wind tubes, 100% tight single-jump reachable!
+ * Pure Static Player-Controlled Speedrun Shortcut:
+ * Boost Ramp -> Crumble Rune Disc -> Bounce Mushroom -> Sweeping Sky Bridge cleanly rejoining `rejoinStage`!
+ * ZERO blind catapults, ZERO moving platforms, 100% pure single-jump / bounce reachable!
  */
 function buildRiskRewardShortcut(
   shortcutId: string,
@@ -808,9 +786,7 @@ function buildRiskRewardShortcut(
   const cdx = chordDx / chordHoriz;
   const cdz = chordDz / chordHoriz;
 
-  const perpX = -cdz * sideSign;
-  const perpZ = cdx * sideSign;
-  const bowAngle = sideSign * 0.62;
+  const bowAngle = sideSign * 0.56;
   const cosB = Math.cos(bowAngle);
   const sinB = Math.sin(bowAngle);
   const outDx = cdx * cosB - cdz * sinB;
@@ -819,7 +795,8 @@ function buildRiskRewardShortcut(
 
   const outStages: LevelStage[] = [];
 
-  const rampGap = 0.95;
+  // 1. Boost Ramp right off the fork terrace
+  const rampGap = 1.1;
   const rLen = 7.4;
   const pitchDeg = 19.5;
   const pitchRad = (pitchDeg * Math.PI) / 180;
@@ -852,11 +829,12 @@ function buildRiskRewardShortcut(
     },
   });
 
-  const cRad = 1.54;
-  const boostJumpGap = 2.25;
-  const cx = round2(rx1 + outDx * (0.68 + cRad + boostJumpGap));
+  // 2. Crisp Crumble Rune Disc at exact 2.05m edge gap from ramp exit
+  const cRad = 1.6;
+  const boostJumpGap = 2.05;
+  const cx = round2(rx1 + outDx * (cRad + boostJumpGap));
   const cy = round2(ry1 + 1.45);
-  const cz = round2(rz1 + outDz * (0.68 + cRad + boostJumpGap));
+  const cz = round2(rz1 + outDz * (cRad + boostJumpGap));
 
   outStages.push({
     id: `${shortcutId}_2`,
@@ -868,52 +846,66 @@ function buildRiskRewardShortcut(
     branch: 'shortcut',
     shortcutGroupId: shortcutId,
     position: [cx, cy, cz],
-    size: [3.1, 1.15, 3.1],
+    size: [3.2, 1.15, 3.2],
   });
 
+  // 3..N. Player-Controlled Bounce Mushroom Chain stepping cleanly onto `rejoinStage`!
+  // Dynamically chooses count so EVERY hop satisfies true 3D edgeGap <= 2.1m & dy <= 5.25m!
   const toRejoinX = rEntry[0] - cx;
   const toRejoinZ = rEntry[2] - cz;
   const toRejoinH = Math.hypot(toRejoinX, toRejoinZ) || 1;
   const tx = toRejoinX / toRejoinH;
   const tz = toRejoinZ / toRejoinH;
-  const padRad = 2.3;
-  const padGap = 1.55;
-  const wx = round2(cx + tx * (cRad + padRad + padGap) + perpX * 0.35);
-  const wy = round2(cy + 1.35);
-  const wz = round2(cz + tz * (cRad + padRad + padGap) + perpZ * 0.35);
-
-  const jDx = rEntry[0] - wx;
-  const jDz = rEntry[2] - wz;
-  const jHoriz = Math.hypot(jDx, jDz) || 1;
-  const stopHoriz = Math.max(1.8, jHoriz - rRad * 0.45);
-  const targetX = wx + (jDx / jHoriz) * stopHoriz;
-  const targetZ = wz + (jDz / jHoriz) * stopHoriz;
-  const targetY = Math.max(wy + 2.2, rEntry[1] + 0.35);
-  const flightTime = Math.min(1.48, Math.max(1.05, Math.hypot(stopHoriz, targetY - wy) / 15.5));
-  const gAbs = 27.2;
-  const lvx = (targetX - wx) / flightTime;
-  const lvz = (targetZ - wz) / flightTime;
-  const lvy = Math.min(25.2, (targetY - wy + 1.0 + 0.5 * gAbs * flightTime * flightTime) / flightTime);
+  const perpX = -tz * sideSign;
+  const perpZ = tx * sideSign;
+  const bRad = 2.25;
+  const bGap = 1.5;
+  const bx0 = round2(cx + tx * (cRad + bRad + bGap) + perpX * 1.4);
+  const by0 = round2(cy + 1.35);
+  const bz0 = round2(cz + tz * (cRad + bRad + bGap) + perpZ * 1.4);
 
   outStages.push({
     id: `${shortcutId}_3`,
     index: baseIndex + 3,
-    name: `${label} · 捷径莲台`,
+    name: `${label} · 捷径弹菇 I`,
     zone: rejoinStage.zone,
-    type: 'launch_pad',
-    propTag: 'lotus_launch_pad',
+    type: 'bounce',
+    propTag: 'mushroom_isle',
     branch: 'shortcut',
     shortcutGroupId: shortcutId,
-    position: [wx, wy, wz],
-    size: [4.6, 2.0, 4.6],
-    rotationY: round2(Math.atan2(targetX - wx, targetZ - wz)),
-    launchPad: {
-      radius: 2.2,
-      launchVel: [round2(lvx), round2(lvy), round2(lvz)],
-      flightTime: round2(flightTime),
-      exitPoint: [round2(targetX), round2(targetY), round2(targetZ)],
-    },
+    position: [bx0, by0, bz0],
+    size: [4.5, 1.95, 4.5],
+    bounce: { power: 19.8, radius: 1.9 },
   });
+
+  const remDx = rEntry[0] - bx0;
+  const remDz = rEntry[2] - bz0;
+  const remH = Math.hypot(remDx, remDz) || 1;
+  const remDy = rEntry[1] - by0;
+  // Number of bounce hops from bx0 -> rejoinStage (each bounce cleanly climbs <= 5.25m & spans <= 6.2m center-to-center)
+  const hopsNeeded = Math.max(1, Math.ceil(remDy / 5.25), Math.ceil(Math.max(0, remH - (bRad + rRad + 1.8)) / 6.2) + 1);
+  const extraBounces = Math.max(0, hopsNeeded - 1);
+  // If extraBounces > 0, place them along a gentle outward arc from (bx0, by0, bz0) to rejoinStage
+  for (let k = 1; k <= extraBounces; k++) {
+    const frac = k / (extraBounces + 1);
+    const arcOff = Math.sin(frac * Math.PI) * 1.6;
+    const px = round2(bx0 + remDx * frac + perpX * arcOff);
+    const py = round2(by0 + remDy * frac);
+    const pz = round2(bz0 + remDz * frac + perpZ * arcOff);
+    outStages.push({
+      id: `${shortcutId}_${3 + k}`,
+      index: baseIndex + 3 + k,
+      name: `${label} · 捷径弹菇 ${k + 1}`,
+      zone: rejoinStage.zone,
+      type: 'bounce',
+      propTag: 'mushroom_isle',
+      branch: 'shortcut',
+      shortcutGroupId: shortcutId,
+      position: [px, py, pz],
+      size: [4.5, 1.95, 4.5],
+      bounce: { power: 19.8, radius: 1.9 },
+    });
+  }
 
   return {
     stages: outStages,
@@ -962,7 +954,7 @@ function buildCoreCourse(): {
     propTag: 'stone_pillar',
     branch: 'main',
     position: [0, 1.45, -7.25],
-    size: [2.75, 4.4, 2.75],
+    size: [2.8, 4.4, 2.8],
   };
   mainStages.push(s02);
 
@@ -971,7 +963,7 @@ function buildCoreCourse(): {
     y: 1.45,
     z: -7.25,
     heading: 0,
-    exitRadius: 1.32,
+    exitRadius: 1.4,
     index: 2,
     prevKind: 'pillar',
     prevBouncePower: 19.8,
@@ -980,8 +972,8 @@ function buildCoreCourse(): {
   };
 
   // Plan starts at S03! IMPORTANT: S10 (plan index 7) MUST be kind: 'crumble' for room-hub/sessions.test.mjs!
-  // 100% STATIC solid parkour course: ZERO swinging pendulums, ZERO drifting barges, ZERO flipping slabs,
-  // ZERO rotating gears/windmills, ZERO seesaws, ZERO crosswinds, ZERO ring/wind tubes!
+  // 100% STATIC solid parkour course: ZERO launch_pad catapults, ZERO swinging pendulums, ZERO drifting barges,
+  // ZERO flipping slabs, ZERO rotating gears/windmills, ZERO seesaws, ZERO crosswinds, ZERO ring/wind tubes!
   const plan: StepSpec[] = [
     // ================= BIOME 1: 云海苔原 (0m – 110m) =================
     // S03: Sweeping Banked Sky-Slide right off the opening pillar!
@@ -992,9 +984,9 @@ function buildCoreCourse(): {
     { kind: 'bounce', name: '林间弹跃灵菇 I', zone: 'tundra', turnDeg: -80 },
     // S06: Elevated moss terrace
     { kind: 'pad', name: '林雾高台', zone: 'tundra', turnDeg: 18 },
-    // S07: Ancient stone viaduct
+    // S07: Ancient stone viaduct (true linear front-to-back span!)
     { kind: 'broken_bridge', name: '苔原古石残桥 I', zone: 'tundra', turnDeg: 14 },
-    // S08: Static L-shaped staggered stone corner (replaced Flip-Bridge!)
+    // S08: Static L-shaped staggered stone corner
     { kind: 'cantilever_ledge', name: '林海 L 型石阶转角', zone: 'tundra', turnDeg: 62, cantileverTurn: 1 },
     // S09: Multi-Route Celestial Ruin Gauntlet #1
     { kind: 'ruin_gauntlet', name: '苔原古殿立体穿行台', zone: 'tundra', turnDeg: -22 },
@@ -1002,22 +994,23 @@ function buildCoreCourse(): {
     { kind: 'crumble', name: '裂苔符文脆石 I', zone: 'tundra', turnDeg: -66 },
     // S11: Sweeping wooden sky-bridge up to Mid-Tundra Checkpoint!
     { kind: 'bridge', name: '林海长悬云木栈桥', zone: 'tundra', turnDeg: 68, bridgeLen: 14.0, bridgeRise: 7.0 },
-    // S12: Checkpoint 2
+    // S12: Checkpoint 2 (30m)
     { kind: 'checkpoint', name: '苔原林冠观景台', zone: 'tundra', cpId: 'cp_tundra_mid', turnDeg: 0 },
-    // S13: Static stone arch viaduct (replaced Drifting Sky-Barge!)
+    // S13: White Carved Stone Arch Bridge (31.7m) — edge-anchored, exits cleanly straight onto S14!
     { kind: 'broken_bridge', name: '云海古石拱廊 I', zone: 'tundra', turnDeg: 78 },
-    // S14: Stationary Carved Lotus Launch Pad soaring across the cloud valley!
-    { kind: 'launch_pad', name: '苔原定向弹射莲台 I', zone: 'tundra', turnDeg: -68, launchSpan: 15.0, launchRise: 12.5 },
-    // S15: Landing terrace
+    // S14 -> S15: Replaced broken white lotus launch_pad with 100% controllable Bounce Mushroom + Sky Bridge!
+    { kind: 'bounce', name: '苔原林间弹跃灵菇 II', zone: 'tundra', turnDeg: -48 },
+    { kind: 'bridge', name: '苔原凌云木栈桥', zone: 'tundra', turnDeg: -20, bridgeLen: 14.0, bridgeRise: 7.0 },
+    // S16: Landing terrace (45.9m)
     { kind: 'pad', name: '云雾观景石坪', zone: 'tundra', turnDeg: 0 },
-    // S16: Static L-Shaped Cliff Terrace (replaced Hanging Pendulum Platform above 41.7m!)
+    // S17: Static L-Shaped Cliff Terrace
     { kind: 'cantilever_ledge', name: '天工悬崖 L 型石台', zone: 'tundra', turnDeg: -72, cantileverTurn: -1 },
-    // S17: Dive-and-Launch #1 (-2.3m snappy plunge onto Bounce Mushroom!)
-    { kind: 'bounce', name: '苔原俯冲弹跃菇 II', zone: 'tundra', turnDeg: 64, dy: -2.3, gap: 1.65 },
-    // S18–S25: Crisp fast-paced bounce/ramp/bridge climb to Aqueduct (~110m)!
+    // S18: Dive-and-Launch #1 (-2.2m snappy plunge onto Bounce Mushroom!)
+    { kind: 'bounce', name: '苔原俯冲弹跃菇 III', zone: 'tundra', turnDeg: 64, dy: -2.2, gap: 1.6 },
+    // S19–S27: Crisp fast-paced bounce/ramp/bridge climb to Aqueduct (~110m)!
     { kind: 'bridge', name: '苔崖升云木栈桥', zone: 'tundra', turnDeg: -22, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'boost_ramp', name: '苔崖符文冲刺坡', zone: 'tundra', turnDeg: -64 },
-    { kind: 'bounce', name: '苔原接云弹菇 III', zone: 'tundra', turnDeg: 12 },
+    { kind: 'bounce', name: '苔原接云弹菇 IV', zone: 'tundra', turnDeg: 12 },
     { kind: 'bridge', name: '古水道引桥栈道', zone: 'tundra', turnDeg: 72, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'bounce', name: '古渠跃升灵菇', zone: 'tundra', turnDeg: -68 },
     { kind: 'bridge', name: '古水道入口天梯', zone: 'tundra', turnDeg: 0, bridgeLen: 14.2, bridgeRise: 7.0 },
@@ -1030,13 +1023,11 @@ function buildCoreCourse(): {
     { kind: 'broken_bridge', name: '古水道残拱桥 I', zone: 'aqueduct', turnDeg: -68 },
     { kind: 'sky_slide', name: '古渠弧形倾云滑道', zone: 'aqueduct', turnDeg: 25, slideCurveDeg: 74, slideRise: 4.2 },
     { kind: 'pad', name: '古拱接云台', zone: 'aqueduct', propTag: 'aqueduct_arch', turnDeg: 0 },
-    // Static elevated stone beam (replaced Flip-Bridge!)
     { kind: 'narrow_beam', name: '水道悬空古石梁', zone: 'aqueduct', turnDeg: 74 },
     { kind: 'bridge', name: '古渠叠水吊桥', zone: 'aqueduct', turnDeg: 15, bridgeLen: 14.0, bridgeRise: 7.0 },
     { kind: 'pad', name: '水道合流观景台', zone: 'aqueduct', turnDeg: 10, rejoinId: 'SC1' },
     // Chapter 4: Cantilever + Boost Ramp + Ruin Gauntlet + Bounce Climb
     { kind: 'cantilever_ledge', name: '水道 L 型悬挑转角', zone: 'aqueduct', turnDeg: 0, cantileverTurn: -1 },
-    // Static ramp + arch (replaced Drifting Sky-Barge!)
     { kind: 'boost_ramp', name: '古渠飞跃符文坡', zone: 'aqueduct', turnDeg: -18 },
     { kind: 'ruin_gauntlet', name: '水门多路径立体古殿', zone: 'aqueduct', turnDeg: 68 },
     { kind: 'bounce', name: '水门弹跃孢子菇', zone: 'aqueduct', turnDeg: -78 },
@@ -1045,10 +1036,10 @@ function buildCoreCourse(): {
     { kind: 'pillar', name: '孤立玉石水柱 I', zone: 'aqueduct', turnDeg: -72 },
     { kind: 'pillar', name: '孤立玉石水柱 II', zone: 'aqueduct', turnDeg: 84 },
     { kind: 'crumble', name: '崩落闸砖脆石', zone: 'aqueduct', turnDeg: -68 },
-    // Dive-and-Launch #2: Snappy -2.4m plunge onto Stationary Carved Lotus Launch Pad!
-    { kind: 'launch_pad', name: '俯冲弹射青莲台', zone: 'aqueduct', turnDeg: 22, dy: -2.4, gap: 1.65, launchSpan: 15.5, launchRise: 12.8 },
+    // Dive-and-Launch #2: Replaced launch_pad with Bounce Mushroom + Bridge!
+    { kind: 'bounce', name: '俯冲弹跃青菇', zone: 'aqueduct', turnDeg: 22, dy: -2.2, gap: 1.6 },
+    { kind: 'bridge', name: '古渠凌空木桥', zone: 'aqueduct', turnDeg: 0, bridgeLen: 14.0, bridgeRise: 7.0 },
     { kind: 'broken_bridge', name: '高架水道残拱桥', zone: 'aqueduct', turnDeg: 0 },
-    // Static L-shaped terrace (replaced Pendulum Platform!)
     { kind: 'cantilever_ledge', name: '水闸悬挑古石台', zone: 'aqueduct', turnDeg: 72, cantileverTurn: 1 },
     { kind: 'bounce', name: '渠崖跃升灵菇', zone: 'aqueduct', turnDeg: -72 },
     { kind: 'bridge', name: '崖畔高悬木栈桥 I', zone: 'aqueduct', turnDeg: 68, bridgeLen: 14.2, bridgeRise: 7.0 },
@@ -1062,30 +1053,26 @@ function buildCoreCourse(): {
     { kind: 'checkpoint', name: '风车悬崖前哨', zone: 'windmill', cpId: 'cp_windmill_start', turnDeg: 0 },
 
     // ================= BIOME 3: 巨型风车崖 (225m – 335m) =================
-    // Chapter 5: Autumn Sky-Ridge — 100% Static Ruin / Beam / Slide / Cantilever Flow!
+    // Chapter 5: Autumn Sky-Ridge — 100% Static!
     { kind: 'cantilever_ledge', name: '风崖青石转角台 I', zone: 'windmill', turnDeg: -64, cantileverTurn: 1 },
     { kind: 'narrow_beam', name: '风崖悬吊窄梁 I', zone: 'windmill', turnDeg: 72 },
     { kind: 'sky_slide', name: '风崖俯冲大弯云道', zone: 'windmill', turnDeg: 0, slideCurveDeg: -76, slideRise: 4.2 },
-    // Static stone viaduct (replaced Windmill Walk!)
     { kind: 'broken_bridge', name: '风崖高空古石桥', zone: 'windmill', turnDeg: 14 },
-    // Static stone pillars + ruin gauntlet (replaced Flip-Bridge!)
     { kind: 'pillar', name: '秋风踏云玉柱 I', zone: 'windmill', turnDeg: 76 },
     { kind: 'ruin_gauntlet', name: '风崖双层古殿复合台', zone: 'windmill', turnDeg: -72 },
-    // Static narrow beam (replaced Crosswind!)
     { kind: 'narrow_beam', name: '风崖高空石木梁', zone: 'windmill', turnDeg: 65 },
     { kind: 'bounce', name: '金秋弹跃灵菇', zone: 'windmill', turnDeg: -76 },
     { kind: 'bridge', name: '风崖索道木桥', zone: 'windmill', turnDeg: 22, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'checkpoint', name: '巨型风车观景台', zone: 'windmill', cpId: 'cp_windmill_mid', turnDeg: 0, forkId: 'SC2' },
     // Chapter 6: Windmill Outer Arc (Parallel Shortcut SC2!)
-    // Static boost ramp + broken bridge (replaced Sky-Barge & Pendulum Platform!)
     { kind: 'boost_ramp', name: '风崖疾风冲刺跳台', zone: 'windmill', turnDeg: -72 },
     { kind: 'broken_bridge', name: '风塔高架古石桥', zone: 'windmill', turnDeg: 68 },
     { kind: 'bounce', name: '风塔顶跃升灵菇', zone: 'windmill', turnDeg: 72 },
     { kind: 'bridge', name: '风塔长空天梯', zone: 'windmill', turnDeg: 0, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'pad', name: '风车塔顶合流台', zone: 'windmill', propTag: 'ruin_arch', turnDeg: 0, rejoinId: 'SC2' },
-    // Dive-and-Launch #3: Plunge -2.5m onto Carved Lotus Launch Pad!
-    { kind: 'launch_pad', name: '风崖飞渡弹射莲台', zone: 'windmill', turnDeg: -82, dy: -2.5, gap: 1.65, launchSpan: 15.5, launchRise: 13.0 },
-    // Static stone beam (replaced Seesaw!)
+    // Dive-and-Launch #3: Replaced launch_pad with Bounce Mushroom + Bridge!
+    { kind: 'bounce', name: '风崖俯冲弹跃菇', zone: 'windmill', turnDeg: -78, dy: -2.3, gap: 1.6 },
+    { kind: 'bridge', name: '风崖飞渡栈桥', zone: 'windmill', turnDeg: 0, bridgeLen: 14.0, bridgeRise: 7.0 },
     { kind: 'narrow_beam', name: '悬风古石平衡梁', zone: 'windmill', turnDeg: 0 },
     { kind: 'bounce', name: '石林跃崖灵菇', zone: 'windmill', turnDeg: 76 },
     { kind: 'bridge', name: '石林衔接吊桥 I', zone: 'windmill', turnDeg: 0, bridgeLen: 14.2, bridgeRise: 7.0 },
@@ -1105,18 +1092,17 @@ function buildCoreCourse(): {
     { kind: 'pillar', name: '游龙蛇形玉柱 III', zone: 'pillars', turnDeg: -90 },
     { kind: 'sky_slide', name: '石林回环弧形滑道', zone: 'pillars', turnDeg: 74, slideCurveDeg: 76, slideRise: 4.2 },
     { kind: 'crumble', name: '断柱危石 I', zone: 'pillars', turnDeg: 0 },
-    // Static broken bridge + cantilever (replaced Flip-Bridge & Pendulum!)
     { kind: 'broken_bridge', name: '石林古石连拱桥', zone: 'pillars', turnDeg: -72 },
     { kind: 'cantilever_ledge', name: '石林悬挑古石角', zone: 'pillars', turnDeg: 66, cantileverTurn: -1 },
     { kind: 'bridge', name: '石林中心引桥', zone: 'pillars', turnDeg: -62, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'checkpoint', name: '浮空石林中心碑台', zone: 'pillars', cpId: 'cp_pillars_mid', turnDeg: 0, forkId: 'SC3' },
     // Chapter 8: Pillar Valley Gauntlet (Parallel Shortcut SC3!)
-    // Static ruin gauntlet + broken bridge (replaced Pendulum Platform & Celestial Gear!)
     { kind: 'ruin_gauntlet', name: '石林古碑穿行殿', zone: 'pillars', turnDeg: -72 },
     { kind: 'broken_bridge', name: '石林古拱残道', zone: 'pillars', turnDeg: 74 },
-    { kind: 'launch_pad', name: '石林跨谷弹射莲台', zone: 'pillars', turnDeg: 68, launchSpan: 15.5, launchRise: 13.0 },
+    // Replaced launch_pad with Bounce Mushroom + Bridge!
+    { kind: 'bounce', name: '石林跨谷弹跃菇', zone: 'pillars', turnDeg: 64 },
+    { kind: 'bridge', name: '石林凌空栈桥', zone: 'pillars', turnDeg: 0, bridgeLen: 14.0, bridgeRise: 7.0 },
     { kind: 'pad', name: '断林合流石拱台', zone: 'pillars', propTag: 'ruin_arch', turnDeg: 0, rejoinId: 'SC3' },
-    // Static ramp + bounce (replaced Sky-Barge!)
     { kind: 'boost_ramp', name: '石林深渊冲刺坡', zone: 'pillars', turnDeg: -82 },
     { kind: 'bounce', name: '石林飞云弹跃菇', zone: 'pillars', turnDeg: 72 },
     { kind: 'sky_slide', name: '石林断崖倾云滑道', zone: 'pillars', turnDeg: -76, slideCurveDeg: -74, slideRise: 4.2 },
@@ -1134,21 +1120,20 @@ function buildCoreCourse(): {
     // ================= BIOME 5: 高空雪峰残垣 (445m – 555m) =================
     // Chapter 9: Alpine Dragon-Turns — 100% Static!
     { kind: 'broken_bridge', name: '雪峰白石残拱桥', zone: 'snowpeak', turnDeg: -65 },
-    // Static cantilever + ruin gauntlet (replaced Flip-Bridge!)
     { kind: 'cantilever_ledge', name: '霜峰 L 型白石转角', zone: 'snowpeak', turnDeg: 48, cantileverTurn: 1 },
     { kind: 'ruin_gauntlet', name: '雪峰双檐古殿复合台', zone: 'snowpeak', turnDeg: 24 },
     { kind: 'sky_slide', name: '冰崖大回环倾云滑道', zone: 'snowpeak', turnDeg: 68, slideCurveDeg: -76, slideRise: 4.2 },
     { kind: 'pad', name: '雪峰残庙接云台', zone: 'snowpeak', propTag: 'snow_shrine', turnDeg: 0 },
     { kind: 'pillar', name: '雪峰连跃玉柱 I', zone: 'snowpeak', turnDeg: 74 },
     { kind: 'pillar', name: '雪峰连跃玉柱 II', zone: 'snowpeak', turnDeg: -84 },
-    // Static narrow beam + crumble (replaced Crosswind & Pendulum Platform!)
     { kind: 'narrow_beam', name: '霜崖悬空古木梁', zone: 'snowpeak', turnDeg: 72 },
     { kind: 'crumble', name: '冰晶符文脆石', zone: 'snowpeak', turnDeg: -74 },
     { kind: 'bridge', name: '雪岭悬索栈桥', zone: 'snowpeak', turnDeg: 68, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'checkpoint', name: '高空雪峰残垣哨台', zone: 'snowpeak', cpId: 'cp_snowpeak_mid', turnDeg: 0 },
     // Chapter 10: Dive-Launch + Static Alpine Ascent into Celestial Temple!
-    { kind: 'launch_pad', name: '冰崖失重弹射莲台', zone: 'snowpeak', turnDeg: -80, dy: -2.5, gap: 1.65, launchSpan: 15.5, launchRise: 13.0 },
-    // Static broken bridge + boost ramp (replaced Celestial Gear & Sky-Barge!)
+    // Replaced launch_pad with Bounce Mushroom + Bridge!
+    { kind: 'bounce', name: '冰崖失重弹跃冰菇', zone: 'snowpeak', turnDeg: -78, dy: -2.3, gap: 1.6 },
+    { kind: 'bridge', name: '冰崖飞渡栈桥', zone: 'snowpeak', turnDeg: 0, bridgeLen: 14.0, bridgeRise: 7.0 },
     { kind: 'broken_bridge', name: '冰封天工石拱桥', zone: 'snowpeak', turnDeg: 0 },
     { kind: 'boost_ramp', name: '雪巅冰晶冲刺坡', zone: 'snowpeak', turnDeg: 78 },
     { kind: 'narrow_beam', name: '霜峰悬吊木梁', zone: 'snowpeak', turnDeg: -72 },
@@ -1167,7 +1152,6 @@ function buildCoreCourse(): {
     // ================= BIOME 6: 苍穹金色神殿 (555m – 670m+) =================
     // Chapter 11: Grand Celestial Static Parkour Symphony!
     { kind: 'sky_slide', name: '圣殿黄金弧形云道', zone: 'celestial', turnDeg: 0, slideCurveDeg: 74, slideRise: 4.2 },
-    // Static stone terrace + ruin gauntlet + cantilever (replaced Celestial Gear, Flip-Bridge, Pendulum!)
     { kind: 'pad', name: '苍穹黄金观云台', zone: 'celestial', turnDeg: 0 },
     { kind: 'ruin_gauntlet', name: '苍穹立体神殿长廊', zone: 'celestial', turnDeg: -78 },
     { kind: 'cantilever_ledge', name: '圣庭黄金 L 型转角', zone: 'celestial', turnDeg: 72, cantileverTurn: 1 },
@@ -1178,12 +1162,12 @@ function buildCoreCourse(): {
     { kind: 'bridge', name: '苍穹玉石天阶 I', zone: 'celestial', turnDeg: 68, bridgeLen: 14.2, bridgeRise: 7.0 },
     { kind: 'checkpoint', name: '黄金星盘圣庭', zone: 'celestial', cpId: 'cp_celestial_mid', turnDeg: 0, forkId: 'SC4' },
     // Chapter 12: Final Ascent Climax (Parallel Shortcut SC4!)
-    // Static broken bridge + lotus launch (replaced Sky-Barge!)
     { kind: 'broken_bridge', name: '苍穹黄金古拱廊', zone: 'celestial', turnDeg: -72 },
-    { kind: 'launch_pad', name: '圣庭飞天弹射莲台', zone: 'celestial', turnDeg: 78, launchSpan: 15.5, launchRise: 13.0 },
+    // Replaced launch_pad with Bounce Mushroom + Bridge!
+    { kind: 'bounce', name: '圣庭飞天弹跃圣菇', zone: 'celestial', turnDeg: 74 },
+    { kind: 'bridge', name: '圣庭黄金栈桥', zone: 'celestial', turnDeg: 0, bridgeLen: 14.0, bridgeRise: 7.0 },
     { kind: 'pad', name: '神殿朝圣合流坪', zone: 'celestial', turnDeg: 0, rejoinId: 'SC4' },
     { kind: 'sky_slide', name: '登顶终章回环云道', zone: 'celestial', turnDeg: 72, slideCurveDeg: -74, slideRise: 4.2 },
-    // Static narrow beam (replaced Windmill Walk!)
     { kind: 'narrow_beam', name: '星穹黄金古石梁', zone: 'celestial', turnDeg: 0 },
     { kind: 'ruin_gauntlet', name: '神殿终极天门长廊', zone: 'celestial', turnDeg: -74 },
     { kind: 'bounce', name: '苍穹圣光跃菇 I', zone: 'celestial', turnDeg: 68 },
@@ -1223,8 +1207,8 @@ function buildCoreCourse(): {
   // Final Grand Summit Sanctuary Stage
   const summitSize: [number, number, number] = [11.8, 2.8, 11.8];
   const [sdx, sdz] = headingToDir(cursor.heading);
-  const summitDist = cursor.exitRadius + summitSize[0] * 0.48 + 1.6;
-  const summitY = round2(cursor.y + 1.5);
+  const summitDist = cursor.exitRadius + summitSize[0] * 0.5 + 1.55;
+  const summitY = round2(cursor.y + 1.45);
   const summitStage: LevelStage = {
     id: `S${mainStages.length + 1}`,
     index: mainStages.length + 1,
@@ -1249,7 +1233,7 @@ function buildCoreCourse(): {
     y: summitStage.position[1],
     z: summitStage.position[2],
     heading: cursor.heading,
-    exitRadius: summitSize[0] * 0.48,
+    exitRadius: summitSize[0] * 0.5,
     index: summitStage.index,
     prevKind: 'pad',
     prevBouncePower: 19.8,
@@ -1259,7 +1243,7 @@ function buildCoreCourse(): {
 
   const shortcutLabels: Record<string, string> = {
     SC1: '水道极速捷径',
-    SC2: '风崖莲台捷径',
+    SC2: '风崖弹菇捷径',
     SC3: '石林脆石捷径',
     SC4: '神殿光速捷径',
   };
@@ -1324,8 +1308,8 @@ const ENDLESS_BIOME_CYCLE: AltitudeZone[] = ['celestial', 'snowpeak', 'pillars',
 const ENDLESS_CACHE = new Map<number, { stages: LevelStage[]; endCursor: CursorState }>();
 
 /**
- * Pure Static Fast-Flow Endless Generator (670m -> 1500m+):
- * 100% STATIC solid geometry — ZERO moving/swinging/flipping platforms, ZERO ring/wind tubes!
+ * Pure Static Player-Controlled Endless Generator (670m -> 1500m+):
+ * ZERO launch_pad catapults, ZERO moving/swinging/flipping platforms, ZERO ring/wind tubes!
  */
 export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
   if (chunkIdx < 1) return [];
@@ -1354,7 +1338,7 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
           { kind: 'ruin_gauntlet', name: `${tag} 立体古殿穿行段`, zone: biome, turnDeg: 0 },
           { kind: 'cantilever_ledge', name: `${tag} 悬崖 L 型石阶`, zone: biome, turnDeg: -sgn * 74, cantileverTurn: sgn },
           { kind: 'broken_bridge', name: `${tag} 古石凌云拱桥`, zone: biome, turnDeg: sgn * 70 },
-          { kind: 'launch_pad', name: `${tag} 跨谷弹射莲台`, zone: biome, turnDeg: -sgn * 74, launchSpan: 15.5, launchRise: 12.8 },
+          { kind: 'bounce', name: `${tag} 跨谷弹跃灵菇`, zone: biome, turnDeg: -sgn * 72 },
           { kind: 'bridge', name: `${tag} 云霄天梯桥`, zone: biome, turnDeg: 0, bridgeLen: 14.0, bridgeRise: 7.0 },
           { kind: 'checkpoint', name: `${tag} 云霄补给台`, zone: biome, cpId: `cp_endless_${chunkIdx}`, turnDeg: 0 },
         ]
@@ -1363,7 +1347,7 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
             { kind: 'boost_ramp', name: `${tag} 凌云符文冲刺坡`, zone: biome, turnDeg: -sgn * 72 },
             { kind: 'pillar', name: `${tag} 游龙玉柱 I`, zone: biome, turnDeg: sgn * 80 },
             { kind: 'pillar', name: `${tag} 游龙玉柱 II`, zone: biome, turnDeg: -sgn * 84 },
-            { kind: 'launch_pad', name: `${tag} 失重俯冲莲台`, zone: biome, turnDeg: sgn * 64, dy: -2.4, gap: 1.65, launchSpan: 15.5, launchRise: 13.0 },
+            { kind: 'bounce', name: `${tag} 失重俯冲弹菇`, zone: biome, turnDeg: sgn * 64, dy: -2.2, gap: 1.6 },
             { kind: 'broken_bridge', name: `${tag} 凌空断拱桥`, zone: biome, turnDeg: 0 },
             { kind: 'sky_slide', name: `${tag} 凌云大弯滑道`, zone: biome, turnDeg: -sgn * 74, slideCurveDeg: sgn * 76, slideRise: 4.2 },
             { kind: 'bounce', name: `${tag} 星海弹跃菇`, zone: biome, turnDeg: 0 },
@@ -1377,7 +1361,7 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
               { kind: 'ruin_gauntlet', name: `${tag} 天工神殿复合段`, zone: biome, turnDeg: sgn * 74 },
               { kind: 'crumble', name: `${tag} 危石踏板`, zone: biome, turnDeg: -sgn * 70 },
               { kind: 'cantilever_ledge', name: `${tag} 天工悬挑石台`, zone: biome, turnDeg: sgn * 74, cantileverTurn: -sgn as 1 | -1 },
-              { kind: 'bounce', name: `${tag} 失重俯冲灵菇`, zone: biome, turnDeg: -sgn * 68, dy: -2.3, gap: 1.65 },
+              { kind: 'bounce', name: `${tag} 失重俯冲灵菇`, zone: biome, turnDeg: -sgn * 68, dy: -2.2, gap: 1.6 },
               { kind: 'pillar', name: `${tag} 星海踏云玉柱`, zone: biome, turnDeg: 0 },
               { kind: 'bridge', name: `${tag} 天工引桥`, zone: biome, turnDeg: sgn * 72, bridgeLen: 14.0, bridgeRise: 7.0 },
               { kind: 'checkpoint', name: `${tag} 云霄补给台`, zone: biome, cpId: `cp_endless_${chunkIdx}`, turnDeg: 0 },
@@ -1387,7 +1371,7 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
               { kind: 'pad', name: `${tag} 飞云落坪`, zone: biome, turnDeg: 0 },
               { kind: 'sky_slide', name: `${tag} 星海弧形云道`, zone: biome, turnDeg: sgn * 78, slideCurveDeg: -sgn * 74, slideRise: 4.2 },
               { kind: 'narrow_beam', name: `${tag} 悬空古石横梁`, zone: biome, turnDeg: 0 },
-              { kind: 'launch_pad', name: `${tag} 莲台飞跃台`, zone: biome, turnDeg: -sgn * 78, launchSpan: 15.5, launchRise: 13.0 },
+              { kind: 'bounce', name: `${tag} 星海弹跃灵菇`, zone: biome, turnDeg: -sgn * 76 },
               { kind: 'broken_bridge', name: `${tag} 凌云石拱桥`, zone: biome, turnDeg: 0 },
               { kind: 'ruin_gauntlet', name: `${tag} 古殿高空长廊`, zone: biome, turnDeg: sgn * 74 },
               { kind: 'bridge', name: `${tag} 云巅天阶`, zone: biome, turnDeg: -sgn * 68, bridgeLen: 14.0, bridgeRise: 7.0 },

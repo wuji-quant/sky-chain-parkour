@@ -6,8 +6,6 @@ import {
   generateEndlessChunk,
   getStageEntryPoint,
   getStageExitPoint,
-  getStageEntryRadius,
-  getStageExitRadius,
 } from '../src/level/levelData.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 import { computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
@@ -19,7 +17,9 @@ import {
   MIN_SPAWN_PEER_SEPARATION,
 } from '../src/physics/spawnSafety.ts';
 
-// STRICT Pure Original Single-Jump Validator (NO double jump, ZERO ring tunnels / wind cannons / cyan updraft tubes!)
+// STRICT TRUE-3D-COLLIDER Pure Original Single-Jump Validator
+// - Computes EXACT physical edge-to-edge distance & top-surface dy between actual Rapier colliders!
+// - Hard-asserts ZERO launch_pad catapults, ZERO moving/swinging/flipping/rotating stages, ZERO ring/wind tubes!
 const endlessChunks = Array.from({ length: 14 }, (_, idx) => generateEndlessChunk(idx + 1));
 const endlessAll = endlessChunks.flat();
 const mainPlusEndless = [...MAIN_SPINE_STAGES, ...endlessAll];
@@ -39,7 +39,7 @@ if (SHORTCUT_BRANCHES.length < 4) {
   process.exit(1);
 }
 
-// 1. Hard-assert ZERO moving/swinging/drifting/flipping/rotating/seesaw/crosswind OR ring/wind-tube stages!
+// 1. Hard-assert ZERO moving/swinging/drifting/flipping/rotating/seesaw/crosswind/launch_pad/ring/wind-tube stages!
 const FORBIDDEN_TYPES = new Set([
   'moving',
   'moving_v',
@@ -52,6 +52,7 @@ const FORBIDDEN_TYPES = new Set([
   'windmill_walk',
   'seesaw',
   'crosswind',
+  'launch_pad',
   'boost_ring_chain',
   'wind_cannon',
   'updraft',
@@ -67,13 +68,12 @@ const ALLOWED_STATIC_TYPES = new Set([
   'narrow_beam',
   'cantilever_ledge',
   'sky_slide',
-  'launch_pad',
   'ruin_gauntlet',
 ]);
 const forbiddenStages = allStages.filter((s) => FORBIDDEN_TYPES.has(s.type) || !ALLOWED_STATIC_TYPES.has(s.type));
 if (forbiddenStages.length > 0) {
   console.error(
-    `FAIL: Found ${forbiddenStages.length} forbidden moving/swinging/clutter stages (must be 0): ${forbiddenStages.map((s) => `${s.id}(${s.type})`).join(', ')}`
+    `FAIL: Found ${forbiddenStages.length} forbidden moving/launch_pad/clutter stages (must be 0): ${forbiddenStages.map((s) => `${s.id}(${s.type})`).join(', ')}`
   );
   process.exit(1);
 }
@@ -83,7 +83,6 @@ for (const s of allStages) {
   if (
     (s.type === 'static' && s.zone !== 'celestial') ||
     s.type === 'bounce' ||
-    s.type === 'launch_pad' ||
     s.type === 'crumble' ||
     s.type === 'pillar'
   ) {
@@ -101,6 +100,120 @@ if (SUMMIT_ALTITUDE_ACTUAL < 640 || SUMMIT_ALTITUDE_ACTUAL > 920) {
   process.exit(1);
 }
 
+/**
+ * Sample true walkable Rapier collider boundary points in XZ + exact top surface Y.
+ * Eliminates any false-green from isotropic circle approximations!
+ */
+function sampleTrueColliderSurface(stage, mode) {
+  const [x, y, z] = stage.position;
+  const [w, , d] = stage.size;
+  const pts = [];
+
+  if (stage.type === 'bridge' && stage.bridgeStart && stage.bridgeEnd) {
+    const a = stage.bridgeStart;
+    const b = stage.bridgeEnd;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const rx = dz / len;
+    const rz = -dx / len;
+    const hw = (stage.bridgeWidth ?? w) * 0.5;
+    const end = mode === 'entry' ? a : b;
+    for (let u = -1; u <= 1; u += 0.5) {
+      pts.push([end[0] + rx * u * hw, end[2] + rz * u * hw]);
+    }
+    return { pts, topY: end[1] };
+  }
+
+  if (stage.type === 'boost_ramp' && stage.boostRamp) {
+    const a = stage.boostRamp.start;
+    const b = stage.boostRamp.end;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const rx = dz / len;
+    const rz = -dx / len;
+    const hw = stage.boostRamp.width * 0.5;
+    const end = mode === 'entry' ? a : b;
+    for (let u = -1; u <= 1; u += 0.5) {
+      pts.push([end[0] + rx * u * hw, end[2] + rz * u * hw]);
+    }
+    return { pts, topY: end[1] };
+  }
+
+  if (stage.type === 'sky_slide' && stage.skySlide) {
+    const segs = stage.skySlide.segments;
+    const seg = mode === 'entry' ? segs[0] : segs[segs.length - 1];
+    const sin = Math.sin(seg.yaw);
+    const cos = Math.cos(seg.yaw);
+    const sign = mode === 'entry' ? -1 : 1;
+    const hw = stage.skySlide.width * 0.5;
+    for (let u = -1; u <= 1; u += 0.5) {
+      pts.push([
+        seg.center[0] + sin * sign * (seg.length * 0.5) + cos * u * hw,
+        seg.center[2] + cos * sign * (seg.length * 0.5) - sin * u * hw,
+      ]);
+    }
+    return { pts, topY: mode === 'entry' ? stage.skySlide.entryPoint[1] : stage.skySlide.exitPoint[1] };
+  }
+
+  if (stage.type === 'broken_bridge' || stage.type === 'narrow_beam' || stage.type === 'ruin_gauntlet') {
+    const yaw = stage.rotationY ?? 0;
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    for (let u = -1; u <= 1; u += 0.25) {
+      for (const v of [-1, 1]) {
+        pts.push([x + cos * (u * hw) + sin * (v * hd), z - sin * (u * hw) + cos * (v * hd)]);
+        pts.push([x + cos * (v * hw) + sin * (u * hd), z - sin * (v * hw) + cos * (u * hd)]);
+      }
+    }
+    return { pts, topY: y };
+  }
+
+  if (stage.type === 'cantilever_ledge' && stage.cantilever) {
+    const a = mode === 'entry' ? stage.cantilever.entryPoint : stage.position;
+    const b = mode === 'entry' ? stage.position : stage.cantilever.exitPoint;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const fx = dx / len;
+    const fz = dz / len;
+    const rx = fz;
+    const rz = -fx;
+    const hw = stage.cantilever.wingWidth * 0.5;
+    // Include slight end extension matching wingLenActual in CantileverLedgePlatform
+    for (let t = -0.1; t <= 1.1; t += 0.2) {
+      for (const s of [-1, 0, 1]) {
+        pts.push([a[0] + dx * t + rx * s * hw, a[2] + dz * t + rz * s * hw]);
+      }
+    }
+    return { pts, topY: y };
+  }
+
+  // Circular CylinderCollider plateaus (static, pillar, bounce, crumble)
+  const r = Math.min(w, d) * 0.5;
+  for (let k = 0; k < 24; k++) {
+    const ang = (k / 24) * Math.PI * 2;
+    pts.push([x + Math.cos(ang) * r, z + Math.sin(ang) * r]);
+  }
+  return { pts, topY: y };
+}
+
+function measureTrueColliderTransition(cur, next) {
+  const fromSurf = sampleTrueColliderSurface(cur, 'exit');
+  const toSurf = sampleTrueColliderSurface(next, 'entry');
+  let bestDist = Infinity;
+  for (const [ax, az] of fromSurf.pts) {
+    for (const [bx, bz] of toSurf.pts) {
+      const dist = Math.hypot(ax - bx, az - bz);
+      if (dist < bestDist) bestDist = dist;
+    }
+  }
+  return { trueEdgeGap: bestDist, trueDy: toSurf.topY - fromSurf.topY };
+}
+
 let failures = 0;
 let maxObservedGap = 0;
 let sumObservedGap = 0;
@@ -112,14 +225,7 @@ let plungeCount = 0;
 let dragonTurnCount = 0;
 
 function verifyTransition(cur, next, contextLabel) {
-  const exitPt = getStageExitPoint(cur);
-  const entryPt = getStageEntryPoint(next);
-
-  const centerDist = Math.hypot(entryPt[0] - exitPt[0], entryPt[2] - exitPt[2]);
-  const exitRadius = getStageExitRadius(cur);
-  const entryRadius = getStageEntryRadius(next);
-  const edgeGap = Math.max(0, centerDist - exitRadius - entryRadius);
-  const dy = entryPt[1] - exitPt[1];
+  const { trueEdgeGap: edgeGap, trueDy: dy } = measureTrueColliderTransition(cur, next);
 
   if (cur.type === 'bridge' && cur.bridgeStart && cur.bridgeEnd) {
     const bHoriz = Math.hypot(cur.bridgeEnd[0] - cur.bridgeStart[0], cur.bridgeEnd[2] - cur.bridgeStart[2]);
@@ -138,19 +244,6 @@ function verifyTransition(cur, next, contextLabel) {
     }
   }
 
-  if (cur.type === 'launch_pad' && cur.launchPad) {
-    if (edgeGap > 3.2 || dy > 2.0 || dy < -4.5) {
-      console.error(
-        `FAIL [${contextLabel}]: LaunchPad ${cur.id} -> ${next.id} exit landing off-target: gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m`
-      );
-      failures++;
-    }
-    sumObservedGap += edgeGap;
-    countObservedGap++;
-    if (edgeGap > maxObservedGap) maxObservedGap = edgeGap;
-    return;
-  }
-
   if (dy < -1.0) {
     plungeCount++;
     if (dy < -4.0) {
@@ -159,24 +252,24 @@ function verifyTransition(cur, next, contextLabel) {
     }
   }
 
-  // STRICT Fast-Flow Pure Original Single-Jump Check (conservative tap, NO apex hold, NO double jump, <= 58% reach!)
+  // STRICT Fast-Flow Pure Original Single-Jump Check using TRUE 3D Rapier Collider Edge Gap (<= 58%!)
   let launchVy = PHYSICS.JUMP_VELOCITY;
   let runSpeed = PHYSICS.RUN_SPEED;
   let chainSafeCap = 2.65;
 
   if (cur.type === 'bounce' && cur.bounce) {
     launchVy = cur.bounce.power;
-    chainSafeCap = 3.1;
+    chainSafeCap = 2.95;
   } else if (cur.type === 'sky_slide' && cur.skySlide) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.skySlide.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.skySlide.speedMult;
-    chainSafeCap = 3.2;
+    chainSafeCap = 3.0;
   } else if (cur.type === 'boost_ramp' && cur.boostRamp) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.boostRamp.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.boostRamp.speedMult;
-    chainSafeCap = 3.2;
+    chainSafeCap = 3.0;
   } else if (dy < -1.0) {
-    chainSafeCap = 2.85;
+    chainSafeCap = 2.75;
   }
 
   const singleBallistic = computeBallisticReachAtDy(dy, launchVy, runSpeed, false);
@@ -211,17 +304,17 @@ function verifyTransition(cur, next, contextLabel) {
 
   if (!singleBallistic.reachable) {
     console.error(
-      `FAIL [${contextLabel}] (Single-Jump): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): dy=${dy.toFixed(2)}m exceeds pure single-jump peak ${singleBallistic.peakY.toFixed(2)}m!`
+      `FAIL [${contextLabel}] (True 3D Single-Jump): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): dy=${dy.toFixed(2)}m exceeds peak ${singleBallistic.peakY.toFixed(2)}m!`
     );
     failures++;
   } else if (edgeGap > allowedGap) {
     console.error(
-      `FAIL [${contextLabel}] (Single-Jump <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (pure single-jump max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
+      `FAIL [${contextLabel}] (True 3D Single-Jump <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): trueEdgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
     );
     failures++;
   } else if (unboostedBallistic && (!unboostedBallistic.reachable || edgeGap > unboostedBallistic.maxHorizDist * 0.58)) {
     console.error(
-      `FAIL [${contextLabel}] (Unboosted Fallback <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > 58% unboosted single-jump ${(unboostedBallistic.maxHorizDist * 0.58).toFixed(2)}m at dy=${dy.toFixed(2)}m`
+      `FAIL [${contextLabel}] (True 3D Unboosted <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): trueEdgeGap=${edgeGap.toFixed(2)}m > 58% unboosted ${(unboostedBallistic.maxHorizDist * 0.58).toFixed(2)}m at dy=${dy.toFixed(2)}m`
     );
     failures++;
   }
@@ -253,7 +346,7 @@ for (let i = 0; i < mainPlusEndless.length - 1; i++) {
   }
 }
 
-// 4. Validate ALL 4 Risk-Reward Shortcuts end-to-end strictly under pure single-jump!
+// 4. Validate ALL 4 Risk-Reward Shortcuts end-to-end strictly under TRUE 3D Single-Jump/Bounce!
 for (const sc of SHORTCUT_BRANCHES) {
   const fork = stageById.get(sc.forkStageId);
   const rejoin = stageById.get(sc.rejoinStageId);
@@ -269,7 +362,6 @@ for (const sc of SHORTCUT_BRANCHES) {
 }
 
 // 5. Per-module climb-wall thickness & walkable footprint audit
-const moduleStats = new Map();
 for (const s of allStages) {
   const minGrabWallH = s.type === 'pillar' ? 1.56 : s.size[1];
   const minFootprint =
@@ -287,16 +379,11 @@ for (const s of allStages) {
     console.error(`FAIL (Mantle Audit): ${s.id}(${s.type}) wall thickness ${minGrabWallH}m < 0.70m`);
     failures++;
   }
-  const minAllowedWidth = s.type === 'narrow_beam' ? 1.32 : 1.50;
+  const minAllowedWidth = s.type === 'narrow_beam' ? 1.32 : 1.5;
   if (minFootprint < minAllowedWidth) {
     console.error(`FAIL (Footprint Audit): ${s.id}(${s.type}) walkable width ${minFootprint}m < ${minAllowedWidth}m`);
     failures++;
   }
-  const st = moduleStats.get(s.type) ?? { count: 0, minW: Infinity, minH: Infinity };
-  st.count += 1;
-  st.minW = Math.min(st.minW, minFootprint);
-  st.minH = Math.min(st.minH, minGrabWallH);
-  moduleStats.set(s.type, st);
 }
 
 // 6. Assert ZERO 3D spatial overlaps between non-adjacent stages
@@ -389,7 +476,7 @@ console.log(
     `maxSpawnLinkDist=${worstSpawnChainDist.toFixed(2)}m`
 );
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
-console.log(`Pure Static Tactile Mechanics (${coreTypes.size}, ZERO moving/swinging/flipping/rotating/clutter): ${[...coreTypes].join(', ')}`);
+console.log(`Pure Static Tactile Mechanics (${coreTypes.size}, ZERO launch_pad / moving / swinging / clutter): ${[...coreTypes].join(', ')}`);
 console.log(
   `Dragon-Path Diversity: ${dragonTurnCount} sweeping >=60° turns | ${plungeCount} dive-launch plunges | ${SHORTCUT_BRANCHES.length} shortcuts`
 );
@@ -397,7 +484,7 @@ console.log(
   `Core Summit Altitude: ${SUMMIT_ALTITUDE_ACTUAL.toFixed(2)}m (PHYSICS.SUMMIT_ALTITUDE=${PHYSICS.SUMMIT_ALTITUDE}m, stage=${summitStage?.id}) | Endless Top (14 chunks): ${endlessAll[endlessAll.length - 1].position[1].toFixed(1)}m`
 );
 console.log(
-  `Fast-Flow Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, avg=${(sumObservedGap / Math.max(1, countObservedGap)).toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Single-Jump Usage: ${(worstReachRatio * 100).toFixed(1)}% (strict limit 58%)`
+  `TRUE 3D Collider Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, avg=${(sumObservedGap / Math.max(1, countObservedGap)).toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Single-Jump Usage: ${(worstReachRatio * 100).toFixed(1)}% (strict limit 58%)`
 );
 
 if (zones.size < 6) {
@@ -420,5 +507,5 @@ if (failures > 0) {
 }
 
 console.log(
-  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT 100% Static & <=58% Fast-Flow Single-Jump checks!`
+  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT TRUE-3D-COLLIDER 100% Static & <=58% Single-Jump checks!`
 );

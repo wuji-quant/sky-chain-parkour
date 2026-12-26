@@ -23,7 +23,6 @@ import {
 import { detectGrabbleLedge, detectRimStepUp, LedgeGrabInfo, probeLedgeShimmy } from '../physics/ledgeDetector';
 import {
   BoostRampSample,
-  checkDirectionalLaunchPad,
   sampleBoostRamp,
 } from '../physics/courseMechanisms';
 import { findSafeClearancePosition, findSafeSpawnPosition, hasCapsuleClearance, hasFullCapsuleClearance } from '../physics/clearanceCheck';
@@ -875,8 +874,10 @@ export function PlayerController() {
       const dz = pos.z - pad.center.z;
       const dy = footY - pad.center.y;
       const captureR = pad.radius + 0.24;
-      if (dx * dx + dz * dz <= captureR * captureR && dy >= -0.65 && dy <= 0.95 && vel.y <= 4.0) {
-        vel.y = pad.power;
+      // Trigger seamlessly both when landing on top of the mushroom cap AND when stepping into the glowing ring on deck!
+      if (dx * dx + dz * dz <= captureR * captureR && dy >= -1.45 && dy <= 0.95 && vel.y <= 4.0) {
+        const fromDeckBonus = dy < -0.55 ? 1.8 : 0.0;
+        vel.y = pad.power + fromDeckBonus;
         pad.lastBounceTime = nowSec;
         return true;
       }
@@ -1599,21 +1600,6 @@ export function PlayerController() {
         m.jumpLaunchTimer = 0.12;
         m.grounded = false;
         if (i === leadIdx) soundEngine.playBounce();
-      }
-
-      // Directional Lotus Launch Pad -> clean stone catapult parabola (ZERO floating ring tunnels!)
-      const launchHit = checkDirectionalLaunchPad(i, m.pos, m.vel, PHYSICS.PLAYER_FOOT_OFFSET, nowSec);
-      if (launchHit.hit) {
-        coyoteRef.current[i] = 0;
-        detachRef.current[i] = PHYSICS.DETACH_WINDOW;
-        m.grounded = false;
-        m.jumpLaunchTimer = 0.18;
-        speedGlideTimerRef.current[i] = 1.65;
-        m.inSpeedGlide = true;
-        if (i === leadIdx) {
-          runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 5.2);
-          soundEngine.playLaunchPad();
-        }
       }
 
       // Tier 1: Airborne Rim Forgiveness (`0.02m .. 0.46m` below top rim) -> glides onto pillar/island lip without bonking!

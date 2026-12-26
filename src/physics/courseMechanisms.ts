@@ -28,22 +28,9 @@ export interface BankedSkySlideSegmentVolume {
   isExitLip: boolean;
 }
 
-/**
- * Directional Lotus Launch Pad (`定向弹射莲台`) — clean sculpted stone catapult, ZERO floating ring tunnels!
- */
-export interface DirectionalLaunchPadVolume {
-  id: string;
-  center: THREE.Vector3;
-  radius: number;
-  launchVel: THREE.Vector3;
-  lastLaunchTime: number;
-  lastTriggeredByPlayer: number[];
-}
-
 export const courseMechanismsRef = {
   boostRamps: new Map<string, BoostRampVolume>(),
   skySlideSegments: new Map<string, BankedSkySlideSegmentVolume>(),
-  launchPads: new Map<string, DirectionalLaunchPadVolume>(),
 };
 
 export interface BoostRampSample {
@@ -116,30 +103,4 @@ export function sampleBoostRamp(
     }
   }
   return false;
-}
-
-export function checkDirectionalLaunchPad(
-  playerIdx: number,
-  pos: THREE.Vector3,
-  vel: THREE.Vector3,
-  footOffset: number,
-  nowSec: number
-): { hit: boolean; padPos?: THREE.Vector3 } {
-  const footY = pos.y - footOffset;
-  for (const pad of courseMechanismsRef.launchPads.values()) {
-    const lastT = pad.lastTriggeredByPlayer[playerIdx] ?? -10;
-    if (nowSec - lastT < 0.45) continue;
-
-    const dx = pos.x - pad.center.x;
-    const dz = pos.z - pad.center.z;
-    const dy = footY - pad.center.y;
-    const captureR = pad.radius + 0.25;
-    if (dx * dx + dz * dz <= captureR * captureR && dy >= -0.6 && dy <= 1.05 && vel.y <= 5.0) {
-      pad.lastTriggeredByPlayer[playerIdx] = nowSec;
-      pad.lastLaunchTime = nowSec;
-      vel.copy(pad.launchVel);
-      return { hit: true, padPos: pad.center };
-    }
-  }
-  return { hit: false };
 }

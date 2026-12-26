@@ -206,7 +206,6 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       if (
         (s.type === 'static' ||
           s.type === 'bounce' ||
-          s.type === 'launch_pad' ||
           s.type === 'ruin_gauntlet') &&
         v10IslandBase
       ) {
@@ -512,9 +511,9 @@ function BouncePlatform({
         </mesh>
       </RigidBody>
 
-      <RigidBody type="fixed" position={[x, y + 0.65, z]} colliders={false}>
-        {/* Zero friction/restitution cap prevents pre-trigger side skid or bounce flicker before checkBouncePad fires */}
-        <CylinderCollider args={[0.65, bounce.radius * 0.78]} friction={0} restitution={0} />
+      <RigidBody type="fixed" position={[x, y + 0.55, z]} colliders={false}>
+        {/* Compact zero-friction inner cap inside the glowing bounce capture ring so players never snag on the rim */}
+        <CylinderCollider args={[0.55, bounce.radius * 0.62]} friction={0} restitution={0} />
       </RigidBody>
       <BouncyMushroomProp
         position={[x, y, z]}
@@ -1270,75 +1269,6 @@ function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chu
 }
 
 /**
- * Directional Lotus Launch Pad (`定向弹射莲台`) — clean sculpted stone lotus catapult, ZERO floating clutter!
- */
-function LotusLaunchPadPlatform({
-  stage,
-  mats,
-  chunkActive,
-}: {
-  stage: LevelStage;
-  mats: MaterialSet;
-  chunkActive: boolean;
-}) {
-  const lotusModel = useV10PreparedScene('/assets/models/v10_lotus_launch_pad.glb', 'lotus_launch_pad', '#ffe8a3', 0.52);
-  const pulseRef = useRef<THREE.Group>(null);
-  const [x, y, z] = stage.position;
-  const [w, h, d] = stage.size;
-  const cfg = stage.launchPad!;
-  const r = Math.min(w, d) * 0.5;
-  const yaw = stage.rotationY ?? 0;
-
-  useEffect(() => {
-    courseMechanismsRef.launchPads.set(stage.id, {
-      id: stage.id,
-      center: new THREE.Vector3(x, y, z),
-      radius: cfg.radius,
-      launchVel: new THREE.Vector3(...cfg.launchVel),
-      lastLaunchTime: -10,
-      lastTriggeredByPlayer: [-10, -10, -10, -10],
-    });
-    return () => {
-      courseMechanismsRef.launchPads.delete(stage.id);
-    };
-  }, [stage.id, x, y, z, cfg.radius, cfg.launchVel]);
-
-  useFrame((state) => {
-    if (!chunkActive) return;
-    const t = state.clock.elapsedTime;
-    const pad = courseMechanismsRef.launchPads.get(stage.id);
-    if (pulseRef.current && pad) {
-      const since = t - pad.lastLaunchTime;
-      if (since >= 0 && since < 0.55) {
-        const sp = Math.sin(since * 20) * Math.exp(-since * 5) * 0.25;
-        pulseRef.current.scale.set(1 - sp * 0.4, 1 + sp, 1 - sp * 0.4);
-      } else {
-        pulseRef.current.scale.setScalar(1);
-      }
-    }
-  });
-
-  const deckMat = selectDeckMaterial(stage, mats);
-  const rimMat = selectRimMaterial(stage, mats);
-  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
-
-  return (
-    <group name={`launch-pad-${stage.id}`}>
-      <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CylinderCollider args={[h / 2, r]} friction={0.86} restitution={0} />
-        <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
-          <cylinderGeometry args={[r, r * 0.92, 0.38, 22]} />
-        </mesh>
-      </RigidBody>
-
-      <group position={[x, y + 0.04, z]} rotation={[0, yaw, 0]} ref={pulseRef}>
-        <primitive object={lotusModel} />
-      </group>
-    </group>
-  );
-}
-
-/**
  * v10 Mechanic #7: Multi-Route Celestial Ruin Gauntlet (`多路径立体古殿复合段`)
  * Wide sanctuary terrace crowned by sculpted Blender `v10_celestial_ruin_arch.glb`:
  * - Center 3.8m walk-through arch
@@ -1399,8 +1329,6 @@ function renderInteractiveStage(stage: LevelStage, mats: MaterialSet, chunkActiv
   switch (stage.type) {
     case 'sky_slide':
       return <BankedSkySlidePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
-    case 'launch_pad':
-      return <LotusLaunchPadPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'ruin_gauntlet':
       return <RuinGauntletPlatform key={stage.id} stage={stage} mats={mats} />;
     case 'pillar':

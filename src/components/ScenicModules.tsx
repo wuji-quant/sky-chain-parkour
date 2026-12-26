@@ -9,7 +9,6 @@ const DRACO_PATH = '/draco/';
 
 // Preload v10 Blender 4.2.3 Draco+WebP hard-surface architectural landmarks & static mechanics
 useGLTF.preload('/assets/models/v10_banked_sky_slide.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v10_lotus_launch_pad.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_celestial_ruin_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_sky_island_base.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_checkpoint_shrine.glb', DRACO_PATH);

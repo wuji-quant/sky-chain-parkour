@@ -32,18 +32,25 @@ export const PHYSICS = {
   PLAYER_HALF_HEIGHT: 0.47,
   PLAYER_FOOT_OFFSET: 0.81,
   WAIST_OFFSET_Y: 0.04,
+  SPAWN_SAFETY_CLEARANCE: 0.18, // Extra hover above exact ground surfaceY on spawn/respawn (zero embed!)
+  SPAWN_RAY_START_ABOVE: 4.0, // Downward probe origin above target platform topY
 
   MAX_PARTY_SIZE: 4,
-  CHAIN_SOFT_START: 4.92, // Strictly zero drag while chain is slack!
+  CHAIN_REST_LENGTH: 3.6, // Slack zone (dist <= 3.6m): strictly ZERO drag on solo/bunny-hop movement!
+  CHAIN_SOFT_START: 3.6, // Elastic ramp start (smooth progressive tension 3.6m -> 5.0m)
   CHAIN_MAX_LENGTH: 5.0,
-  CHAIN_HARD_LIMIT: 6.45,
+  CHAIN_HARD_LIMIT: 5.95,
   CHAIN_WINCH_MIN_LENGTH: 1.65,
   CHAIN_WINCH_REEL_SPEED: 2.75,
   CHAIN_WINCH_RELAX_SPEED: 3.4,
-  CHAIN_LINKS_PER_SEGMENT: 24,
-  CHAIN_VERLET_NODES: 14,
-  CHAIN_SPRING_K: 22.0,
-  CHAIN_DAMPING_K: 9.0,
+  CHAIN_LINKS_PER_SEGMENT: 26,
+  CHAIN_VERLET_NODES: 16,
+  CHAIN_SPRING_K: 14.0,
+  CHAIN_DAMPING_K: 7.5,
+  CHAIN_MAX_ELASTIC_ACCEL: 24.0, // Gentle progressive pull across elastic transition band
+  CHAIN_MAX_IMPULSE_PER_FRAME: 2.2, // Hard single-frame impulse cap (prevents twitch/launches/wall-slams)
+  CHAIN_RESET_GRACE_SEC: 1.0, // Post-reset chain pause while peers settle onto safe spawn
+  CHAIN_ROPE_NODE_RADIUS: 0.095, // Physical collision push-out radius for visual Verlet links
   CHAIN_HOIST_SPEED: 6.4,
 
   CRUMBLE_DELAY: 1.5,

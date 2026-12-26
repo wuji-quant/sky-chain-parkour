@@ -11,6 +11,13 @@ import {
 } from '../src/level/levelData.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 import { computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
+import {
+  computePartySpawnPositions,
+  getCheckpointObstacles,
+  getObstacleClearance,
+  getPlatformEdgeMargin,
+  MIN_SPAWN_PEER_SEPARATION,
+} from '../src/physics/spawnSafety.ts';
 
 // Full v8/v9 Non-Circular Course, Risk-Reward Shortcuts & Multi-Directional Ballistic Validator
 const endless1 = generateEndlessChunk(1);
@@ -316,6 +323,77 @@ const types = new Set(LEVEL_STAGES.map((s) => s.type));
 const zones = new Set(LEVEL_STAGES.map((s) => s.zone));
 const checkpoints = LEVEL_STAGES.filter((s) => s.checkpoint);
 const summitStage = MAIN_SPINE_STAGES.find((s) => s.isSummit);
+
+// 7. Full Checkpoint 1–4 Player Spawn Clearance Audit (zero obstacle overlap, zero rim hang, zero peer overlap!)
+let spawnAuditSlots = 0;
+let worstObsMargin = Infinity;
+let worstEdgeMargin = Infinity;
+let worstPeerSep = Infinity;
+let worstSpawnChainDist = 0;
+for (const cpStage of checkpoints) {
+  const spec = {
+    id: cpStage.id,
+    zone: cpStage.zone,
+    position: cpStage.position,
+    size: cpStage.size,
+    propTag: cpStage.propTag,
+    isSummit: cpStage.isSummit,
+    hasCheckpoint: true,
+    spawnOffset: cpStage.checkpoint?.spawnOffset,
+  };
+  const obstacles = getCheckpointObstacles(spec);
+  for (let partySize = 1; partySize <= PHYSICS.MAX_PARTY_SIZE; partySize++) {
+    const slots = computePartySpawnPositions(spec, partySize);
+    for (let i = 0; i < slots.length; i++) {
+      spawnAuditSlots++;
+      const s = slots[i];
+      const edgeM = getPlatformEdgeMargin(spec, s.x, s.z);
+      if (edgeM < worstEdgeMargin) worstEdgeMargin = edgeM;
+      if (edgeM < 0.24) {
+        console.error(
+          `FAIL (Spawn Edge): ${cpStage.checkpoint.id}(n=${partySize},slot=${i}) edgeMargin=${edgeM.toFixed(3)}m < 0.24m`
+        );
+        failures++;
+      }
+      for (const obs of obstacles) {
+        const om = getObstacleClearance(obs, s.x, s.z);
+        if (om < worstObsMargin) worstObsMargin = om;
+        if (om < 0.12) {
+          console.error(
+            `FAIL (Spawn Obstacle): ${cpStage.checkpoint.id}(n=${partySize},slot=${i}) overlaps ${obs.label} margin=${om.toFixed(3)}m < 0.12m`
+          );
+          failures++;
+        }
+      }
+      for (let j = i + 1; j < slots.length; j++) {
+        const sep = Math.hypot(s.x - slots[j].x, s.z - slots[j].z);
+        if (sep < worstPeerSep) worstPeerSep = sep;
+        if (sep < PHYSICS.PLAYER_RADIUS * 2.4) {
+          console.error(
+            `FAIL (Spawn Overlap): ${cpStage.checkpoint.id}(n=${partySize}) slots ${i}&${j} sep=${sep.toFixed(3)}m < ${(PHYSICS.PLAYER_RADIUS * 2.4).toFixed(3)}m`
+          );
+          failures++;
+        }
+      }
+      if (i > 0) {
+        const linkDist = Math.hypot(s.x - slots[i - 1].x, s.z - slots[i - 1].z);
+        if (linkDist > worstSpawnChainDist) worstSpawnChainDist = linkDist;
+        if (linkDist > PHYSICS.CHAIN_REST_LENGTH - 0.4) {
+          console.error(
+            `FAIL (Spawn Chain Tension): ${cpStage.checkpoint.id}(n=${partySize}) link ${i - 1}-${i}=${linkDist.toFixed(2)}m > rest-0.4`
+          );
+          failures++;
+        }
+      }
+    }
+  }
+}
+console.log(
+  `Spawn Clearance Audit (${checkpoints.length} checkpoints x 1..4 players = ${spawnAuditSlots} slots): ` +
+    `minObsMargin=${worstObsMargin.toFixed(3)}m | minEdgeMargin=${worstEdgeMargin.toFixed(3)}m | ` +
+    `minPeerSep=${worstPeerSep.toFixed(3)}m (req>=${(PHYSICS.PLAYER_RADIUS * 2.4).toFixed(3)}m, target>=${MIN_SPAWN_PEER_SEPARATION.toFixed(3)}m) | ` +
+    `maxSpawnLinkDist=${worstSpawnChainDist.toFixed(2)}m (rest=${PHYSICS.CHAIN_REST_LENGTH}m)`
+);
 
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
 console.log(`Core Mechanics (${types.size}, ZERO moving stones): ${[...types].join(', ')}`);

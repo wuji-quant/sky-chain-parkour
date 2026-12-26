@@ -602,8 +602,17 @@ export function ChunkFoliageEcosystem({
           s.propTag === 'ruin_arch' ||
           s.propTag === 'aqueduct_arch' ||
           s.propTag === 'snow_shrine';
-        const px = hasMonument || s.checkpoint ? x + w * 0.2 : x + (s.index % 2 === 0 ? -1 : 1) * w * 0.2;
-        const pz = hasMonument ? z + d * 0.16 : z - d * 0.16;
+        // Keep checkpoint spawn plazas completely clear of solid tree trunk colliders!
+        const px = s.checkpoint
+          ? x + w * 0.36
+          : hasMonument
+            ? x + w * 0.2
+            : x + (s.index % 2 === 0 ? -1 : 1) * w * 0.2;
+        const pz = s.checkpoint
+          ? z + d * 0.26
+          : hasMonument
+            ? z + d * 0.16
+            : z - d * 0.16;
         const sc = 0.68 + rand() * 0.2;
         const variant: StylizedTreeVariant =
           s.zone === 'tundra'

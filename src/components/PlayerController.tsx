@@ -26,10 +26,11 @@ import {
   sampleWindCannon,
   WindCannonSample,
 } from '../physics/courseMechanisms';
-import { findSafeClearancePosition, hasCapsuleClearance } from '../physics/clearanceCheck';
+import { findSafeClearancePosition, findSafeSpawnPosition, hasCapsuleClearance, hasFullCapsuleClearance } from '../physics/clearanceCheck';
+import { computePartySpawnPositions, getPlatformSafeInnerRadius } from '../physics/spawnSafety';
 import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
-import { CHECKPOINT_LIST, extractCheckpoints, getAllStagesForSession } from '../level/levelData';
+import { CHECKPOINT_LIST, extractCheckpoints, getAllStagesForSession, LEVEL_STAGES, LevelStage } from '../level/levelData';
 import { INITIAL_SPAWN, QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
 import {
   ChainStateSnapshot,
@@ -48,6 +49,38 @@ const MAX_P = PHYSICS.MAX_PARTY_SIZE;
 const POSE_TTL_MS = 750;
 const WINCH_TTL_MS = 350;
 const CHECKPOINTS_BY_ID = new Map(CHECKPOINT_LIST.map(cp => [cp.id, cp]));
+const STAGES_BY_ID = new Map<string, LevelStage>(LEVEL_STAGES.map(s => [s.id, s]));
+
+function toSpawnSpec(stage: LevelStage) {
+  return {
+    id: stage.id,
+    zone: stage.zone,
+    position: stage.position,
+    size: stage.size,
+    propTag: stage.propTag,
+    isSummit: stage.isSummit,
+    hasCheckpoint: Boolean(stage.checkpoint),
+    spawnOffset: stage.checkpoint?.spawnOffset,
+  };
+}
+
+function findStageNearTarget(target: readonly [number, number, number], checkpointId?: string): LevelStage | null {
+  if (checkpointId) {
+    const cp = CHECKPOINTS_BY_ID.get(checkpointId);
+    if (cp) return STAGES_BY_ID.get(cp.stageId) ?? null;
+  }
+  let best: LevelStage | null = null;
+  let bestDist = Infinity;
+  for (const s of LEVEL_STAGES) {
+    if (!s.checkpoint) continue;
+    const d = Math.hypot(s.position[0] - target[0], s.position[1] + 1.85 - target[1], s.position[2] - target[2]);
+    if (d < 6.0 && d < bestDist) {
+      bestDist = d;
+      best = s;
+    }
+  }
+  return best;
+}
 
 function acceptCheckpoint(id: string) {
   const cp = CHECKPOINTS_BY_ID.get(id);
@@ -145,6 +178,20 @@ declare global {
         bunnyHop: ReturnType<typeof simulateBunnyHopChain>;
         pass: boolean;
       };
+      getChainDebug: () => typeof runtimeRef.chainDebug & {
+        resetNonce: number;
+        peerDistances: number[];
+        segmentTensions: number[];
+        segmentEffLens: number[];
+      };
+      getPartyDebug: () => {
+        pos: [number, number, number];
+        vel: [number, number, number];
+        grounded: boolean;
+        ledgeState: string;
+        capsuleClear: boolean;
+        surfaceDeltaY: number | null;
+      }[];
     };
   }
 }
@@ -203,6 +250,7 @@ export function PlayerController() {
   const resetBarrierRef = useRef(-Infinity);
   const firstFrameRef = useRef(true);
   const pendingSpawnRef = useRef<string | null>(null);
+  const pendingMountWaitRef = useRef(0);
   const summitSoundRef = useRef(false);
 
   function clearInput() {
@@ -215,9 +263,11 @@ export function PlayerController() {
   function queueRespawn(id: string, elapsedMs: number) {
     if (elapsedMs <= lastResetRef.current) return;
     lastResetRef.current = elapsedMs;
-    // Let in-flight, pre-reset peer poses drain before reattaching the chain.
-    resetBarrierRef.current = performance.now() + 250;
+    // Block delayed pre-reset peer poses for 900ms & activate 1.0s chain grace window!
+    resetBarrierRef.current = performance.now() + 900;
+    runtimeRef.chainGraceUntilMs = performance.now() + PHYSICS.CHAIN_RESET_GRACE_SEC * 1000;
     pendingSpawnRef.current = id;
+    pendingMountWaitRef.current = 0;
     remoteSnapshotsRef.current.clear();
     remotePullsRef.current.clear();
     hostChainRef.current = null;
@@ -337,55 +387,102 @@ export function PlayerController() {
     }
   }, [partySize, rapier, world]);
 
-  const teleportParty = (target: [number, number, number]) => {
+  const teleportParty = (target: [number, number, number], checkpointId?: string): boolean => {
     const n = runtimeRef.partySize;
+    const stage = findStageNearTarget(target, checkpointId);
+    const platformTopY = stage ? stage.position[1] : Math.max(0, target[1] - 1.85);
+    const spawnCoords = stage
+      ? computePartySpawnPositions(toSpawnSpec(stage), n)
+      : Array.from({ length: n }, (_, i) => ({
+          x: target[0] + (n === 1 ? 0 : (i - (n - 1) * 0.5) * 1.15),
+          z: target[2] + (i % 2) * 0.35,
+          minObstacleMargin: 1,
+          edgeMargin: 1,
+        }));
+    const safePlatformBounds = stage
+      ? {
+          x: stage.position[0],
+          z: stage.position[2],
+          safeRadius: getPlatformSafeInnerRadius(toSpawnSpec(stage)),
+        }
+      : undefined;
+
+    let allSurfacesFound = true;
+    const placedPositions: { x: number; z: number }[] = [];
     for (let i = 0; i < n; i++) {
       const b = bodyRefs.current[i];
-      const offsetX = n === 1 ? 0 : (i - (n - 1) * 0.5) * 1.25;
-      const offsetZ = (i % 2) * 0.45;
-      const rawX = target[0] + offsetX;
-      const rawY = target[1];
-      const rawZ = target[2] + offsetZ;
+      const desired = spawnCoords[i];
+      const res = findSafeSpawnPosition(
+        rapier,
+        world,
+        desired.x,
+        platformTopY,
+        desired.z,
+        b,
+        _safePosTmp,
+        safePlatformBounds,
+        placedPositions
+      );
+      if (!res.foundSurface) allSurfacesFound = false;
 
-      const found = findSafeClearancePosition(rapier, world, rawX, rawY, rawZ, b, _safePosTmp);
-      const px = found ? _safePosTmp.x : rawX;
-      const py = found ? _safePosTmp.y : rawY;
-      const pz = found ? _safePosTmp.z : rawZ;
+      const px = _safePosTmp.x;
+      const py = _safePosTmp.y;
+      const pz = _safePosTmp.z;
+      placedPositions.push({ x: px, z: pz });
 
       if (b) {
         b.setTranslation({ x: px, y: py, z: pz }, true);
         b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        b.resetForces(true);
       }
       runtimeRef.party[i].pos.set(px, py, pz);
       runtimeRef.party[i].vel.set(0, 0, 0);
       runtimeRef.party[i].horizAccel = 0;
+      runtimeRef.party[i].turnRate = 0;
       runtimeRef.party[i].grounded = true;
       runtimeRef.party[i].dangling = false;
       runtimeRef.party[i].bracing = false;
+      runtimeRef.party[i].inUpdraft = false;
+      runtimeRef.party[i].inCrosswind = false;
       runtimeRef.party[i].ledgeState = 'none';
       runtimeRef.party[i].ledgeShimmyDir = 0;
       runtimeRef.party[i].mantleProgress = 0;
       runtimeRef.party[i].landImpactTimer = 0;
       runtimeRef.party[i].jumpLaunchTimer = 0;
+      runtimeRef.party[i].anim = 'idle';
       ledgeInfoRef.current[i] = null;
       ledgeCooldownRef.current[i] = 0;
       rimStepCooldownRef.current[i] = 0;
       coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
       jumpBufRef.current[i] = 0;
+      jumpCutRef.current[i] = false;
       detachRef.current[i] = 0;
       prevHorizSpdRef.current[i] = 0;
       groundNormalsRef.current[i].set(0, 1, 0);
       groundSlopeDegRef.current[i] = 0;
       prevGroundedRef.current[i] = true;
+      prevVyRef.current[i] = 0;
       aiControllers[i]?.reset();
     }
+
     for (let s = 0; s < MAX_P - 1; s++) {
       runtimeRef.segments[s].effectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
       runtimeRef.segments[s].tension = 0;
       runtimeRef.segments[s].winchingBy = null;
+      runtimeRef.segments[s].distance =
+        s + 1 < n ? runtimeRef.party[s].pos.distanceTo(runtimeRef.party[s + 1].pos) : 0;
     }
-    runtimeRef.focusAltitudeY = Math.max(0, target[1]);
-    settleFramesRef.current = onlineGame ? 0 : 4;
+    runtimeRef.chainResetNonce += 1;
+    runtimeRef.chainGraceUntilMs = performance.now() + PHYSICS.CHAIN_RESET_GRACE_SEC * 1000;
+    runtimeRef.activeWinching = false;
+    runtimeRef.anyDangling = false;
+    runtimeRef.hoistingBy = null;
+    runtimeRef.maxChainTension = 0;
+    runtimeRef.focusAltitudeY = Math.max(0, platformTopY);
+    clearInput();
+    settleFramesRef.current = onlineGame ? 2 : 4;
+    return allSurfacesFound;
   };
 
   useEffect(() => {
@@ -576,6 +673,45 @@ export function PlayerController() {
           bunnyHop.minMomentumRetention >= 0.96 &&
           bunnyHop.peakHeightDelta < 0.05;
         return { flat, slope35, bunnyHop, pass };
+      },
+      getChainDebug: () => {
+        const n = runtimeRef.partySize;
+        const peerDistances: number[] = [];
+        const segmentTensions: number[] = [];
+        const segmentEffLens: number[] = [];
+        for (let s = 0; s < Math.max(0, n - 1); s++) {
+          peerDistances.push(runtimeRef.party[s].pos.distanceTo(runtimeRef.party[s + 1].pos));
+          segmentTensions.push(runtimeRef.segments[s].tension);
+          segmentEffLens.push(runtimeRef.segments[s].effectiveLength);
+        }
+        return {
+          ...runtimeRef.chainDebug,
+          resetNonce: runtimeRef.chainResetNonce,
+          peerDistances,
+          segmentTensions,
+          segmentEffLens,
+        };
+      },
+      getPartyDebug: () => {
+        const n = runtimeRef.partySize;
+        const out = [];
+        for (let i = 0; i < n; i++) {
+          const m = runtimeRef.party[i];
+          const b = bodyRefs.current[i];
+          const clear = hasFullCapsuleClearance(rapier, world, m.pos.x, m.pos.y, m.pos.z, b);
+          const ray = getScratchRay(m.pos.x, m.pos.y + 1.5, m.pos.z, 0, -1, 0);
+          const hit = world.castRay(ray, 5.0, true, undefined, undefined, undefined, b ?? undefined, filterNonPartySolid);
+          const surfaceDeltaY = hit ? m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET - (m.pos.y + 1.5 - hit.timeOfImpact) : null;
+          out.push({
+            pos: [m.pos.x, m.pos.y, m.pos.z] as [number, number, number],
+            vel: [m.vel.x, m.vel.y, m.vel.z] as [number, number, number],
+            grounded: m.grounded,
+            ledgeState: m.ledgeState,
+            capsuleClear: clear,
+            surfaceDeltaY,
+          });
+        }
+        return out;
       },
     };
     return () => {
@@ -828,9 +964,33 @@ export function PlayerController() {
       if (pendingSpawnRef.current || (firstFrameRef.current && session.phase === 'playing' && !restoredSelfRef.current)) {
         const id = pendingSpawnRef.current ?? session.checkpointId;
         const cp = CHECKPOINTS_BY_ID.get(id);
-        teleportParty(session.casual && cp ? cp.spawnPos : INITIAL_SPAWN);
+        const targetPos: [number, number, number] = session.casual && cp ? cp.spawnPos : INITIAL_SPAWN;
+        const targetChunk = Math.max(0, Math.floor(Math.max(0, targetPos[1] - 1.85) / PHYSICS.CHUNK_HEIGHT));
+        if (Math.abs(targetChunk - store.activeChunkIdx) > 1) {
+          runtimeRef.activeChunkIdx = targetChunk;
+          useGameStore.setState({ activeChunkIdx: targetChunk, zone: getZoneForAltitude(Math.max(0, targetPos[1] - 1.85)) });
+          pendingMountWaitRef.current += 1;
+          for (let i = 0; i < n; i++) {
+            const b = bodyRefs.current[i];
+            if (b) {
+              b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+              b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+            }
+          }
+          firstFrameRef.current = false;
+          return;
+        }
+        const surfaceReady = teleportParty(targetPos, session.casual && cp ? cp.id : 'start');
+        if (!surfaceReady && pendingMountWaitRef.current < 15) {
+          pendingMountWaitRef.current += 1;
+          firstFrameRef.current = false;
+          return;
+        }
         if (pendingSpawnRef.current) store.showToast('全队已返回' + (session.casual && cp ? cp.label : '起点'));
         pendingSpawnRef.current = null;
+        pendingMountWaitRef.current = 0;
+        firstFrameRef.current = false;
+        return;
       }
       // An interrupted page may remount at altitude, before the corresponding
       // chunk has been rendered. Prime its colliders before resuming movement.
@@ -864,9 +1024,9 @@ export function PlayerController() {
 
     if (!isOnlineRoom && store.resetNonce !== handledResetNonceRef.current) {
       handledResetNonceRef.current = store.resetNonce;
-      const spawn =
-        store.hardResetRequested || !store.casualCheckpoints ? INITIAL_SPAWN : store.activeCheckpointPos;
-      teleportParty(spawn);
+      const isHard = store.hardResetRequested || !store.casualCheckpoints;
+      const spawn = isHard ? INITIAL_SPAWN : store.activeCheckpointPos;
+      teleportParty(spawn, isHard ? 'start' : store.activeCheckpointId);
       return;
     }
 
@@ -880,7 +1040,11 @@ export function PlayerController() {
     if ((!isOnlineRoom && store.pauseMenuOpen) || settleFramesRef.current > 0) {
       if (settleFramesRef.current > 0) settleFramesRef.current -= 1;
       for (let i = 0; i < n; i++) {
-        bodyRefs.current[i]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        const b = bodyRefs.current[i];
+        if (b) {
+          b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        }
       }
       return;
     }
@@ -1521,18 +1685,19 @@ export function PlayerController() {
       }
     }
 
-    // 4. Multi-Link Iterative PartyChain Constraint (100% SKIPPED in Solo mode!)
+    // 4. Multi-Link Iterative PartyChain Constraint (100% SKIPPED in Solo mode & paused during reset grace window!)
     let maxDist = 0;
     let maxTens = 0;
     let minEffLen: number = PHYSICS.CHAIN_MAX_LENGTH;
     let anyDang = false;
     let actWinch = false;
     let hoistBy: number | null = null;
+    const graceActive = nowPerf < runtimeRef.chainGraceUntilMs;
 
     let localTarget = -1;
     if (n > 1) {
       const leader = runtimeRef.party[leadIdx];
-      if (isOnlineRoom && _wantWinchArr[leadIdx] && leader.grounded) {
+      if (!graceActive && isOnlineRoom && _wantWinchArr[leadIdx] && leader.grounded) {
         // Select one neighboring rescue, preferring the lower dangling player.
         // No flat-ground pull and no network-supplied impulses.
         for (const i of [leadIdx - 1, leadIdx + 1]) {
@@ -1547,13 +1712,17 @@ export function PlayerController() {
       for (let i = 0; i < n; i++) {
         const m = runtimeRef.party[i];
         _chainInputsPool[i].grounded = m.grounded;
-        _chainInputsPool[i].wantWinch = _wantWinchArr[i];
+        _chainInputsPool[i].contactNormal = groundNormalsRef.current[i];
+        _chainInputsPool[i].wantWinch = graceActive ? false : _wantWinchArr[i];
       }
       const host = hostChainRef.current;
       const fromHost = host && nowPerf - host.receivedAt <= WINCH_TTL_MS ? host.snapshot.segments : [];
       const chainRes = solvePartyChainConstraints(
-        _chainInputsPool.slice(0, n), runtimeRef.segments, delta,
+        _chainInputsPool.slice(0, n),
+        runtimeRef.segments,
+        delta,
         isOnlineRoom && store.roomMode !== 'host' ? fromHost : undefined,
+        graceActive
       );
       maxDist = chainRes.maxDistance;
       maxTens = chainRes.maxTension;
@@ -1571,11 +1740,33 @@ export function PlayerController() {
           continue;
         }
         if (m.ledgeState === 'none') {
-          m.vel.add(chainRes.deltaVels[i]);
+          const dv = chainRes.deltaVels[i];
+          // Wall-normal anti-penetration guard: never let chain tension slam a player sideways into a pillar/wall!
+          const dvH = Math.hypot(dv.x, dv.z);
+          if (dvH > 0.05) {
+            const wRay = getScratchRay(m.pos.x, m.pos.y - 0.1, m.pos.z, dv.x / dvH, 0, dv.z / dvH);
+            const wHit = world.castRayAndGetNormal(
+              wRay,
+              PHYSICS.PLAYER_RADIUS + 0.14,
+              true,
+              undefined,
+              undefined,
+              undefined,
+              b,
+              filterNonPartySolid
+            );
+            if (wHit && wHit.normal && wHit.normal.y < 0.45) {
+              const into = dv.x * wHit.normal.x + dv.z * wHit.normal.z;
+              if (into < 0) {
+                dv.x -= wHit.normal.x * into;
+                dv.z -= wHit.normal.z * into;
+              }
+            }
+          }
+          m.vel.add(dv);
           const fix = chainRes.posFixes[i];
           if (fix) {
-            // Anti-clipping ShapeCast check before applying hard chain snap!
-            if (hasCapsuleClearance(rapier, world, fix.x, fix.y, fix.z, b)) {
+            if (hasFullCapsuleClearance(rapier, world, fix.x, fix.y, fix.z, b)) {
               b.setTranslation({ x: fix.x, y: fix.y, z: fix.z }, true);
               m.pos.copy(fix);
             } else if (findSafeClearancePosition(rapier, world, fix.x, fix.y, fix.z, b, _safePosTmp)) {
@@ -1714,7 +1905,7 @@ export function PlayerController() {
     if (isOnlineRoom && lead.pos.y < PHYSICS.VOID_RESET_Y) return;
     if (!isOnlineRoom && (allBelowVoid || anyDeepFall)) {
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
-      teleportParty(spawn);
+      teleportParty(spawn, store.casualCheckpoints ? store.activeCheckpointId : 'start');
       store.showToast(
         store.casualCheckpoints
           ? `坠入云海，已返回 ${store.activeCheckpointLabel}`
@@ -1776,6 +1967,17 @@ export function PlayerController() {
     }
   });
 
+  const initialSlots = useMemo(() => {
+    const startStage = STAGES_BY_ID.get('S01');
+    if (startStage) return computePartySpawnPositions(toSpawnSpec(startStage), partySize);
+    return Array.from({ length: partySize }, (_, i) => ({
+      x: INITIAL_SPAWN[0] + (i - (partySize - 1) * 0.5) * 1.15,
+      z: INITIAL_SPAWN[2] + (i % 2) * 0.35,
+      minObstacleMargin: 1,
+      edgeMargin: 1,
+    }));
+  }, [partySize]);
+
   return (
     <group name="party-rigidbodies">
       {Array.from({ length: partySize }, (_, idx) => (
@@ -1786,7 +1988,11 @@ export function PlayerController() {
           }}
           type="dynamic"
           ccd
-          position={[INITIAL_SPAWN[0] + (idx - (onlineGame ? (partySize - 1) / 2 : 0.5)) * 1.4, INITIAL_SPAWN[1], INITIAL_SPAWN[2] + (idx % 2) * 0.4]}
+          position={[
+            initialSlots[idx]?.x ?? INITIAL_SPAWN[0],
+            PHYSICS.PLAYER_HALF_HEIGHT + PHYSICS.PLAYER_RADIUS + PHYSICS.SPAWN_SAFETY_CLEARANCE,
+            initialSlots[idx]?.z ?? INITIAL_SPAWN[2],
+          ]}
           lockRotations
           gravityScale={0}
           linearDamping={0}

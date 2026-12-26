@@ -1,9 +1,11 @@
+import * as THREE from 'three';
 import {
   simulateRampRunAndJump,
   simulateBunnyHopChain,
   projectVelocityOntoSlope,
   computeBallisticReachAtDy,
 } from '../src/physics/slopePhysics.ts';
+import { solvePartyChainConstraints } from '../src/physics/chainConstraint.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 
 console.log('=== Sky Chain Parkour v9 Non-Circular Boost-Ramp, Slope, Bunny-Hop & Cylindrical Mantle Physics Verification ===');
@@ -88,6 +90,131 @@ if (PHYSICS.RIM_STEP_MAX_HEIGHT < PHYSICS.LEDGE_MIN_HEIGHT) {
 if (PHYSICS.MANTLE_FAST_DURATION < 0.17 || PHYSICS.MANTLE_HIGH_DURATION > 0.27) {
   failures.push(`Mantle duration out of snappy 0.18–0.26s flow range!`);
 }
+
+// === Chain Dynamics, Anti-Penetration & Reset Grace Window Checks ===
+function makeSegs() {
+  return Array.from({ length: PHYSICS.MAX_PARTY_SIZE - 1 }, (_, i) => ({
+    fromId: i,
+    toId: i + 1,
+    distance: 0,
+    effectiveLength: PHYSICS.CHAIN_MAX_LENGTH,
+    tension: 0,
+    winchingBy: null,
+  }));
+}
+
+// 1. Slack zone (dist <= CHAIN_REST_LENGTH): strictly ZERO pull/drag
+{
+  const segs = makeSegs();
+  const res = solvePartyChainConstraints(
+    [
+      { pos: new THREE.Vector3(0, 1, 0), vel: new THREE.Vector3(8, 0, 0), grounded: true, wantWinch: false },
+      { pos: new THREE.Vector3(PHYSICS.CHAIN_REST_LENGTH - 0.05, 1, 0), vel: new THREE.Vector3(-4, 0, 0), grounded: true, wantWinch: false },
+    ],
+    segs,
+    1 / 60
+  );
+  if (res.deltaVels[0].length() > 1e-6 || res.deltaVels[1].length() > 1e-6 || res.maxTension > 1e-6) {
+    failures.push(`Chain slack zone must have zero drag! dv=${res.deltaVels[0].length()}, tension=${res.maxTension}`);
+  }
+}
+
+// 2. Contact-normal anti-penetration: grounded player pulled DOWN toward dangling teammate gets ZERO downward dv!
+{
+  const segs = makeSegs();
+  const res = solvePartyChainConstraints(
+    [
+      {
+        pos: new THREE.Vector3(0, 1.0, 0),
+        vel: new THREE.Vector3(0, 0, 0),
+        grounded: true,
+        contactNormal: new THREE.Vector3(0, 1, 0),
+        wantWinch: false,
+      },
+      {
+        pos: new THREE.Vector3(1.0, -4.6, 0),
+        vel: new THREE.Vector3(0, -12, 0),
+        grounded: false,
+        wantWinch: false,
+      },
+    ],
+    segs,
+    1 / 60
+  );
+  if (res.deltaVels[0].y < -1e-6) {
+    failures.push(`Chain pulled grounded anchor INTO floor: dv.y=${res.deltaVels[0].y.toFixed(4)}`);
+  }
+  if (res.deltaVels[1].y <= 0.1) {
+    failures.push(`Chain failed to arrest falling teammate: dv.y=${res.deltaVels[1].y.toFixed(4)}`);
+  }
+  if (
+    res.deltaVels[0].length() > PHYSICS.CHAIN_MAX_IMPULSE_PER_FRAME + 1e-5 ||
+    res.deltaVels[1].length() > PHYSICS.CHAIN_MAX_IMPULSE_PER_FRAME + 1e-5
+  ) {
+    failures.push(`Chain exceeded single-frame impulse cap ${PHYSICS.CHAIN_MAX_IMPULSE_PER_FRAME}`);
+  }
+}
+
+// 3. Extreme stretch impulse clamp & smooth elastic ramp monotonicity
+{
+  const segsElastic = makeSegs();
+  const rMid = solvePartyChainConstraints(
+    [
+      { pos: new THREE.Vector3(0, 1, 0), vel: new THREE.Vector3(0, 0, 0), grounded: false, wantWinch: false },
+      { pos: new THREE.Vector3(4.3, 1, 0), vel: new THREE.Vector3(4, 0, 0), grounded: false, wantWinch: false },
+    ],
+    segsElastic,
+    1 / 60
+  );
+  const segsTaut = makeSegs();
+  const rTaut = solvePartyChainConstraints(
+    [
+      { pos: new THREE.Vector3(0, 1, 0), vel: new THREE.Vector3(0, 0, 0), grounded: false, wantWinch: false },
+      { pos: new THREE.Vector3(8.5, 1, 0), vel: new THREE.Vector3(25, 0, 0), grounded: false, wantWinch: false },
+    ],
+    segsTaut,
+    1 / 60
+  );
+  if (!(rMid.maxTension > 0 && rMid.maxTension < rTaut.maxTension)) {
+    failures.push(`Chain elastic tension not monotonic: mid=${rMid.maxTension}, taut=${rTaut.maxTension}`);
+  }
+  if (rTaut.deltaVels[1].length() > PHYSICS.CHAIN_MAX_IMPULSE_PER_FRAME + 1e-5) {
+    failures.push(`Extreme stretch impulse leaked past cap: ${rTaut.deltaVels[1].length()}`);
+  }
+  if (rTaut.posFixes[1] && Math.abs(rTaut.posFixes[1].x - 8.5) > 0.25) {
+    failures.push(`Hard clamp teleported player too far in one frame: dx=${Math.abs(rTaut.posFixes[1].x - 8.5)}`);
+  }
+}
+
+// 4. Reset grace window completely pauses tension & impulses even when peers are separated
+{
+  const segs = makeSegs();
+  const rGrace = solvePartyChainConstraints(
+    [
+      { pos: new THREE.Vector3(0, 1, 0), vel: new THREE.Vector3(0, 0, 0), grounded: true, wantWinch: true },
+      { pos: new THREE.Vector3(0, -18, 0), vel: new THREE.Vector3(0, -25, 0), grounded: false, wantWinch: false },
+    ],
+    segs,
+    1 / 60,
+    undefined,
+    true
+  );
+  if (
+    rGrace.deltaVels[0].length() > 1e-6 ||
+    rGrace.deltaVels[1].length() > 1e-6 ||
+    rGrace.posFixes[0] !== null ||
+    rGrace.posFixes[1] !== null ||
+    rGrace.activeWinching ||
+    rGrace.maxTension !== 0
+  ) {
+    failures.push('Chain grace window failed to suppress forces/posFixes/winch!');
+  }
+}
+
+console.log(
+  `Chain Dynamics Audit | Slack=0 drag | Rest=${PHYSICS.CHAIN_REST_LENGTH}m Max=${PHYSICS.CHAIN_MAX_LENGTH}m Hard=${PHYSICS.CHAIN_HARD_LIMIT}m | ` +
+    `MaxImpulse=${PHYSICS.CHAIN_MAX_IMPULSE_PER_FRAME} m/s | Grace=${PHYSICS.CHAIN_RESET_GRACE_SEC}s | FloorNormalGuard=PASS`
+);
 
 if (failures.length > 0) {
   console.error('PHYSICS VERIFICATION FAILED:');

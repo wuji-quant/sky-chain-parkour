@@ -210,6 +210,15 @@ export const runtimeRef = {
   anyLedgeHang: false,
   activeWinching: false,
   hoistingBy: null as PlayerId | null,
+  chainResetNonce: 0,
+  chainGraceUntilMs: 0,
+  chainDebug: {
+    embeddedNodesAfterSolve: 0,
+    minClearance: 1.0,
+    maxPathRatio: 1.0,
+    snagEscapes: 0,
+    graceActive: false,
+  },
   focusAltitudeY: 0,
   dustQueue: [] as DustBurstEvent[],
   cameraYaw: 0,
@@ -742,6 +751,13 @@ export function clearPartyForMenu() {
   runtimeRef.maxChainDistance = runtimeRef.maxChainTension = 0;
   runtimeRef.chainEffectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
   runtimeRef.hoistingBy = null;
+  runtimeRef.chainResetNonce += 1;
+  runtimeRef.chainGraceUntilMs = 0;
+  runtimeRef.chainDebug.embeddedNodesAfterSolve = 0;
+  runtimeRef.chainDebug.minClearance = 1.0;
+  runtimeRef.chainDebug.maxPathRatio = 1.0;
+  runtimeRef.chainDebug.snagEscapes = 0;
+  runtimeRef.chainDebug.graceActive = false;
   runtimeRef.dustQueue.length=0;
   resetRequestedAt = -Infinity;
 }

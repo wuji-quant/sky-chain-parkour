@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useGLTF } from '@react-three/drei';
+import { Html, useGLTF } from '@react-three/drei';
+import { getSession } from '../network/syncProtocol';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PHYSICS } from '../physics/constants';
@@ -40,6 +41,9 @@ interface CharacterAvatarProps {
  *   Spring-Bone cloth cape (`SoftCapeController`) attached directly to the `Chest` bone!
  */
 export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
+  const session = getSession();
+  const peer = session?.phase==='playing' && session.slot!==memberIndex
+    ? session.members.find(m=>m.slot===memberIndex) : null;
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
   const { scene } = useGLTF('/assets/models/adventurer_rigged.glb', DRACO_PATH);
@@ -201,6 +205,9 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   return (
     <group ref={rootRef}>
       <primitive object={rigRoot} />
+      {peer && <Html center position={[0,2.04,0]} zIndexRange={[6,1]} style={{pointerEvents:'none'}}>
+        <div className="peer-tag" style={{color:pal.rim}}>#{peer.slot+1}　{peer.name}</div>
+      </Html>}
     </group>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import {
   CapsuleCollider,
@@ -32,7 +32,12 @@ import { CompanionAIController } from '../physics/companionAI';
 import { CHECKPOINT_LIST, extractCheckpoints, getAllStagesForSession } from '../level/levelData';
 import { INITIAL_SPAWN, QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
 import {
+  ChainStateSnapshot,
+  gameRunning,
+  gameSeconds,
+  getSession,
   networkTransport,
+  onlineGame,
   PlayerAnimState,
   PlayerStateSnapshot,
   PullEventPacket,
@@ -40,6 +45,18 @@ import {
 import { soundEngine } from '../audio/soundEngine';
 
 const MAX_P = PHYSICS.MAX_PARTY_SIZE;
+const POSE_TTL_MS = 750;
+const WINCH_TTL_MS = 350;
+const CHECKPOINTS_BY_ID = new Map(CHECKPOINT_LIST.map(cp => [cp.id, cp]));
+
+function acceptCheckpoint(id: string) {
+  const cp = CHECKPOINTS_BY_ID.get(id);
+  const store = useGameStore.getState();
+  if (!cp || store.activeCheckpointId === id || id === 'summit') return;
+  store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
+  if (id !== 'start') soundEngine.playCheckpointChime();
+}
+
 
 // Module-level zero-GC scratch pool (ZERO heap allocations inside 60Hz useFrame!)
 const _forward = new THREE.Vector3();
@@ -135,12 +152,13 @@ declare global {
 export function PlayerController() {
   const { rapier, world } = useRapier();
   const partySize = useGameStore((s) => s.partySize);
+  const multiplayer = useRef(onlineGame).current;
   const muted = useGameStore((s) => s.muted);
 
   const bodyRefs = useRef<(RapierRigidBody | null)[]>([null, null, null, null]);
-  const aiControllersRef = useRef<CompanionAIController[]>(
-    Array.from({ length: MAX_P }, () => new CompanionAIController())
-  );
+  const aiControllers = useMemo(() => multiplayer
+    ? []
+    : Array.from({ length: MAX_P }, () => new CompanionAIController()), [multiplayer]);
 
   // Reusable Rapier Ray pool (ZERO `new rapier.Ray` inside useFrame!)
   const rayRef = useRef<RAPIER.Ray | null>(null);
@@ -178,71 +196,88 @@ export function PlayerController() {
   const settleFramesRef = useRef(0);
   const remoteSnapshotsRef = useRef<Map<number, { snapshot: PlayerStateSnapshot; receivedAt: number }>>(new Map());
   const remotePullsRef = useRef<Map<number, { event: PullEventPacket; receivedAt: number }>>(new Map());
-  const prevLocalWinchingRef = useRef(false);
+  const lastPullTargetRef = useRef(-1);
+  const hostChainRef = useRef<{ snapshot: ChainStateSnapshot; receivedAt: number } | null>(null);
+  const restoredSelfRef = useRef<PlayerStateSnapshot | null>(null);
+  const lastResetRef = useRef(getSession()?.lastResetMs ?? -1);
+  const resetBarrierRef = useRef(-Infinity);
+  const firstFrameRef = useRef(true);
+  const pendingSpawnRef = useRef<string | null>(null);
+  const summitSoundRef = useRef(false);
+
+  function clearInput() {
+    keysRef.current.clear();
+    rmbHeldRef.current = false;
+    jumpBufRef.current.fill(0);
+    jumpCutRef.current.fill(false);
+  }
+
+  function queueRespawn(id: string, elapsedMs: number) {
+    if (elapsedMs <= lastResetRef.current) return;
+    lastResetRef.current = elapsedMs;
+    // Let in-flight, pre-reset peer poses drain before reattaching the chain.
+    resetBarrierRef.current = performance.now() + 250;
+    pendingSpawnRef.current = id;
+    remoteSnapshotsRef.current.clear();
+    remotePullsRef.current.clear();
+    hostChainRef.current = null;
+    restoredSelfRef.current = null;
+    lastPullTargetRef.current = -1;
+    runtimeRef.crumbleStarts.clear();
+    for (const cr of runtimeRef.crumblePlatforms.values()) cr.requestedAt = undefined;
+    clearInput();
+  }
 
   useEffect(() => {
     soundEngine.setMuted(muted);
   }, [muted]);
 
-  // Subscribe to WebSocketRoomTransport / LocalLoopbackTransport room roster, peer states, pull & level events
   useEffect(() => {
-    const unsubRoom = networkTransport.subscribeRoomState((room) => {
-      useGameStore.getState().syncRoomNetworkState(room);
-      // Clean stale snapshots for slots that left the room
-      const activeSet = new Set(room.onlineSlots);
-      for (const slot of remoteSnapshotsRef.current.keys()) {
-        if (!activeSet.has(slot)) {
-          remoteSnapshotsRef.current.delete(slot);
-        }
-      }
-    });
-
-    const unsubNet = networkTransport.subscribe((envelope) => {
+    if (!onlineGame) return;
+    return networkTransport.subscribe((envelope) => {
+      const session = getSession();
+      if (!session) return;
+      const receivedAt = performance.now();
+      const restoringSelf = envelope.kind === 'player' && envelope.payload.id === session.slot;
+      if (receivedAt < resetBarrierRef.current && !restoringSelf && envelope.kind !== 'event') return;
       if (envelope.kind === 'player') {
-        if (runtimeRef.remoteSlots.has(envelope.payload.id)) {
-          remoteSnapshotsRef.current.set(envelope.payload.id, {
-            snapshot: envelope.payload,
-            receivedAt: performance.now(),
-          });
+        const snapshot = envelope.payload;
+        // The server returns our own pose only when restoring a seat.
+        if (snapshot.id === session.slot) restoredSelfRef.current = snapshot;
+        else remoteSnapshotsRef.current.set(snapshot.id, { snapshot, receivedAt });
+      } else if (envelope.kind === 'chain') {
+        const snapshot = envelope.payload;
+        if (session.slot !== session.hostSlot && snapshot.partySize === session.members.length) {
+          hostChainRef.current = { snapshot, receivedAt };
         }
       } else if (envelope.kind === 'pull') {
-        if (runtimeRef.remoteSlots.has(envelope.payload.fromSlot)) {
-          remotePullsRef.current.set(envelope.payload.fromSlot, {
-            event: envelope.payload,
-            receivedAt: performance.now(),
-          });
+        const event = envelope.payload;
+        if (session.slot === session.hostSlot && event.fromSlot !== session.slot) {
+          remotePullsRef.current.set(event.fromSlot, { event, receivedAt });
         }
       } else if (envelope.kind === 'event') {
         const ev = envelope.payload;
-        if (ev.type === 'crumble_trigger' && ev.platformId) {
-          const cr = runtimeRef.crumblePlatforms.get(ev.platformId);
-          if (cr && cr.state === 'solid') {
-            cr.state = 'shaking';
-            cr.timer = 0;
+        switch (ev.type) {
+          case 'crumble_trigger': {
+            if (!ev.platformId || ev.elapsedMs === undefined || ev.elapsedMs < lastResetRef.current) break;
+            const beganAt = ev.elapsedMs / 1000;
+            const old = runtimeRef.crumbleStarts.get(ev.platformId);
+            if (old === undefined || beganAt > old) runtimeRef.crumbleStarts.set(ev.platformId, beganAt);
+            break;
           }
-        } else if (ev.type === 'checkpoint_activate' && ev.checkpointId) {
-          const cp = CHECKPOINT_LIST.find((c) => c.id === ev.checkpointId);
-          if (cp) {
-            const st = useGameStore.getState();
-            if (st.activeCheckpointId !== cp.id) {
-              st.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
-              soundEngine.playCheckpointChime();
-            }
-          }
-        } else if (ev.type === 'summit_reached') {
-          const st = useGameStore.getState();
-          if (!st.summitReached) {
-            st.markSummit();
-            soundEngine.playSummitFanfare();
-          }
+          case 'checkpoint_activate':
+            if (ev.checkpointId) acceptCheckpoint(ev.checkpointId);
+            break;
+          case 'respawn':
+            queueRespawn(ev.checkpointId ?? session.checkpointId, ev.elapsedMs ?? session.lastResetMs);
+            break;
+          case 'summit_reached':
+            if (!summitSoundRef.current) soundEngine.playSummitFanfare();
+            summitSoundRef.current = true;
+            break;
         }
       }
     });
-
-    return () => {
-      unsubRoom();
-      unsubNet();
-    };
   }, []);
 
   const getScratchRay = (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): RAPIER.Ray => {
@@ -265,6 +300,7 @@ export function PlayerController() {
     const prev = prevPartySizeRef.current;
     prevPartySizeRef.current = partySize;
 
+    if (onlineGame) return;
     if (partySize > prev) {
       const timer = window.setTimeout(() => {
         for (let idx = prev; idx < partySize; idx++) {
@@ -285,16 +321,11 @@ export function PlayerController() {
           runtimeRef.party[idx].pos.copy(_safePosTmp);
           runtimeRef.party[idx].vel.set(0, 0, 0);
           runtimeRef.party[idx].body = b;
-          aiControllersRef.current[idx].reset();
+          aiControllers[idx].reset();
           if (idx > 0) {
             runtimeRef.segments[idx - 1].effectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
           }
         }
-        networkTransport.sendLevelEvent({
-          tick: runtimeRef.tick,
-          type: 'party_resize',
-          partySize,
-        });
       }, 45);
       return () => window.clearTimeout(timer);
     } else if (partySize < prev) {
@@ -346,7 +377,7 @@ export function PlayerController() {
       groundNormalsRef.current[i].set(0, 1, 0);
       groundSlopeDegRef.current[i] = 0;
       prevGroundedRef.current[i] = true;
-      aiControllersRef.current[i].reset();
+      aiControllers[i]?.reset();
     }
     for (let s = 0; s < MAX_P - 1; s++) {
       runtimeRef.segments[s].effectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
@@ -354,7 +385,7 @@ export function PlayerController() {
       runtimeRef.segments[s].winchingBy = null;
     }
     runtimeRef.focusAltitudeY = Math.max(0, target[1]);
-    settleFramesRef.current = 4;
+    settleFramesRef.current = onlineGame ? 0 : 4;
   };
 
   useEffect(() => {
@@ -362,6 +393,7 @@ export function PlayerController() {
 
     const onMouseDown = (e: MouseEvent) => {
       soundEngine.unlock();
+      if (useGameStore.getState().pauseMenuOpen || (onlineGame && !gameRunning())) return;
       if (e.button === 2) rmbHeldRef.current = true;
     };
 
@@ -382,7 +414,8 @@ export function PlayerController() {
         return;
       }
 
-      if (code === 'Tab') {
+      if (onlineGame && !gameRunning()) return;
+      if (code === 'Tab' && !onlineGame) {
         e.preventDefault();
         useGameStore.getState().toggleControlMode();
         return;
@@ -394,6 +427,7 @@ export function PlayerController() {
         return;
       }
 
+      if (useGameStore.getState().pauseMenuOpen) return;
       if (
         code === 'Space' ||
         code === 'ArrowUp' ||
@@ -410,7 +444,7 @@ export function PlayerController() {
         if (code === 'Space') {
           jumpBufRef.current[leadIdx] = PHYSICS.JUMP_BUFFER_TIME;
         }
-        if (code === 'Enter' || code === 'ShiftRight' || code === 'Numpad0') {
+        if (!onlineGame && (code === 'Enter' || code === 'ShiftRight' || code === 'Numpad0')) {
           const p2Idx = leadIdx === 0 ? 1 : 0;
           if (p2Idx < s.partySize) {
             jumpBufRef.current[p2Idx] = PHYSICS.JUMP_BUFFER_TIME;
@@ -423,7 +457,7 @@ export function PlayerController() {
         if (code === 'KeyH') s.toggleHelp();
         if (code === 'KeyM') s.toggleMuted();
 
-        if (code.startsWith('Digit') && s.casualCheckpoints) {
+        if (!onlineGame && code.startsWith('Digit') && s.casualCheckpoints) {
           const digit = Number.parseInt(code.slice(5), 10);
           const biomeIds = [
             'start',
@@ -449,17 +483,15 @@ export function PlayerController() {
       keysRef.current.delete(e.code);
       const s = useGameStore.getState();
       const leadIdx = Math.min(s.activeLeadIndex, s.partySize - 1);
+      if (s.pauseMenuOpen || (onlineGame && !gameRunning())) return;
       if (e.code === 'Space') jumpCutRef.current[leadIdx] = true;
-      if (e.code === 'Enter' || e.code === 'ShiftRight' || e.code === 'Numpad0') {
+      if (!onlineGame && (e.code === 'Enter' || e.code === 'ShiftRight' || e.code === 'Numpad0')) {
         const p2Idx = leadIdx === 0 ? 1 : 0;
         if (p2Idx < s.partySize) jumpCutRef.current[p2Idx] = true;
       }
     };
 
-    const onBlur = () => {
-      keysRef.current.clear();
-      rmbHeldRef.current = false;
-    };
+    const onBlur = clearInput;
 
     window.addEventListener('pointerdown', unlockAudio);
     window.addEventListener('mousedown', onMouseDown);
@@ -519,6 +551,7 @@ export function PlayerController() {
       setQualityTier: (tier) => useGameStore.getState().setQualityTier(tier),
       togglePerfOverlay: () => useGameStore.getState().togglePerfOverlay(),
       warpToCheckpoint: (id: string) => {
+        if (onlineGame) return false;
         const cp = CHECKPOINT_LIST.find((c) => c.id === id);
         if (!cp) return false;
         useGameStore.getState().requestWarp(cp.spawnPos, cp.label, cp.id);
@@ -744,6 +777,13 @@ export function PlayerController() {
       const withinZ = Math.abs(pos.z - cr.center.z) <= cr.halfSize.z + 0.32;
       const withinY = Math.abs(footY - cr.center.y) <= 0.5;
       if (withinX && withinZ && withinY) {
+        if (onlineGame) {
+          const now = gameSeconds();
+          if (runtimeRef.crumbleStarts.has(cr.id) || now - (cr.requestedAt ?? -Infinity) < 1) continue;
+          cr.requestedAt = now;
+          networkTransport.sendLevelEvent({ tick: runtimeRef.tick, type: 'crumble_trigger', platformId: cr.id });
+          continue;
+        }
         cr.state = 'shaking';
         cr.timer = 0;
       }
@@ -769,27 +809,75 @@ export function PlayerController() {
       _partyHandles.add(b.handle);
     }
 
-    if (store.resetNonce !== handledResetNonceRef.current) {
+    const leadIdx = Math.min(store.activeLeadIndex, n - 1);
+    // A session change can race the final frame before the canvas unmounts.
+    if (multiplayer !== onlineGame) return;
+    const isOnlineRoom = multiplayer;
+    if (isOnlineRoom) {
+      const session = getSession();
+      if (!session || session.slot !== leadIdx || n !== session.members.length) return;
+      const running = gameRunning();
+      if (!running || store.pauseMenuOpen) clearInput();
+      if (!running) {
+        remotePullsRef.current.clear();
+        hostChainRef.current = null;
+      }
+      runtimeRef.elapsedSec = gameSeconds();
+      if (session.checkpointId !== store.activeCheckpointId) acceptCheckpoint(session.checkpointId);
+      if (session.lastResetMs > lastResetRef.current) queueRespawn(session.checkpointId, session.lastResetMs);
+      if (pendingSpawnRef.current || (firstFrameRef.current && session.phase === 'playing' && !restoredSelfRef.current)) {
+        const id = pendingSpawnRef.current ?? session.checkpointId;
+        const cp = CHECKPOINTS_BY_ID.get(id);
+        teleportParty(session.casual && cp ? cp.spawnPos : INITIAL_SPAWN);
+        if (pendingSpawnRef.current) store.showToast('全队已返回' + (session.casual && cp ? cp.label : '起点'));
+        pendingSpawnRef.current = null;
+      }
+      // An interrupted page may remount at altitude, before the corresponding
+      // chunk has been rendered. Prime its colliders before resuming movement.
+      const restored = restoredSelfRef.current;
+      if (restored) {
+        restoredSelfRef.current = null;
+        const m = runtimeRef.party[leadIdx];
+        const b = bodyRefs.current[leadIdx]!;
+        b.setTranslation(restored.position, true);
+        b.setLinvel(restored.velocity, true);
+        m.pos.copy(restored.position);
+        m.vel.copy(restored.velocity);
+        m.yaw = restored.yaw;
+        m.grounded = restored.grounded;
+        if (restored.animState !== 'ledge_hang' && restored.animState !== 'ledge_mantle') {
+          m.ledgeState = 'none';
+          ledgeInfoRef.current[leadIdx] = null;
+        }
+        m.anim = restored.animState;
+        runtimeRef.tick = Math.max(runtimeRef.tick, restored.tick);
+      }
+      const y = runtimeRef.party[leadIdx].pos.y;
+      const chunk = Math.max(0, Math.floor(y / PHYSICS.CHUNK_HEIGHT));
+      if ((firstFrameRef.current || restored || Math.abs(chunk - store.activeChunkIdx) > 1) && chunk !== store.activeChunkIdx) {
+        runtimeRef.activeChunkIdx = chunk;
+        useGameStore.setState({ activeChunkIdx: chunk, zone: getZoneForAltitude(y) });
+      }
+      firstFrameRef.current = false;
+      if (!running) return;
+    }
+
+    if (!isOnlineRoom && store.resetNonce !== handledResetNonceRef.current) {
       handledResetNonceRef.current = store.resetNonce;
       const spawn =
         store.hardResetRequested || !store.casualCheckpoints ? INITIAL_SPAWN : store.activeCheckpointPos;
       teleportParty(spawn);
-      networkTransport.sendLevelEvent({
-        tick: runtimeRef.tick,
-        type: 'respawn',
-        checkpointId: store.activeCheckpointId,
-      });
       return;
     }
 
-    if (store.warpTarget) {
+    if (!isOnlineRoom && store.warpTarget) {
       const target = store.warpTarget;
       store.consumeWarp();
       teleportParty(target);
       return;
     }
 
-    if (store.pauseMenuOpen || settleFramesRef.current > 0) {
+    if ((!isOnlineRoom && store.pauseMenuOpen) || settleFramesRef.current > 0) {
       if (settleFramesRef.current > 0) settleFramesRef.current -= 1;
       for (let i = 0; i < n; i++) {
         bodyRefs.current[i]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -799,25 +887,30 @@ export function PlayerController() {
 
     runtimeRef.tick += 1;
 
-    const leadIdx = Math.min(store.activeLeadIndex, n - 1);
-    const isOnlineRoom = store.roomStatus === 'connected';
-    const remoteSlots = runtimeRef.remoteSlots;
     const localP2Idx = !isOnlineRoom && store.controlMode === 'local' && n >= 2 ? (leadIdx === 0 ? 1 : 0) : -1;
     const camYaw = runtimeRef.cameraYaw;
     _forward.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
     _right.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
     const keys = keysRef.current;
+    // BouncyMushroomProp samples the local render clock for its squash animation.
     const nowSec = state.clock.elapsedTime;
     const nowPerf = performance.now();
 
     for (let i = 0; i < MAX_P; i++) {
       _justJumped[i] = false;
       _wantWinchArr[i] = false;
+      _chainInputsPool[i].stale = false;
+      _chainInputsPool[i].winchTarget = undefined;
     }
 
     for (let i = 0; i < n; i++) {
       const b = bodyRefs.current[i]!;
       const m = runtimeRef.party[i];
+      if (isOnlineRoom && i !== leadIdx) {
+        const entry = remoteSnapshotsRef.current.get(i);
+        _chainInputsPool[i].stale = !entry || nowPerf - entry.receivedAt > POSE_TTL_MS;
+        continue;
+      }
       const t = b.translation();
       const v = b.linvel();
       m.pos.set(t.x, t.y, t.z);
@@ -907,7 +1000,14 @@ export function PlayerController() {
       const b = bodyRefs.current[i]!;
 
       // Remote human peer driven by live WebSocket snapshots (smoothly interpolated into physics + chain!)
-      if (isOnlineRoom && remoteSlots.has(i)) {
+      if (isOnlineRoom && i !== leadIdx) {
+        if (_chainInputsPool[i].stale) {
+          m.vel.set(0, 0, 0);
+          m.bracing = false;
+          m.grounded = false;
+          m.anim = 'idle';
+          continue;
+        }
         const remoteEntry = remoteSnapshotsRef.current.get(i);
         if (remoteEntry) {
           const snap = remoteEntry.snapshot;
@@ -939,7 +1039,11 @@ export function PlayerController() {
           m.grounded = snap.grounded;
           m.bracing = snap.bracing;
           m.anim = snap.animState;
-          _wantWinchArr[i] = snap.bracing;
+          const pull = remotePullsRef.current.get(i);
+          if (pull?.event.active && nowPerf - pull.receivedAt <= WINCH_TTL_MS) {
+            _wantWinchArr[i] = true;
+            _chainInputsPool[i].winchTarget = pull.event.targetSlot;
+          }
           b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
         }
         continue;
@@ -979,7 +1083,7 @@ export function PlayerController() {
           (i > 0 && runtimeRef.party[i - 1].dangling) ||
           (i < n - 1 && runtimeRef.party[i + 1].dangling);
 
-        const aiOut = aiControllersRef.current[i].update({
+        const aiOut = aiControllers[i].update({
           selfIndex: i,
           leaderPos: leader.pos,
           leaderVel: leader.vel,
@@ -1008,6 +1112,11 @@ export function PlayerController() {
         }
       }
 
+      // A rescue can finish a ledge climb, but only for the teammate on
+      // the other end of the actively winched segment.
+      const rescuer = i > 0 && runtimeRef.segments[i - 1].winchingBy === i - 1
+        ? i - 1
+        : i + 1 < n && runtimeRef.segments[i].winchingBy === i + 1 ? i + 1 : null;
       // ==================== LEDGE HANG & 2-PHASE MANTLE (WITH SHAPECAST CLEARANCE!) ====================
       if (m.ledgeState === 'hang') {
         const info = ledgeInfoRef.current[i];
@@ -1042,7 +1151,7 @@ export function PlayerController() {
             ledgeInfoRef.current[i] = null;
             ledgeCooldownRef.current[i] = 0.36;
             m.vel.set(info.wallNormal.x * 1.4, -2.2, info.wallNormal.z * 1.4);
-          } else if (wantClimb) {
+          } else if (wantClimb || rescuer !== null) {
             // Re-validate final mantle landing spot with Capsule ShapeCast before starting climb!
             findSafeClearancePosition(
               rapier,
@@ -1345,12 +1454,12 @@ export function PlayerController() {
 
       // Tier 2: Cylindrical-Friendly Auto-Mantle / Ledge Grab (`0.42m .. 2.38m` -> ZERO dead zone with Rim Forgiveness!)
       if (!m.grounded && ledgeCooldownRef.current[i] <= 0 && detachRef.current[i] <= 0.04 && !inUp) {
-        const beingHoistedNearEdge = m.dangling || runtimeRef.activeWinching;
+        const beingHoistedNearEdge = m.dangling || rescuer !== null;
         if (m.vel.y < 6.0 || beingHoistedNearEdge) {
           let px = _wish.lengthSq() > 0.04 ? _wish.x : Math.hypot(m.vel.x, m.vel.z) > 1.0 ? m.vel.x : Math.sin(m.yaw);
           let pz = _wish.lengthSq() > 0.04 ? _wish.z : Math.hypot(m.vel.x, m.vel.z) > 1.0 ? m.vel.z : Math.cos(m.yaw);
-          if (beingHoistedNearEdge && i !== leadIdx) {
-            const leadPos = runtimeRef.party[leadIdx].pos;
+          if (rescuer !== null || (beingHoistedNearEdge && i !== leadIdx)) {
+            const leadPos = runtimeRef.party[rescuer ?? leadIdx].pos;
             const dxL = leadPos.x - m.pos.x;
             const dzL = leadPos.z - m.pos.z;
             if (Math.hypot(dxL, dzL) > 0.25) {
@@ -1392,6 +1501,7 @@ export function PlayerController() {
       const minBodyDist = PHYSICS.PLAYER_RADIUS * 2.25;
       for (let i = 0; i < n; i++) {
         for (let j = i + 1; j < n; j++) {
+          if (_chainInputsPool[i].stale || _chainInputsPool[j].stale) continue;
           const a = runtimeRef.party[i];
           const b = runtimeRef.party[j];
           if (Math.abs(a.pos.y - b.pos.y) > 1.35) continue;
@@ -1419,13 +1529,32 @@ export function PlayerController() {
     let actWinch = false;
     let hoistBy: number | null = null;
 
+    let localTarget = -1;
     if (n > 1) {
+      const leader = runtimeRef.party[leadIdx];
+      if (isOnlineRoom && _wantWinchArr[leadIdx] && leader.grounded) {
+        // Select one neighboring rescue, preferring the lower dangling player.
+        // No flat-ground pull and no network-supplied impulses.
+        for (const i of [leadIdx - 1, leadIdx + 1]) {
+          if (i < 0 || i >= n || _chainInputsPool[i].stale) continue;
+          const candidate = runtimeRef.party[i];
+          const continuing = runtimeRef.segments[Math.min(i, leadIdx)].winchingBy === leadIdx;
+          if (candidate.grounded || candidate.pos.y >= leader.pos.y + (continuing ? 0.45 : -0.55)) continue;
+          if (localTarget < 0 || candidate.pos.y < runtimeRef.party[localTarget].pos.y) localTarget = i;
+        }
+        _chainInputsPool[leadIdx].winchTarget = localTarget;
+      }
       for (let i = 0; i < n; i++) {
         const m = runtimeRef.party[i];
         _chainInputsPool[i].grounded = m.grounded;
         _chainInputsPool[i].wantWinch = _wantWinchArr[i];
       }
-      const chainRes = solvePartyChainConstraints(_chainInputsPool.slice(0, n), runtimeRef.segments, dt);
+      const host = hostChainRef.current;
+      const fromHost = host && nowPerf - host.receivedAt <= WINCH_TTL_MS ? host.snapshot.segments : [];
+      const chainRes = solvePartyChainConstraints(
+        _chainInputsPool.slice(0, n), runtimeRef.segments, delta,
+        isOnlineRoom && store.roomMode !== 'host' ? fromHost : undefined,
+      );
       maxDist = chainRes.maxDistance;
       maxTens = chainRes.maxTension;
       minEffLen = chainRes.minEffectiveLength;
@@ -1436,7 +1565,7 @@ export function PlayerController() {
       for (let i = 0; i < n; i++) {
         const m = runtimeRef.party[i];
         const b = bodyRefs.current[i]!;
-        if (isOnlineRoom && remoteSlots.has(i)) {
+        if (isOnlineRoom && i !== leadIdx) {
           // Remote peers remain authoritative over their own pose; still mirror dangling flag for UI
           m.dangling = chainRes.danglingFlags[i];
           continue;
@@ -1458,31 +1587,6 @@ export function PlayerController() {
         m.dangling = m.ledgeState === 'none' && chainRes.danglingFlags[i];
         m.bracing = m.ledgeState === 'none' && chainRes.bracingFlags[i];
       }
-
-      // Apply incoming remote F-winch pull rescue force onto local player if a remote teammate is hoisting us!
-      if (isOnlineRoom) {
-        const localM = runtimeRef.party[leadIdx];
-        if (localM.ledgeState === 'none') {
-          for (const entry of remotePullsRef.current.values()) {
-            if (nowPerf - entry.receivedAt > 280 || !entry.event.active) continue;
-            if (entry.event.targetSlot !== leadIdx) continue;
-            const ax = entry.event.anchorPos.x;
-            const ay = entry.event.anchorPos.y;
-            const az = entry.event.anchorPos.z;
-            const dx = ax - localM.pos.x;
-            const dy = ay + 0.55 - localM.pos.y;
-            const dz = az - localM.pos.z;
-            const dist = Math.hypot(dx, dy, dz);
-            if (dist > 0.85) {
-              const pullGain = Math.min(PHYSICS.CHAIN_HOIST_SPEED * 1.15, dist * 2.6);
-              localM.vel.x += ((dx / dist) * pullGain - localM.vel.x) * Math.min(1, dt * 6.5);
-              localM.vel.y = Math.max(localM.vel.y + 18 * dt, Math.min(8.2, (dy / dist) * pullGain + 2.2));
-              localM.vel.z += ((dz / dist) * pullGain - localM.vel.z) * Math.min(1, dt * 6.5);
-              actWinch = true;
-            }
-          }
-        }
-      }
     } else {
       runtimeRef.party[0].dangling = false;
       runtimeRef.party[0].bracing = false;
@@ -1497,9 +1601,10 @@ export function PlayerController() {
     for (let i = 0; i < n; i++) {
       const m = runtimeRef.party[i];
       const b = bodyRefs.current[i]!;
-      const isRemotePeer = isOnlineRoom && remoteSlots.has(i);
+      const isRemotePeer = isOnlineRoom && i !== leadIdx;
       if (isRemotePeer) {
         b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        if (_chainInputsPool[i].stale) continue;
       } else {
         // Hard velocity safety clamp prevents any low-FPS/background-tab chain impulse spike while allowing 3D Wind Cannons!
         const maxVyCap = m.inUpdraft ? 24.5 : PHYSICS.BOUNCE_VELOCITY * 1.06;
@@ -1556,25 +1661,18 @@ export function PlayerController() {
         animState: localM.anim,
       });
 
-      const localPulling = Boolean(_wantWinchArr[leadIdx] && localM.grounded && n > 1);
-      if (localPulling || prevLocalWinchingRef.current) {
-        // Choose adjacent neighbor slot being winched (prefer a dangling neighbor)
-        let targetSlot = leadIdx + 1 < n ? leadIdx + 1 : Math.max(0, leadIdx - 1);
-        if (leadIdx > 0 && runtimeRef.party[leadIdx - 1].dangling) {
-          targetSlot = leadIdx - 1;
-        } else if (leadIdx + 1 < n && runtimeRef.party[leadIdx + 1].dangling) {
-          targetSlot = leadIdx + 1;
-        }
+      if (store.roomMode !== 'host' && (localTarget >= 0 || lastPullTargetRef.current >= 0)) {
+        const targetSlot = localTarget >= 0 ? localTarget : lastPullTargetRef.current;
         networkTransport.sendPullEvent({
           tick: runtimeRef.tick,
           fromSlot: leadIdx,
           targetSlot,
-          active: localPulling,
-          effectiveLength: minEffLen,
+          active: localTarget >= 0,
+          effectiveLength: runtimeRef.segments[Math.min(leadIdx, targetSlot)].effectiveLength,
           anchorPos: { x: localM.pos.x, y: localM.pos.y, z: localM.pos.z },
         });
       }
-      prevLocalWinchingRef.current = localPulling;
+      lastPullTargetRef.current = localTarget;
 
       if (store.roomMode === 'host' && n > 1) {
         networkTransport.sendChainSnapshot({
@@ -1612,24 +1710,9 @@ export function PlayerController() {
     }
     soundEngine.updateAmbience(Math.max(0, lead.pos.y), leadSpeed + (lead.inCrosswind ? 4.5 : 0), anyUpdraft);
 
-    if (isOnlineRoom) {
-      if (lead.pos.y < PHYSICS.VOID_RESET_Y) {
-        const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
-        const bLead = bodyRefs.current[leadIdx];
-        const found = findSafeClearancePosition(rapier, world, spawn[0], spawn[1], spawn[2], bLead, _safePosTmp);
-        const px = found ? _safePosTmp.x : spawn[0];
-        const py = found ? _safePosTmp.y : spawn[1];
-        const pz = found ? _safePosTmp.z : spawn[2];
-        if (bLead) {
-          bLead.setTranslation({ x: px, y: py, z: pz }, true);
-          bLead.setLinvel({ x: 0, y: 0, z: 0 }, true);
-        }
-        lead.pos.set(px, py, pz);
-        lead.vel.set(0, 0, 0);
-        store.showToast(`坠入云海，已返回 ${store.activeCheckpointLabel}`);
-        return;
-      }
-    } else if (allBelowVoid || anyDeepFall) {
+    // The hub checks the submitted pose against the void threshold.
+    if (isOnlineRoom && lead.pos.y < PHYSICS.VOID_RESET_Y) return;
+    if (!isOnlineRoom && (allBelowVoid || anyDeepFall)) {
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
       teleportParty(spawn);
       store.showToast(
@@ -1659,6 +1742,8 @@ export function PlayerController() {
         dt: stepDt,
       });
 
+      // The hub awards checkpoints and victory from the party's standing positions.
+      if (isOnlineRoom) return;
       const activeCheckpoints = store.endlessMode
         ? extractCheckpoints(getAllStagesForSession(true, store.endlessChunksGenerated))
         : CHECKPOINT_LIST;
@@ -1681,22 +1766,10 @@ export function PlayerController() {
               store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
               store.markSummit();
               soundEngine.playSummitFanfare();
-              networkTransport.sendLevelEvent({
-                tick: runtimeRef.tick,
-                type: 'summit_reached',
-                checkpointId: cp.id,
-                altitude: cp.altitude,
-              });
             }
           } else if (store.casualCheckpoints && store.activeCheckpointId !== cp.id) {
             store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
             soundEngine.playCheckpointChime();
-            networkTransport.sendLevelEvent({
-              tick: runtimeRef.tick,
-              type: 'checkpoint_activate',
-              checkpointId: cp.id,
-              altitude: cp.altitude,
-            });
           }
         }
       }
@@ -1713,7 +1786,7 @@ export function PlayerController() {
           }}
           type="dynamic"
           ccd
-          position={[INITIAL_SPAWN[0] + (idx - 0.5) * 1.4, INITIAL_SPAWN[1], INITIAL_SPAWN[2] + (idx % 2) * 0.4]}
+          position={[INITIAL_SPAWN[0] + (idx - (onlineGame ? (partySize - 1) / 2 : 0.5)) * 1.4, INITIAL_SPAWN[1], INITIAL_SPAWN[2] + (idx % 2) * 0.4]}
           lockRotations
           gravityScale={0}
           linearDamping={0}
@@ -1722,6 +1795,7 @@ export function PlayerController() {
         >
           <CapsuleCollider
             args={[PHYSICS.PLAYER_HALF_HEIGHT, PHYSICS.PLAYER_RADIUS]}
+            sensor={onlineGame && idx !== runtimeRef.activeLeadIndex}
             friction={0}
             frictionCombineRule={CoefficientCombineRule.Min}
             restitution={0}

@@ -4,6 +4,7 @@
 interface __BaseEnv_Env {
 	ASSETS: Fetcher;
 	ROOMS: DurableObjectNamespace<import("./worker/index").RoomDO>;
+	DIRECTORY: DurableObjectNamespace<import("./worker/index").DirectoryDO>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

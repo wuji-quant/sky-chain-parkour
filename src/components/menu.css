@@ -1,0 +1,440 @@
+.start-menu {
+  --gold: #ffda93;
+  --ink: #181b20;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: auto;
+  background: linear-gradient(
+    90deg,
+    rgba(14, 18, 26, 0.95),
+    rgba(19, 20, 28, 0.73) 26%,
+    rgba(19, 20, 28, 0.1) 62%,
+    transparent
+  );
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: clamp(22px, 6vh, 70px) 7vw;
+  color: #fff9ed;
+}
+.menu-panel {
+  width: min(425px, 86vw);
+  margin-block: auto;
+  flex: none;
+  font-size: 15px;
+}
+.start-menu h1,
+.start-menu h2 {
+  font-family: 'STKaiti', 'KaiTi', 'Songti SC', 'SimSun', serif;
+  font-weight: 900;
+}
+.start-menu h1 {
+  font-size: clamp(52px, 6.3vw, 94px);
+  letter-spacing: 0.03em;
+  text-shadow: 0 4px 22px #13131866;
+  line-height: 1.18;
+}
+.menu-subtitle {
+  letter-spacing: 0.35em;
+  font:
+    600 clamp(11px, 1.1vw, 15px) Georgia,
+    serif;
+  letter-spacing: 0.34em;
+  color: var(--gold);
+  margin: 9px 0 clamp(38px, 8vh, 90px) 4px;
+}
+.start-menu button,
+.match-error {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  transition:
+    background-color 0.12s,
+    color 0.12s;
+}
+.start-menu button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.start-menu button:focus-visible,
+.start-menu input:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+.start-menu .choice {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: clamp(19px, 1.65vw, 26px);
+  padding: 15px 18px;
+  margin: 4px 0;
+  border-left: 3px solid transparent;
+  font-weight: 600;
+}
+.start-menu .choice small {
+  font-size: 13px;
+  color: #dedbd7;
+  font-weight: 400;
+}
+.start-menu .choice i {
+  margin-left: auto;
+  font: 28px/1 Georgia;
+  opacity: 0;
+}
+.start-menu .choice:is(:hover, :focus-visible),
+.main-title:not(:has(.choice:hover, .choice:focus-visible)) .choice:first-of-type {
+  border-left-color: var(--gold);
+  background: linear-gradient(90deg, #f5bc5c42, transparent);
+  color: var(--gold);
+}
+.choice:is(:hover, :focus-visible) i,
+.main-title:not(:has(.choice:hover, .choice:focus-visible)) .choice:first-of-type i {
+  opacity: 1;
+}
+.start-menu h2 {
+  font-size: 34px;
+  letter-spacing: 0.06em;
+  margin-block: 10px;
+}
+.start-menu .quiet,
+.start-menu .back,
+.room-code button,
+.start-menu .kick {
+  font-size: 14px;
+  color: var(--gold);
+  padding: 9px 0;
+}
+.start-menu :is(.quiet, .back, .kick, .room-code button):hover {
+  text-decoration: underline;
+}
+.start-menu .back {
+  margin-bottom: 14px;
+}
+.start-menu.submenu {
+  background: linear-gradient(
+    90deg,
+    rgba(14, 18, 26, 0.98) 0,
+    rgba(19, 20, 28, 0.88) min(480px, 48%),
+    transparent 85%
+  );
+}
+.start-menu small,
+.start-menu p {
+  color: #ddd9d0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.start-menu p {
+  margin: 16px 0;
+}
+.menu-row,
+.member,
+.rules > div,
+.room-code,
+.room-list button,
+.start-menu dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.room-code {
+  color: #f1d9ae;
+  padding: 10px 0;
+  border-top: 1px solid #ffe3ae45;
+}
+.room-code strong {
+  letter-spacing: 0.13em;
+  font: 700 20px monospace;
+  letter-spacing: 0.13em;
+  margin-left: 8px;
+  user-select: text;
+}
+.member,
+.room-list button,
+.start-menu dl div {
+  padding: 12px 4px;
+  border-bottom: 1px solid #fff2d921;
+  min-height: 46px;
+}
+.member i {
+  font: italic 16px Georgia;
+  color: var(--gold);
+}
+.member b,
+.room-list b {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.member .ready {
+  color: #a1e6bd;
+}
+.member.empty {
+  justify-content: flex-start;
+  color: #fff8df7d;
+}
+.member.empty i {
+  color: inherit;
+}
+.start-menu .kick {
+  padding: 0;
+  color: #f5aa8d;
+  font-size: 12px;
+}
+.start-menu .rules {
+  margin: 20px 0;
+  display: grid;
+  gap: 12px;
+}
+.start-menu .rules small,
+.start-menu .hint {
+  color: #eee3d0;
+  display: block;
+  font-size: 13px;
+}
+.toggle {
+  display: flex;
+  background: #0f131d80;
+  border-radius: 6px;
+  border: 1px solid #ffdfa937;
+  padding: 3px;
+}
+.toggle button {
+  border-radius: 4px;
+  font-size: 14px;
+  width: 98px;
+  text-align: center;
+  padding: 7px 2px;
+}
+.toggle button[aria-pressed='true'] {
+  color: var(--gold);
+  background: #ffc66430;
+}
+.toggle button:hover {
+  background: #fff1;
+}
+.start-menu .primary {
+  width: 100%;
+  text-align: center;
+  padding: 14px 6px;
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 700;
+  background: var(--gold);
+  margin-top: 16px;
+}
+.start-menu .primary:enabled:hover {
+  background: #ffecbf;
+}
+.entry {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 20px 0;
+  color: #fff4da;
+}
+.entry input {
+  flex: 1;
+  min-width: 0;
+  padding: 13px 15px;
+  color: white;
+  font: inherit;
+  background: #10172180;
+  border: 1px solid #ffdfac66;
+  border-radius: 6px;
+  user-select: text;
+}
+.entry input::placeholder {
+  color: #e9e2da9e;
+}
+.start-menu [role='alert'],
+.match-error {
+  background: #672e2c;
+  color: #ffe1ba;
+  padding: 12px;
+  margin-top: 14px;
+  border-radius: 6px;
+}
+.error-box {
+  display: grid;
+  gap: 10px;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.start-menu .retry-switch {
+  width: 100%;
+  text-align: center;
+  padding: 9px 12px;
+  border-radius: 5px;
+  border: 1px solid #ffda9388;
+  background: #ffda9322;
+  color: var(--gold);
+  font-size: 14px;
+  font-weight: 600;
+}
+.start-menu .retry-switch:hover {
+  background: #ffda9338;
+}
+.route-bar {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 14px 0;
+}
+.route-bar > span {
+  color: #eee3d0;
+  font-size: 14px;
+}
+.route-bar > .toggle {
+  justify-self: end;
+}
+.route-bar > small {
+  grid-column: 1 / -1;
+  text-align: right;
+  font-size: 12px;
+  color: #d9cfb8;
+}
+.route-badge {
+  font-size: 13px;
+  color: #ffda93;
+  background: #10172199;
+  border: 1px solid #ffda9344;
+  border-radius: 5px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+}
+.lobby-notice {
+  font-size: 13px;
+  color: #a1e6bd;
+  background: #153425cc;
+  border: 1px solid #a1e6bd44;
+  border-radius: 5px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+.status-detail {
+  color: #f1d9ae;
+  margin: 10px 0;
+}
+.room-list {
+  max-height: 44vh;
+  overflow: auto;
+}
+.room-list button {
+  width: 100%;
+  padding: 18px 8px;
+}
+.room-list button:hover {
+  background: #ffffff12;
+}
+.room-list button strong,
+.start-menu dd {
+  color: var(--gold);
+}
+.start-menu.match-overlay {
+  align-items: center;
+  background: rgba(13, 15, 23, 0.65);
+  z-index: 50;
+}
+.match-overlay .menu-panel {
+  padding: 24px 28px;
+  background: #1a1a22ed;
+  border-radius: 14px;
+  border: 1px solid #ffdfaa44;
+}
+.match-error {
+  position: fixed;
+  bottom: 15%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+}
+.hud-modal {
+  max-height: 90vh;
+  overflow: auto;
+}
+@media (max-width: 760px) {
+  .start-menu.submenu,
+  .start-menu.main-title {
+    background: linear-gradient(90deg, #11151def, #11151d93 75%, #13141d4d);
+  }
+  .toggle button {
+    width: 80px;
+  }
+  .start-menu .choice {
+    padding: 12px;
+  }
+  .room-code strong {
+    font-size: 16px;
+  }
+  .start-menu h2 {
+    font-size: 28px;
+  }
+}
+@media (max-height: 520px) {
+  .menu-subtitle {
+    margin-bottom: 20px;
+  }
+  .start-menu .choice {
+    padding: 7px 14px;
+  }
+  .start-menu h1 {
+    font-size: 44px;
+  }
+}
+
+.reset-vote {
+  position: fixed;
+  z-index: 22;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 105px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  padding: 10px 12px;
+  background: #151622eb;
+  border: 1px solid #ffda9380;
+  border-radius: 10px;
+  width: max-content;
+  max-width: 94vw;
+}
+.reset-vote button {
+  background: #ffda93;
+  border: 0;
+  padding: 7px 12px;
+  font-weight: 600;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.reset-vote button:disabled {
+  opacity: 0.65;
+  color: #1a1a22;
+}
+.reset-vote button:last-child {
+  background: #ffffff26;
+  color: white;
+}
+.peer-tag {
+  pointer-events: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 160px;
+  overflow: hidden;
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: #1c1c29b5;
+  font-size: 12px;
+  font-weight: 600;
+}

@@ -1,0 +1,16 @@
+{
+  "name": "sky-room-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Sky Chain Parkour WebSocket lobby, round and reconnection service with legacy v1 support",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "generate:route": "node generate-route.mjs",
+    "test": "node --test sessions.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}

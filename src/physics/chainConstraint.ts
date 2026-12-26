@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { PHYSICS } from './constants';
-import { ChainSegmentRuntime } from '../store/gameStore';
+import type { ChainSegmentRuntime } from '../store/gameStore';
+import type { ChainSegmentSnapshot } from '../network/syncProtocol';
 
 export interface PartyMemberChainInput {
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   grounded: boolean;
+  stale?: boolean;
+  winchTarget?: number;
   wantWinch: boolean; // Holding F / Right-Click (or AI rescuing a dangling neighbor)
 }
 
@@ -37,24 +40,21 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Multi-Member Iterative Chain Constraint & Active Winch Solver (supports 1..4 chained travelers).
- *
- * Key physics guarantees:
- * 1. Realistic cumulative weight transfer: more dangling members pull noticeably harder on standing anchors,
- *    while preserving a fair 1.5–2s reaction window before dragging anyone off a ledge.
- * 2. Active Winch Pulling (Hold F / Right Mouse Button):
- *    - Grounded anchor enters braced stance (dramatically lowering anchor tug weight to 0.06).
- *    - Smoothly shortens the segment's `effectiveLength` toward 1.65m and applies steady upward + inward traction
- *      so dangling teammates lift smoothly back onto the platform edge without slingshot explosions.
- * 3. Multi-iteration Gauss-Seidel velocity relaxation + hard clamp prevents 4-player jitter or physics blowups.
+ * Solve adjacent links in party order. Only the host integrates online winch
+ * length. Each machine applies the resulting correction to its own body.
  */
 export function solvePartyChainConstraints(
   members: PartyMemberChainInput[],
   segments: ChainSegmentRuntime[],
-  dt: number
+  dt: number,
+  // Guests use the host's segment lengths and winch decisions. An empty
+  // snapshot disables active winching while waiting for a fresh host update.
+  hostSegments?: readonly ChainSegmentSnapshot[],
 ): PartyChainSolveOutput {
   const n = members.length;
   const safeDt = Math.min(dt, 0.04);
+  // Bound velocity impulses more tightly than the reel clock at low FPS.
+  const reelDt = Math.min(dt, 0.1);
 
   const danglingFlags = new Array<boolean>(n).fill(false);
   const bracingFlags = new Array<boolean>(n).fill(false);
@@ -85,7 +85,7 @@ export function solvePartyChainConstraints(
   let highestGroundedY = -9999;
   let groundedCount = 0;
   for (let i = 0; i < n; i++) {
-    if (members[i].grounded) {
+    if (!members[i].stale && members[i].grounded) {
       groundedCount++;
       if (members[i].pos.y > highestGroundedY) highestGroundedY = members[i].pos.y;
     }
@@ -93,7 +93,7 @@ export function solvePartyChainConstraints(
 
   let danglingCount = 0;
   for (let i = 0; i < n; i++) {
-    if (!members[i].grounded && groundedCount > 0 && members[i].pos.y < highestGroundedY - 0.85) {
+    if (!members[i].stale && !members[i].grounded && groundedCount > 0 && members[i].pos.y < highestGroundedY - 0.85) {
       danglingFlags[i] = true;
       danglingCount++;
     }
@@ -110,68 +110,71 @@ export function solvePartyChainConstraints(
     const seg = segments[s];
     const a = members[s];
     const b = members[s + 1];
+    if (a.stale || b.stale) {
+      seg.distance = 0;
+      seg.effectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
+      seg.tension = 0;
+      seg.winchingBy = null;
+      continue;
+    }
     const dist = a.pos.distanceTo(b.pos);
     seg.distance = dist;
     if (dist > maxDistance) maxDistance = dist;
 
-    // Determine if either grounded endpoint is actively winching an airborne/lower teammate
+    const host = hostSegments?.[s];
+    const requestedByA = hostSegments
+      ? host?.winchingBy === s
+      : a.wantWinch && (a.winchTarget === undefined || a.winchTarget === s + 1);
+    const requestedByB = hostSegments
+      ? host?.winchingBy === s + 1
+      : b.wantWinch && (b.winchTarget === undefined || b.winchTarget === s);
+
+    // Start only for an airborne partner below the anchor. Continue through
+    // the lip so the partner can mantle, but never hoist a grounded player.
+    const wasA = seg.winchingBy === s || host?.winchingBy === s;
+    const wasB = seg.winchingBy === s + 1 || host?.winchingBy === s + 1;
     let wincher: number | null = null;
-    if (a.grounded && a.wantWinch && (!b.grounded || b.pos.y < a.pos.y - 0.55) && dist > 1.5) {
+    if (requestedByA && a.grounded && !b.grounded && b.pos.y < a.pos.y + (wasA ? 0.45 : -0.55)) {
       wincher = s;
-      bracingFlags[s] = true;
-    } else if (b.grounded && b.wantWinch && (!a.grounded || a.pos.y < b.pos.y - 0.55) && dist > 1.5) {
+    } else if (requestedByB && b.grounded && !a.grounded && a.pos.y < b.pos.y + (wasB ? 0.45 : -0.55)) {
       wincher = s + 1;
-      bracingFlags[s + 1] = true;
-    } else if (a.grounded && a.wantWinch && danglingCount > 0) {
-      // Holding F while grounded even when dangling teammate is 2 links away still braces anchor & reels chain!
-      wincher = s;
-      bracingFlags[s] = true;
-    } else if (b.grounded && b.wantWinch && danglingCount > 0) {
-      wincher = s + 1;
-      bracingFlags[s + 1] = true;
     }
 
     seg.winchingBy = wincher;
+    // Integrate exactly once per frame. Lerp of a speed * dt target would
+    // multiply by dt twice and make faster displays reel in more slowly.
+    if (host) {
+      seg.effectiveLength = THREE.MathUtils.clamp(host.effectiveLength, PHYSICS.CHAIN_WINCH_MIN_LENGTH, PHYSICS.CHAIN_MAX_LENGTH);
+    } else if (wincher !== null) {
+      seg.effectiveLength = Math.max(PHYSICS.CHAIN_WINCH_MIN_LENGTH, seg.effectiveLength - PHYSICS.CHAIN_WINCH_REEL_SPEED * reelDt);
+    } else {
+      seg.effectiveLength = Math.min(PHYSICS.CHAIN_MAX_LENGTH, seg.effectiveLength + PHYSICS.CHAIN_WINCH_RELAX_SPEED * reelDt);
+    }
     if (wincher !== null) {
+      bracingFlags[wincher] = true;
       activeWinching = true;
       if (hoistingBy === null) hoistingBy = wincher;
-      // Smoothly reel effective length inward (capped smoothly above minimum safe length)
-      const targetLen = Math.max(PHYSICS.CHAIN_WINCH_MIN_LENGTH, Math.min(seg.effectiveLength, dist) - PHYSICS.CHAIN_WINCH_REEL_SPEED * safeDt);
-      seg.effectiveLength = THREE.MathUtils.lerp(seg.effectiveLength, targetLen, 1 - Math.exp(-10 * safeDt));
 
-      // Gentle upward + ledge-inward traction directly on the pulled non-grounded partner
+      // Apply upward and inward traction once, in the solver.
       const pulledIdx = wincher === s ? s + 1 : s;
       const anchor = members[wincher];
       const pulled = members[pulledIdx];
-      if (!pulled.grounded) {
-        // Aim gently above anchor's chest so pulled teammate clears the cliff lip smoothly!
-        const tx = anchor.pos.x;
-        const ty = anchor.pos.y + 1.35;
-        const tz = anchor.pos.z;
-        const dx = tx - pulled.pos.x;
-        const dy = ty - pulled.pos.y;
-        const dz = tz - pulled.pos.z;
-        const len = Math.hypot(dx, dy, dz) || 1;
-        const desVx = (dx / len) * PHYSICS.CHAIN_HOIST_SPEED;
-        const desVy = Math.max(3.9, (dy / len) * PHYSICS.CHAIN_HOIST_SPEED * 1.18);
-        const desVz = (dz / len) * PHYSICS.CHAIN_HOIST_SPEED;
-        const blend = 1 - Math.exp(-6.8 * safeDt);
-        const dvx = (desVx - _workVel[pulledIdx].x) * blend;
-        const dvy = (desVy - _workVel[pulledIdx].y) * blend;
-        const dvz = (desVz - _workVel[pulledIdx].z) * blend;
-        _workVel[pulledIdx].x += dvx;
-        _workVel[pulledIdx].y += dvy;
-        _workVel[pulledIdx].z += dvz;
-        _deltaVels[pulledIdx].x += dvx;
-        _deltaVels[pulledIdx].y += dvy;
-        _deltaVels[pulledIdx].z += dvz;
-      }
-    } else {
-      // Smoothly relax chain length back to full 5.0m when winch key released
-      seg.effectiveLength = Math.min(
-        PHYSICS.CHAIN_MAX_LENGTH,
-        seg.effectiveLength + PHYSICS.CHAIN_WINCH_RELAX_SPEED * safeDt
-      );
+      const dx = anchor.pos.x - pulled.pos.x;
+      const dy = anchor.pos.y + 1.35 - pulled.pos.y;
+      const dz = anchor.pos.z - pulled.pos.z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const speed = PHYSICS.CHAIN_HOIST_SPEED;
+      const blend = 1 - Math.exp(-6.8 * safeDt);
+      const vel = _workVel[pulledIdx];
+      const dvx = ((dx / len) * speed - vel.x) * blend;
+      const dvy = (Math.max(3.9, (dy / len) * speed * 1.18) - vel.y) * blend;
+      const dvz = ((dz / len) * speed - vel.z) * blend;
+      vel.x += dvx;
+      vel.y += dvy;
+      vel.z += dvz;
+      _deltaVels[pulledIdx].x += dvx;
+      _deltaVels[pulledIdx].y += dvy;
+      _deltaVels[pulledIdx].z += dvz;
     }
 
     if (seg.effectiveLength < minEffectiveLength) {
@@ -179,7 +182,7 @@ export function solvePartyChainConstraints(
     }
   }
 
-  // 2. Four Gauss-Seidel iterations across all chain links for rock-solid 4-player tension stability
+  // 2. Redistribute tension across the chain using Gauss-Seidel iterations.
   const ITERATIONS = 4;
   // Extra dangling bodies amplify pull weight on unbraced standing anchors realistically (while braced anchors hold firm!)
   const unbracedAnchorWeight = THREE.MathUtils.clamp(0.14 + Math.max(0, danglingCount - 1) * 0.11, 0.14, 0.38);
@@ -189,10 +192,14 @@ export function solvePartyChainConstraints(
       const seg = segments[s];
       const iA = s;
       const iB = s + 1;
+      if (members[iA].stale || members[iB].stale) continue;
 
       _dir.subVectors(_workPos[iB], _workPos[iA]);
       const dist = _dir.length();
-      if (dist < 1e-4) continue;
+      if (dist < 1e-4) {
+        if (iter === 0) seg.tension = 0;
+        continue;
+      }
       _dir.multiplyScalar(1 / dist);
 
       const maxLen = seg.effectiveLength;
@@ -266,13 +273,14 @@ export function solvePartyChainConstraints(
       _deltaVels[iB].z += dBz;
 
       // Smooth vertical pendulum arrest when a hanging player hits the bottom of the chain
-      if (iter === 0 && dist >= maxLen - 0.06) {
+      if (iter === 0) {
+        const arrestFraction = 1 - Math.pow(0.44, safeDt * 60);
         if (gA && !gB && _workPos[iB].y < _workPos[iA].y - 1.05 && _workVel[iB].y < -0.6) {
-          const arrest = Math.min(-_workVel[iB].y * 0.56, 4.6);
+          const arrest = Math.min(-_workVel[iB].y * arrestFraction, 4.6 * safeDt * 60);
           _workVel[iB].y += arrest;
           _deltaVels[iB].y += arrest;
         } else if (gB && !gA && _workPos[iA].y < _workPos[iB].y - 1.05 && _workVel[iA].y < -0.6) {
-          const arrest = Math.min(-_workVel[iA].y * 0.56, 4.6);
+          const arrest = Math.min(-_workVel[iA].y * arrestFraction, 4.6 * safeDt * 60);
           _workVel[iA].y += arrest;
           _deltaVels[iA].y += arrest;
         }
@@ -285,7 +293,7 @@ export function solvePartyChainConstraints(
 
       // Hard geometric safety clamp past CHAIN_HARD_LIMIT (6.45m)
       if (iter === ITERATIONS - 1 && dist > PHYSICS.CHAIN_HARD_LIMIT) {
-        const excess = (dist - PHYSICS.CHAIN_HARD_LIMIT) * 0.85;
+        const excess = (dist - PHYSICS.CHAIN_HARD_LIMIT) * (1 - Math.pow(0.15, safeDt * 60));
         _workPos[iA].addScaledVector(_dir, excess * wA);
         _workPos[iB].addScaledVector(_dir, -excess * wB);
         _posFixes[iA].copy(_workPos[iA]);

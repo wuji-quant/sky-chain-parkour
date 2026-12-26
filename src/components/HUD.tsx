@@ -1,3 +1,4 @@
+import { getActiveRoomRegion, getSession, leaveRoom, REGION_LABELS, sendAction } from '../network/syncProtocol';
 import { useEffect, useRef, useState } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
 import { CHECKPOINT_LIST } from '../level/levelData';
@@ -24,6 +25,7 @@ const QUALITY_LABELS: Record<QualityTier, string> = {
  * - Discrete state (zone, checkpoints, party size, menus, alerts, quality tier) subscribes cleanly to Zustand.
  */
 export function HUD() {
+  const session = getSession();
   const [showWarpMenu, setShowWarpMenu] = useState(false);
 
   // Discrete Zustand subscriptions ONLY (no rapid numbers!)
@@ -165,15 +167,6 @@ export function HUD() {
     window.dispatchEvent(new Event('skychain:lock-pointer'));
   };
 
-  const copyRoomInviteUrl = () => {
-    if (!roomId) return;
-    const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`;
-    navigator.clipboard?.writeText(inviteUrl).then(
-      () => showToast(`已复制联机邀请链接：?room=${roomId}`),
-      () => showToast(`分享链接：${inviteUrl}`)
-    );
-  };
-
   const zoneInfo = ZONE_LABELS[zone];
 
   return (
@@ -257,13 +250,17 @@ export function HUD() {
         {roomId && (
           <button
             className={`hud-btn hud-room-pill hud-room-${roomStatus}`}
-            onClick={copyRoomInviteUrl}
-            title="点击复制联机邀请链接分享给好友"
+            onClick={() => {
+              const rLabel = REGION_LABELS[getActiveRoomRegion()];
+              const roster = session?.members.map((m) => '#' + (m.slot + 1) + ' ' + m.name).join(' · ') || '';
+              showToast(`${rLabel} · ${roster}`);
+            }}
+            title={`线路：${REGION_LABELS[getActiveRoomRegion()]}（点击查看队员）`}
             data-testid="room-badge"
           >
             <span className="hud-room-dot" />
             <span>
-              房间 <strong>{roomId}</strong>
+              房间 <strong>{roomId.toUpperCase()}</strong>
             </span>
             <span className="hud-room-meta">
               {roomStatus === 'connected'
@@ -277,82 +274,89 @@ export function HUD() {
           </button>
         )}
 
-        <div className="hud-party-pill" title="随时实时增减游玩人数（快捷键 [ / ]）">
-          <button
-            className="hud-party-btn"
-            onClick={removePartyMember}
-            disabled={partySize <= 1}
-            title="减少队尾队友 ([)"
-          >
-            −
-          </button>
-          <span className="hud-party-label">
-            <strong>{partySize}</strong> 人串链
-          </span>
-          <button
-            className="hud-party-btn"
-            onClick={addPartyMember}
-            disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}
-            title="增加串链队友 (])"
-          >
-            +
-          </button>
-        </div>
+        {!session && (
+          <>
+            <div className="hud-party-pill" title="随时实时增减游玩人数（快捷键 [ / ]）">
+              <button
+                className="hud-party-btn"
+                onClick={removePartyMember}
+                disabled={partySize <= 1}
+                title="减少队尾队友 ([)"
+              >
+                −
+              </button>
+              <span className="hud-party-label">
+                <strong>{partySize}</strong> 人串链
+              </span>
+              <button
+                className="hud-party-btn"
+                onClick={addPartyMember}
+                disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}
+                title="增加串链队友 (])"
+              >
+                +
+              </button>
+            </div>
 
-        <button className="hud-btn" onClick={toggleControlMode} title="按 Tab 切换 AI 协同 / 本地双控">
-          <span className="hud-kbd">Tab</span>
-          {partySize === 1 ? '独行' : controlMode === 'ai' ? 'AI 协同' : '本地双控'}
-        </button>
-
-        <button
-          className={`hud-btn ${endlessMode ? 'hud-btn-active' : ''}`}
-          onClick={toggleEndlessMode}
-          title="开启后 663m 神殿之上持续生成无尽攀爬路线"
-        >
-          无尽: {endlessMode ? '开' : '关'}
-        </button>
-
-        <button
-          className={`hud-btn ${casualCheckpoints ? 'hud-btn-active' : ''}`}
-          onClick={toggleCasualCheckpoints}
-          title="切换休闲存档点 / 硬核模式"
-        >
-          存档: {casualCheckpoints ? '开' : '关'}
-        </button>
-
-        {casualCheckpoints && (
-          <div className="hud-warp-wrap">
-            <button
-              className={`hud-btn ${showWarpMenu ? 'hud-btn-active' : ''}`}
-              onClick={() => setShowWarpMenu((v) => !v)}
-              title="直达 6 大生态区段打卡点（数字键 1-9）"
-            >
-              云途传送 ▾
+            <button className="hud-btn" onClick={toggleControlMode} title="按 Tab 切换 AI 协同 / 本地双控">
+              <span className="hud-kbd">Tab</span>
+              {partySize === 1 ? '独行' : controlMode === 'ai' ? 'AI 协同' : '本地双控'}
             </button>
-            {showWarpMenu && (
-              <div className="hud-warp-menu">
-                {CHECKPOINT_LIST.map((cp, idx) => (
-                  <button
-                    key={cp.id}
-                    className={`hud-warp-item ${activeCheckpointId === cp.id ? 'hud-warp-current' : ''}`}
-                    onClick={() => {
-                      soundEngine.unlock();
-                      requestWarp(cp.spawnPos, cp.label, cp.id);
-                      setShowWarpMenu(false);
-                    }}
-                  >
-                    <span className="hud-kbd">{idx < 9 ? idx + 1 : '★'}</span>
-                    <span>{cp.label}</span>
-                  </button>
-                ))}
+
+            <button
+              className={`hud-btn ${endlessMode ? 'hud-btn-active' : ''}`}
+              onClick={toggleEndlessMode}
+              title="开启后 663m 神殿之上持续生成无尽攀爬路线"
+            >
+              无尽: {endlessMode ? '开' : '关'}
+            </button>
+
+            <button
+              className={`hud-btn ${casualCheckpoints ? 'hud-btn-active' : ''}`}
+              onClick={toggleCasualCheckpoints}
+              title="切换休闲存档点 / 硬核模式"
+            >
+              存档: {casualCheckpoints ? '开' : '关'}
+            </button>
+
+            {casualCheckpoints && (
+              <div className="hud-warp-wrap">
+                <button
+                  className={`hud-btn ${showWarpMenu ? 'hud-btn-active' : ''}`}
+                  onClick={() => setShowWarpMenu((v) => !v)}
+                  title="直达 6 大生态区段打卡点（数字键 1-9）"
+                >
+                  云途传送 ▾
+                </button>
+                {showWarpMenu && (
+                  <div className="hud-warp-menu">
+                    {CHECKPOINT_LIST.map((cp, idx) => (
+                      <button
+                        key={cp.id}
+                        className={`hud-warp-item ${activeCheckpointId === cp.id ? 'hud-warp-current' : ''}`}
+                        onClick={() => {
+                          soundEngine.unlock();
+                          requestWarp(cp.spawnPos, cp.label, cp.id);
+                          setShowWarpMenu(false);
+                        }}
+                      >
+                        <span className="hud-kbd">{idx < 9 ? idx + 1 : '★'}</span>
+                        <span>{cp.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
-          </div>
+          </>
         )}
-
-        <button className="hud-btn" onClick={() => triggerReset(false)} title="按 R 复位（Shift+R 回 0m）">
+        <button
+          className="hud-btn"
+          onClick={() => triggerReset(false)}
+          title={session ? '投票提议全队复位 (R)' : '按 R 复位（Shift+R 回 0m）'}
+        >
           <span className="hud-kbd">R</span>
-          复位
+          {session ? '提议复位' : '复位'}
         </button>
 
         <button
@@ -393,7 +397,8 @@ export function HUD() {
             </>
           ) : (
             <>
-              队友悬空！按住 <span className="hud-kbd">F</span> 或 <span className="hud-kbd">鼠标右键</span> 拉起队友
+              队友悬空！按住 <span className="hud-kbd">F</span> 或 <span className="hud-kbd">鼠标右键</span>{' '}
+              拉起队友
             </>
           )}
         </div>
@@ -418,7 +423,9 @@ export function HUD() {
               {activeWinching
                 ? '正在收链拉人（松开恢复链长）'
                 : partySize > 1
-                  ? '按住 F / 右键 拉人 · Q 切人 · F3 帧率'
+                  ? session
+                    ? '站稳后按 F 或右键拉人 · R 复位投票'
+                    : '按住 F / 右键 拉人 · Q 切人 · F3 帧率'
                   : pointerLocked
                     ? 'FPS 视角已锁定 · 滚轮调距 · F3 帧率'
                     : '单击画面锁定鼠标转向 · ESC 设置 · F3 帧率'}
@@ -436,8 +443,16 @@ export function HUD() {
       {pauseMenuOpen && (
         <div className="hud-modal-backdrop" onClick={() => setPauseMenuOpen(false)}>
           <div className="hud-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="hud-modal-eyebrow">PAUSED · ESC 设置菜单</div>
+            <div className="hud-modal-eyebrow">
+              {session ? '在线合作 · 游戏仍在继续' : '暂停 · ESC 设置菜单'}
+            </div>
             <h2>云链浮迹 · 画质与操控设置</h2>
+            {session && (
+              <p>
+                {session.casual ? '存档点复活' : '硬核模式'} ·{' '}
+                {session.members.map((m) => m.name).join(' / ')}
+              </p>
+            )}
 
             {/* Quality Preset Selector (流畅 / 高清 / 极致) */}
             <div className="hud-quality-group">
@@ -498,23 +513,51 @@ export function HUD() {
               <button className="hud-btn" onClick={togglePerfOverlay}>
                 F3 性能监视器：{showPerfOverlay ? '已开启' : '关闭'}
               </button>
-              <button className="hud-btn" onClick={toggleEndlessMode}>
-                无尽攀爬模式：{endlessMode ? '已开启' : '关闭'}
-              </button>
-              <button className="hud-btn" onClick={addPartyMember} disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}>
-                + 增加串链队友（当前 {partySize} 人）
-              </button>
-              <button className="hud-btn" onClick={removePartyMember} disabled={partySize <= 1}>
-                − 减少队尾队友
-              </button>
-              <button className="hud-btn" onClick={toggleControlMode}>
-                控制模式：{controlMode === 'ai' ? 'AI 协同' : '本地双控'}
-              </button>
-              <button className="hud-btn" onClick={toggleCasualCheckpoints}>
-                休闲存档点：{casualCheckpoints ? '开启' : '关闭'}
+              {!session && (
+                <>
+                  <button className="hud-btn" onClick={toggleEndlessMode}>
+                    无尽攀爬模式：{endlessMode ? '已开启' : '关闭'}
+                  </button>
+                  <button
+                    className="hud-btn"
+                    onClick={addPartyMember}
+                    disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}
+                  >
+                    + 增加串链队友（当前 {partySize} 人）
+                  </button>
+                  <button className="hud-btn" onClick={removePartyMember} disabled={partySize <= 1}>
+                    − 减少队尾队友
+                  </button>
+                  <button className="hud-btn" onClick={toggleControlMode}>
+                    控制模式：{controlMode === 'ai' ? 'AI 协同' : '本地双控'}
+                  </button>
+                  <button className="hud-btn" onClick={toggleCasualCheckpoints}>
+                    休闲存档点：{casualCheckpoints ? '开启' : '关闭'}
+                  </button>
+                </>
+              )}
+              {session && session.slot === session.hostSlot && (
+                <button
+                  className="hud-btn"
+                  onClick={() => {
+                    if (confirm('结束本次攀登并带全队回大厅？')) sendAction({ type: 'lobby' });
+                  }}
+                >
+                  全队返回大厅
+                </button>
+              )}
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  if (session) {
+                    if (confirm('退出后全队将返回大厅，确定退出？')) leaveRoom();
+                  } else location.replace('/');
+                }}
+              >
+                {session ? '退出房间' : '返回主菜单'}
               </button>
               <button className="hud-btn" onClick={() => triggerReset(false)}>
-                复位至当前存档点 (R)
+                {session ? '提议全队复位 (R)' : '复位至当前存档点 (R)'}
               </button>
               <button className="hud-btn" onClick={toggleHelp}>
                 完整操作与 6 区段说明
@@ -540,16 +583,25 @@ export function HUD() {
             <h2>操作与 6 大区段玩法说明</h2>
             <ul>
               <li>
-                <strong>边缘抓握与攀爬</strong>：滞空贴近平台沿自动抓边悬挂，按 <strong>W / 空格</strong> 翻爬上岸，<strong>A / D</strong> 沿边横移，<strong>S</strong> 松手下落。
+                <strong>边缘抓握与攀爬</strong>：滞空贴近平台沿自动抓边悬挂，按 <strong>W / 空格</strong>{' '}
+                翻爬上岸，<strong>A / D</strong> 沿边横移，<strong>S</strong> 松手下落。
               </li>
               <li>
-                <strong>主动拉起队友</strong>：当队友悬空时，站稳平台并按住 <strong>F</strong> 或 <strong>鼠标右键</strong>，扎稳防滑平稳绞紧锁链拽回队友（靠近台沿自动触发抓边上岸）！
+                <strong>主动拉起队友</strong>：当队友悬空时，站稳平台并按住 <strong>F</strong> 或{' '}
+                <strong>鼠标右键</strong>，扎稳防滑平稳绞紧锁链拽回队友（靠近台沿自动触发抓边上岸）！
               </li>
+              {session ? (
+                <li>
+                  联机时按 R 复位投票，Esc
+                  打开菜单不会暂停。队员断线后暂停等待重连，主动退出会让全队回到大厅。
+                </li>
+              ) : (
+                <li>按 + 或 − 增减本地角色，Q 切换主控，Tab 切换本地双控。</li>
+              )}
               <li>
-                <strong>1–4 人实时串链</strong>：点击右上角 <strong>+ / −</strong>（或按 <code>[</code> / <code>]</code>）随时增减人数，按 <strong>Q</strong> 切换主控，按 <strong>Tab</strong> 切换本地双控。
-              </li>
-              <li>
-                <strong>性能与视角</strong>：单击锁定 FPS 自由视角，滚轮调距，按 <strong>F3</strong> 切换实时性能监视浮窗（FPS / Draw Calls / 三角面），<code>ESC</code> 切换流畅/高清/极致三档画质。
+                <strong>性能与视角</strong>：单击锁定 FPS 自由视角，滚轮调距，按 <strong>F3</strong>{' '}
+                切换实时性能监视浮窗（FPS / Draw Calls / 三角面），<code>ESC</code>{' '}
+                切换流畅/高清/极致三档画质。
               </li>
             </ul>
             <button className="hud-btn hud-btn-primary" onClick={toggleHelp}>
@@ -560,7 +612,7 @@ export function HUD() {
       )}
 
       {/* Summit Victory Banner */}
-      {summitReached && !endlessMode && (
+      {!session && summitReached && !endlessMode && (
         <div className="hud-summit-card">
           <div className="hud-summit-eyebrow">SUMMIT REACHED · 663m</div>
           <h2>登顶苍穹金色神殿</h2>

@@ -1,0 +1,578 @@
+import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import {
+  buildInviteUrl,
+  clearError,
+  createRoom,
+  gameSeconds,
+  getActiveRoomRegion,
+  getMenu,
+  joinRoom,
+  leaveRoom,
+  listRooms,
+  otherRegion,
+  parseRoomInviteFromUrl,
+  REGION_HINTS,
+  REGION_LABELS,
+  sendAction,
+  setRegion,
+  switchRegionAndRetry,
+  watchSession,
+} from '../network/syncProtocol';
+import type { OnlineSession, PublicRoom, ServerRegion } from '../network/syncProtocol';
+import './menu.css';
+
+export type LocalPlay = 'solo' | 'local' | 'ai';
+type Page = 'home' | 'online' | 'create' | 'join' | 'browse' | 'offline' | 'help';
+
+function initialName() {
+  try {
+    return localStorage.getItem('skychain-name') || '';
+  } catch {
+    return '';
+  }
+}
+function RoomOptions({
+  casual,
+  listed,
+  change,
+}: {
+  casual: boolean;
+  listed: boolean;
+  change?: (a: boolean, b: boolean) => void;
+}) {
+  return (
+    <div className="rules">
+      <div>
+        <span>复活规则</span>
+        {change ? (
+          <div className="toggle">
+            <button aria-pressed={casual} onClick={() => change(true, listed)}>
+              存档点
+            </button>
+            <button aria-pressed={!casual} onClick={() => change(false, listed)}>
+              硬核
+            </button>
+          </div>
+        ) : (
+          <b>{casual ? '存档点' : '硬核'}</b>
+        )}
+      </div>
+      <div>
+        <span>房间权限</span>
+        {change ? (
+          <div className="toggle">
+            <button aria-pressed={!listed} onClick={() => change(casual, false)}>
+              凭码加入
+            </button>
+            <button aria-pressed={listed} onClick={() => change(casual, true)}>
+              公开
+            </button>
+          </div>
+        ) : (
+          <b>{listed ? '公开' : '凭码加入'}</b>
+        )}
+      </div>
+      <small>
+        {casual ? '坠落后全队回到最近的存档点。' : '坠落后全队从起点重新攀登。'}
+        {listed ? '所有人可在列表中找到房间。' : '凭房间号或链接加入。'}
+      </small>
+    </div>
+  );
+}
+function RouteSelector({ region, onChange }: { region: ServerRegion; onChange: (r: ServerRegion) => void }) {
+  return (
+    <div className="route-bar" data-testid="route-selector">
+      <span>联机线路</span>
+      <div className="toggle">
+        {(['cn', 'cf'] as const).map((r) => (
+          <button
+            key={r}
+            type="button"
+            aria-pressed={region === r}
+            data-testid={`route-${r}`}
+            onClick={() => onChange(r)}
+            title={REGION_HINTS[r]}
+          >
+            {r === 'cn' ? '国内高速服' : 'CF 全球服'}
+          </button>
+        ))}
+      </div>
+      <small>{REGION_HINTS[region]}</small>
+    </div>
+  );
+}
+
+function Lobby({ s, noticeBanner }: { s: OnlineSession; noticeBanner: string }) {
+  const host = s.slot === s.hostSlot;
+  const me = s.members.find((m) => m.slot === s.slot)!;
+  const enough = s.members.length > 1;
+  const all = enough && s.members.every((m) => m.ready && m.online);
+  const roomRegion = getActiveRoomRegion();
+  const [notice, setNotice] = useState('');
+  async function invite() {
+    try {
+      await navigator.clipboard.writeText(buildInviteUrl(s.roomId, roomRegion));
+      setNotice('链接已复制');
+    } catch {
+      setNotice('请分享房间号');
+    }
+    window.setTimeout(() => setNotice(''), 2500);
+  }
+  return (
+    <>
+      <div className="menu-row">
+        <h2>组队大厅</h2>
+        <button className="quiet" onClick={leaveRoom}>
+          离开房间
+        </button>
+      </div>
+      <div className="route-badge" data-testid="lobby-region">
+        线路：{REGION_LABELS[roomRegion]}（{REGION_HINTS[roomRegion]}）
+      </div>
+      {noticeBanner && <div className="lobby-notice">{noticeBanner}</div>}
+      <div className="room-code">
+        <span>
+          房间号 <strong data-testid="room-code">{s.roomId.toUpperCase()}</strong>
+        </span>
+        <button onClick={invite}>{notice || '复制邀请链接'}</button>
+      </div>
+      <div className="roster">
+        {Array.from({ length: 4 }, (_, slot) => {
+          const m = s.members.find((t) => t.slot === slot);
+          return (
+            <div key={slot} className={'member ' + (m ? '' : 'empty')}>
+              <i>0{slot + 1}</i>
+              {m ? (
+                <>
+                  <b>
+                    {m.name}
+                    {slot === s.slot ? '（你）' : ''}
+                  </b>
+                  <small className={m.online && m.ready ? 'ready' : ''}>
+                    {!m.online ? '断线保留中' : slot === s.hostSlot ? '房主' : m.ready ? '已准备' : '未准备'}
+                  </small>
+                  {host && slot !== s.slot && (
+                    <button
+                      title={'移出 ' + m.name}
+                      className="kick"
+                      onClick={() => {
+                        if (confirm('将 ' + m.name + ' 移出房间？')) sendAction({ type: 'kick', slot });
+                      }}
+                    >
+                      移出
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span>空位</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <RoomOptions
+        casual={s.casual}
+        listed={s.public}
+        change={host ? (casual, pub) => sendAction({ type: 'settings', casual, public: pub }) : undefined}
+      />
+      <small className="hint">
+        {!enough
+          ? '至少两位玩家才能出发，开局后将锁定队伍。'
+          : all
+            ? '全员就绪，等待房主开始。'
+            : '等待队员准备，更改复活规则后需重新准备。'}
+      </small>
+      {host ? (
+        <button className="primary" disabled={!all} onClick={() => sendAction({ type: 'start' })}>
+          开始游戏
+        </button>
+      ) : (
+        <button className="primary" onClick={() => sendAction({ type: 'ready', ready: !me.ready })}>
+          {me.ready ? '取消准备' : '准备'}
+        </button>
+      )}
+    </>
+  );
+}
+function Directory({ join, region }: { join: (code: string) => void; region: ServerRegion }) {
+  const [rooms, setRooms] = useState<PublicRoom[]>([]);
+  const [message, setMessage] = useState('正在寻找队伍…');
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setMessage(`正在查询${REGION_LABELS[region]}公开房间…`);
+    const refresh = () =>
+      listRooms(region)
+        .then((list) => {
+          if (!active) return;
+          setRooms(list);
+          setMessage(list.length ? '' : `暂无等待中的公开房间（${REGION_LABELS[region]}）`);
+        })
+        .catch((err: unknown) => {
+          if (active) {
+            setRooms([]);
+            setMessage(err instanceof Error ? err.message : '无法连接大厅，请稍后刷新。');
+          }
+        });
+    void refresh();
+    const timer = window.setInterval(refresh, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [version, region]);
+  return (
+    <>
+      <div className="menu-row">
+        <h2>公开房间</h2>
+        <button className="quiet" onClick={() => setVersion((v) => v + 1)}>
+          刷新
+        </button>
+      </div>
+      {message && <p>{message}</p>}
+      <div className="room-list">
+        {rooms.map((r) => (
+          <button key={r.roomId} onClick={() => join(r.roomId)}>
+            <b>{r.hostName}</b>
+            <span>
+              {r.casual ? '存档点' : '硬核'} · {r.count}/4
+            </span>
+            <strong>加入 ›</strong>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function GameMenu({ start }: { start: (mode: LocalPlay) => void }) {
+  const { session: s, status, statusDetail, error, errorCanSwitch, region, lobbyNotice } =
+    useSyncExternalStore(watchSession, getMenu);
+  const invitation = parseRoomInviteFromUrl();
+  const [page, setPage] = useState<Page>(invitation.roomId ? 'join' : 'home');
+  const [name, setName] = useState(initialName);
+  const [code, setCode] = useState(invitation.roomId?.toUpperCase() || '');
+  const [casual, setCasual] = useState(true);
+  const [listed, setListed] = useState(false);
+  const [inviteRegion, setInviteRegion] = useState<ServerRegion | null>(invitation.region);
+  const lastRoom = useRef(false);
+  const go = (p: Page) => {
+    setPage(p);
+    clearError();
+  };
+  useEffect(() => {
+    if (s) lastRoom.current = true;
+    else if (lastRoom.current) {
+      lastRoom.current = false;
+      setPage('online');
+    }
+  }, [s]);
+  const busy = status === 'joining' || status === 'reconnecting';
+  const home = page === 'home' && !s;
+  const back = () => {
+    if (s || busy) leaveRoom();
+    else if (['create', 'join', 'browse'].includes(page)) {
+      history.replaceState(null, '', '/');
+      go('online');
+    } else go('home');
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !home && !s) back();
+      if (e.target instanceof HTMLInputElement || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+      const items = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('.start-menu button:not(:disabled)'),
+      );
+      if (!items.length) return;
+      const i = items.indexOf(document.activeElement as HTMLButtonElement);
+      items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+      e.preventDefault();
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  });
+  const option = (label: string, action: () => void, note?: string) => (
+    <button className="choice" onClick={action}>
+      <span>{label}</span>
+      {note && <small>{note}</small>}
+      <i>›</i>
+    </button>
+  );
+  const join = (id: string, explicit?: ServerRegion) => joinRoom(name.trim(), id, explicit);
+  const nickname = (
+    <label className="entry">
+      昵称
+      <input
+        value={name}
+        maxLength={16}
+        placeholder="留空使用默认昵称"
+        onChange={(e) => {
+          setName(e.target.value);
+          try {
+            localStorage.setItem('skychain-name', e.target.value);
+          } catch {
+            /* optional */
+          }
+        }}
+      />
+    </label>
+  );
+  return (
+    <main className={'start-menu ' + (home ? 'main-title' : 'submenu')}>
+      <section className="menu-panel">
+        {!s && !home && !busy && (
+          <button className="back" onClick={back}>
+            ‹　返回
+          </button>
+        )}
+        {busy ? (
+          <>
+            <h2>{status === 'reconnecting' ? '正在重连' : '正在连接'}</h2>
+            {statusDetail && <p className="status-detail">{statusDetail}</p>}
+            <button className="quiet" onClick={back}>
+              取消
+            </button>
+          </>
+        ) : s ? (
+          <Lobby s={s} noticeBanner={lobbyNotice} />
+        ) : home ? (
+          <>
+            <h1>云链浮迹</h1>
+            <div className="menu-subtitle">SKY CHAIN PARKOUR</div>
+            {option('多人游戏', () => go('online'), '2–4 人在线')}
+            {option('单人游戏', () => go('offline'))}
+            {option('本地双人', () => start('local'), '共用键盘')}
+            {option('操作指南', () => go('help'))}
+          </>
+        ) : page === 'offline' ? (
+          <>
+            <h2>单人游戏</h2>
+            {option('独自攀登', () => start('solo'), '无锁链')}
+            {option('AI 陪练', () => start('ai'), '双人串链')}
+          </>
+        ) : page === 'online' ? (
+          <>
+            <h2>多人游戏</h2>
+            {nickname}
+            <RouteSelector region={region} onChange={setRegion} />
+            {option('创建房间', () => go('create'))}
+            {option('输入房间号', () => go('join'))}
+            {option('浏览公开房间', () => go('browse'))}
+          </>
+        ) : page === 'create' ? (
+          <>
+            <h2>创建房间</h2>
+            <p>主线攀登 · 2–4 人 · 全员登上 656 米神殿</p>
+            <RouteSelector region={region} onChange={setRegion} />
+            <RoomOptions
+              casual={casual}
+              listed={listed}
+              change={(a, b) => {
+                setCasual(a);
+                setListed(b);
+              }}
+            />
+            <button className="primary" onClick={() => createRoom(name.trim(), listed, casual, region)}>
+              创建大厅
+            </button>
+          </>
+        ) : page === 'join' ? (
+          <>
+            <h2>加入房间</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (/^[A-Z0-9]{6}$/.test(code)) join(code, inviteRegion ?? undefined);
+              }}
+            >
+              {nickname}
+              <RouteSelector
+                region={region}
+                onChange={(r) => {
+                  setInviteRegion(r);
+                  setRegion(r);
+                }}
+              />
+              <label className="entry">
+                房间号
+                <input
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  placeholder="6 位字母或数字（可粘贴邀请链接）"
+                  value={code}
+                  onChange={(e) => {
+                    const input = e.target.value.trim();
+                    if (input.includes('?')) {
+                      const parsed = parseRoomInviteFromUrl(input.slice(input.indexOf('?')));
+                      if (parsed.region) {
+                        setInviteRegion(parsed.region);
+                        setRegion(parsed.region);
+                      }
+                      setCode((parsed.roomId || '').replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6));
+                    } else {
+                      setInviteRegion(null);
+                      setCode(input.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6));
+                    }
+                  }}
+                />
+              </label>
+              <button className="primary" disabled={!/^[A-Z0-9]{6}$/.test(code)}>
+                加入房间
+              </button>
+            </form>
+          </>
+        ) : page === 'browse' ? (
+          <>
+            <RouteSelector region={region} onChange={setRegion} />
+            <Directory join={(id) => join(id, region)} region={region} />
+            <button
+              className="primary"
+              onClick={() => {
+                setListed(true);
+                go('create');
+              }}
+            >
+              创建公开房间
+            </button>
+          </>
+        ) : (
+          <>
+            <h2>操作指南</h2>
+            <p>点击画面控制视角，滚轮调节距离。按 Esc 打开设置。</p>
+            <dl>
+              {[
+                ['移动 / 跳跃', 'W A S D　/　空格'],
+                ['攀上边缘 / 松手', 'W　/　S'],
+                ['站稳后拉起队友', 'F 或鼠标右键'],
+                ['返回存档点', 'R'],
+                ['本地二号玩家', '方向键　/　回车'],
+                ['二号玩家拉人', '右 Ctrl'],
+              ].map(([k, v]) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+            </dl>
+            <p>在线时按 R 提议全队复位，按 N 取消。所有人站上终点平台后通关。进局后退出会让队伍返回大厅。</p>
+          </>
+        )}
+        {error && (
+          <div className="error-box" role="alert">
+            <div>{error}</div>
+            {errorCanSwitch && !s && (
+              <button type="button" className="retry-switch" onClick={switchRegionAndRetry}>
+                切换至{REGION_LABELS[otherRegion(region)]}并重试
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function ResetVote({ s }: { s: OnlineSession }) {
+  const vote = s.resetVote!;
+  const [time, setTime] = useState(gameSeconds);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTime(gameSeconds()), 200);
+    const key = (e: KeyboardEvent) => {
+      if (e.code === 'KeyN' && !e.repeat) sendAction({ type: 'rejectReset' });
+    };
+    window.addEventListener('keydown', key);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('keydown', key);
+    };
+  }, []);
+  const already = vote.slots.includes(s.slot);
+  return (
+    <div className="reset-vote">
+      <span>
+        {s.members.find((m) => m.slot === vote.slots[0])?.name} 提议全队复位　{vote.slots.length}/
+        {s.members.length} 同意 · {Math.max(0, Math.ceil(vote.untilMs / 1000 - time))} 秒
+      </span>
+      <button disabled={already} onClick={() => sendAction({ type: 'reset' })}>
+        {already ? '已同意' : 'R 同意'}
+      </button>
+      <button onClick={() => sendAction({ type: 'rejectReset' })}>N 取消</button>
+    </div>
+  );
+}
+
+export function MatchOverlay() {
+  const { session: s, status, error } = useSyncExternalStore(watchSession, getMenu);
+  const done = s?.phase === 'finished';
+  const lost = s?.members.filter((m) => !m.online) ?? [];
+  const waiting = s?.members.filter((m) => !m.loaded) ?? [];
+  const show =
+    !!s &&
+    (done || status === 'reconnecting' || lost.length > 0 || waiting.length > 0 || s.phase === 'loading');
+  useEffect(() => {
+    if (show && document.pointerLockElement) document.exitPointerLock();
+  }, [show]);
+  if (!s) return null;
+  if (!show)
+    return (
+      <>
+        {s.resetVote && <ResetVote s={s} />}
+        {error && (
+          <button className="match-error" onClick={clearError}>
+            {error} ×
+          </button>
+        )}
+      </>
+    );
+  const host = s.slot === s.hostSlot;
+  return (
+    <div className="start-menu match-overlay">
+      <section className="menu-panel">
+        <h2>
+          {done
+            ? '全队登顶'
+            : status === 'reconnecting'
+              ? '正在重连'
+              : lost.length
+                ? '等待队友重连'
+                : '正在集结'}
+        </h2>
+        {done ? (
+          <p>
+            {s.members.length} 人抵达苍穹金色神殿 · 用时 {Math.floor(s.elapsedMs / 60000)} 分{' '}
+            {Math.floor(s.elapsedMs / 1000) % 60} 秒
+          </p>
+        ) : lost.length || status === 'reconnecting' ? (
+          <p>已暂停攀登，断线席位保留 30 秒。</p>
+        ) : (
+          <p>所有人加载完成后同时出发。</p>
+        )}
+        {s.members.map((m) => (
+          <div key={m.slot} className="member">
+            <i>0{m.slot + 1}</i>
+            <b>{m.name}</b>
+            <small>{done ? '登顶' : !m.online ? '断线' : m.loaded ? '已就绪' : '加载中'}</small>
+          </div>
+        ))}
+        {host && (
+          <button
+            className="primary"
+            disabled={status !== 'connected'}
+            onClick={() => sendAction({ type: 'lobby' })}
+          >
+            返回大厅
+          </button>
+        )}
+        {!host && done && <p>等待房主带队返回大厅</p>}
+        <button
+          className="quiet"
+          onClick={() => {
+            if (done || confirm('退出后全队将返回大厅，确定退出？')) leaveRoom();
+          }}
+        >
+          退出房间
+        </button>
+      </section>
+    </div>
+  );
+}

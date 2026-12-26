@@ -6,7 +6,7 @@ import { getAllStagesForSession, LEVEL_STAGES, LevelStage } from './levelData';
 import { PHYSICS } from '../physics/constants';
 import { courseMechanismsRef } from '../physics/courseMechanisms';
 import { runtimeRef, useGameStore } from '../store/gameStore';
-import { networkTransport } from '../network/syncProtocol';
+import { gameRunning, gameSeconds, onlineGame } from '../network/syncProtocol';
 import { soundEngine } from '../audio/soundEngine';
 import { computeFlushBridgePlacement } from '../graphics/alignmentUtils';
 import {
@@ -123,9 +123,8 @@ function useObstacleRegistration(id: string, x: number, y: number, z: number, ra
 }
 
 /**
- * Instanced v7 + v8 A100 PBR+Draco Island Undersides, Carved Lotus Stepping Pillars,
- * Broken Stone Viaduct Bridges & Iron-Banded Hanging Timber Beams per Chunk:
- * Compresses 35–55 architectural props per chunk down to JUST 5 InstancedMesh draw calls!
+ * Instanced v7 A100 PBR+Draco Island Undersides & Carved Lotus Stepping Pillars per Chunk:
+ * Compresses 25–40 individual island underside & column draw calls down to JUST 3 InstancedMesh calls!
  */
 function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
   const sculptIslandMesh = useExtractedGLBMesh('/assets/models/floating_island_sculpt_a.glb', '#ffbf78', 0.48);
@@ -744,7 +743,7 @@ function SeesawPlatform({
   }, [chunkActive]);
 
   useFrame((_, delta) => {
-    if (!chunkActive) return;
+    if (!chunkActive || (onlineGame && !gameRunning())) return;
     const body = bodyRef.current;
     if (!body) return;
     const dt = Math.min(delta, 0.04);
@@ -872,8 +871,9 @@ function WindmillWalkPlatform({
     if (!chunkActive) return;
     const body = wheelRef.current;
     if (!body) return;
-    const angle = state.clock.elapsedTime * cfg.speed;
-    const dAngle = angle - prevAngleRef.current;
+    const angle = (onlineGame ? gameSeconds() : state.clock.elapsedTime) * cfg.speed;
+    // Never rotate players through the time spent away from this chunk.
+    const dAngle = Math.abs(angle - prevAngleRef.current) < 0.3 ? angle - prevAngleRef.current : 0;
     prevAngleRef.current = angle;
 
     quatRef.current.setFromAxisAngle(Y_AXIS, angle);
@@ -881,7 +881,7 @@ function WindmillWalkPlatform({
 
     for (let i = 0; i < runtimeRef.partySize; i++) {
       const m = runtimeRef.party[i];
-      if (!m.body || !m.grounded) continue;
+      if (!m.body || !m.grounded || (onlineGame && (runtimeRef.remoteSlots.has(i) || !gameRunning()))) continue;
       const footY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
       if (Math.abs(footY - y) > 0.65) continue;
       const rx = m.pos.x - x;
@@ -952,7 +952,7 @@ function PendulumPlatform({
 
   useFrame((state) => {
     if (!chunkActive) return;
-    const angle = Math.sin(state.clock.elapsedTime * cfg.speed + (cfg.phase ?? 0)) * cfg.maxAngle;
+    const angle = Math.sin((onlineGame ? gameSeconds() : state.clock.elapsedTime) * cfg.speed + (cfg.phase ?? 0)) * cfg.maxAngle;
     if (armVisRef.current) {
       armVisRef.current.rotation.z = angle;
     }
@@ -1062,7 +1062,7 @@ function CrosswindPlatform({
 
   useFrame((state) => {
     if (!chunkActive || !streaksRef.current) return;
-    const t = state.clock.elapsedTime;
+    const t = (onlineGame ? gameSeconds() : state.clock.elapsedTime);
     const kids = streaksRef.current.children;
     for (let idx = 0; idx < kids.length; idx++) {
       const phase = ((t * 1.45 + idx * 0.19) % 1) - 0.5;
@@ -1130,21 +1130,29 @@ function CrumblePlatform({
     const body = bodyRef.current;
     if (!entry || !body) return;
 
-    if (entry.state === 'shaking') {
-      if (prevStateRef.current === 'solid') {
-        soundEngine.playCrumbleRumble();
-        networkTransport.sendLevelEvent({
-          tick: runtimeRef.tick,
-          type: 'crumble_trigger',
-          platformId: stage.id,
-        });
+    if (onlineGame) {
+      // Only an acknowledged trigger can start an online collapse. Derive
+      // both visual and collision state from the same paused room clock.
+      const beganAt = runtimeRef.crumbleStarts.get(stage.id);
+      const age = beganAt === undefined ? Infinity : Math.max(0, gameSeconds() - beganAt);
+      if (age >= PHYSICS.CRUMBLE_DELAY + PHYSICS.CRUMBLE_RESPAWN) {
+        if (beganAt !== undefined) runtimeRef.crumbleStarts.delete(stage.id);
+        entry.state = 'solid';
+        entry.timer = 0;
+      } else if (age < PHYSICS.CRUMBLE_DELAY) {
+        entry.state = 'shaking';
+        entry.timer = age;
+      } else {
+        entry.state = 'fallen';
+        entry.timer = age - PHYSICS.CRUMBLE_DELAY;
+        dropOffsetRef.current = entry.timer * (4.8 + 7.5 * entry.timer);
       }
+    } else if (entry.state === 'shaking') {
       entry.timer += dt;
       if (entry.timer >= PHYSICS.CRUMBLE_DELAY) {
         entry.state = 'fallen';
         entry.timer = 0;
         dropOffsetRef.current = 0;
-        body.setNextKinematicTranslation({ x, y: y - 400, z });
       }
     } else if (entry.state === 'fallen') {
       entry.timer += dt;
@@ -1152,11 +1160,15 @@ function CrumblePlatform({
       if (entry.timer >= PHYSICS.CRUMBLE_RESPAWN) {
         entry.state = 'solid';
         entry.timer = 0;
-        dropOffsetRef.current = 0;
-        body.setNextKinematicTranslation({ x, y: y - h / 2, z });
       }
     }
 
+    if (entry.state !== prevStateRef.current) {
+      if (entry.state === 'shaking') soundEngine.playCrumbleRumble();
+      if (entry.state === 'fallen' || prevStateRef.current === 'fallen') {
+        body.setNextKinematicTranslation({ x, y: entry.state === 'fallen' ? y - 400 : y - h / 2, z });
+      }
+    }
     prevStateRef.current = entry.state;
 
     if (meshGroupRef.current && warnRingMatRef.current) {
@@ -1170,7 +1182,7 @@ function CrumblePlatform({
       } else if (entry.state === 'shaking') {
         const progress = THREE.MathUtils.clamp(entry.timer / PHYSICS.CRUMBLE_DELAY, 0, 1);
         const jitter = 0.04 + progress * 0.14;
-        const t = state.clock.elapsedTime * 54;
+        const t = (onlineGame ? gameSeconds() : state.clock.elapsedTime) * 54;
         meshGroupRef.current.visible = true;
         meshGroupRef.current.position.set(
           x + Math.sin(t) * jitter,
@@ -1267,7 +1279,7 @@ function UpdraftPlatform({
 
   useFrame((state) => {
     if (!chunkActive || !ringsRef.current) return;
-    const t = state.clock.elapsedTime;
+    const t = (onlineGame ? gameSeconds() : state.clock.elapsedTime);
     const kids = ringsRef.current.children;
     for (let idx = 0; idx < kids.length; idx++) {
       const child = kids[idx];
@@ -1470,7 +1482,7 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
 
   useFrame((state) => {
     if (!chunkActive || !chevronsRef.current) return;
-    const t = state.clock.elapsedTime;
+    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
     const kids = chevronsRef.current.children;
     for (let i = 0; i < kids.length; i++) {
       const phase = (t * 2.2 + i / kids.length) % 1;
@@ -1567,7 +1579,7 @@ function WindCannonPlatform({
 
   useFrame((state) => {
     if (!chunkActive || !jetRingsRef.current) return;
-    const t = state.clock.elapsedTime;
+    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
     const kids = jetRingsRef.current.children;
     for (let i = 0; i < kids.length; i++) {
       const phase = (t * 0.95 + i / kids.length) % 1;
@@ -1675,10 +1687,10 @@ function CelestialGearPlatform({
   }, [chunkActive]);
 
   useFrame((state) => {
-    if (!chunkActive) return;
+    if (!chunkActive || (onlineGame && !gameRunning())) return;
     const body = bodyRef.current;
     if (!body) return;
-    const angle = state.clock.elapsedTime * cfg.speed;
+    const angle = (onlineGame ? gameSeconds() : state.clock.elapsedTime) * cfg.speed;
     const dAngle = Math.abs(angle - prevAngleRef.current) < 0.3 ? angle - prevAngleRef.current : 0;
     prevAngleRef.current = angle;
 
@@ -1687,7 +1699,7 @@ function CelestialGearPlatform({
 
     for (let i = 0; i < runtimeRef.partySize; i++) {
       const m = runtimeRef.party[i];
-      if (!m.body || !m.grounded) continue;
+      if (!m.body || !m.grounded || (onlineGame && (runtimeRef.remoteSlots.has(i) || !gameRunning()))) continue;
       const footY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
       if (Math.abs(footY - y) > 0.68) continue;
       const rx = m.pos.x - x;

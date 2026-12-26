@@ -4,7 +4,12 @@ import { create } from 'zustand';
 import { AltitudeZone, getZoneForAltitude, PHYSICS } from '../physics/constants';
 import {
   MAX_ROOM_PLAYERS,
+  gameRunning,
+  gameSeconds,
+  getSession,
   networkTransport,
+  onlineGame,
+  sendAction,
   PlayerAnimState,
   PlayerId,
   RoomConnectionStatus,
@@ -91,6 +96,7 @@ export interface CrumblePlatformRuntime {
   halfSize: THREE.Vector3;
   state: 'solid' | 'shaking' | 'fallen';
   timer: number;
+  requestedAt?: number;
 }
 
 export interface ObstaclePostRuntime {
@@ -175,6 +181,9 @@ function createInitialSegments(): ChainSegmentRuntime[] {
   }));
 }
 
+const initialSession = onlineGame && getSession()?.phase !== 'lobby' ? getSession() : null;
+const initialSize = initialSession?.members.length || 2;
+const initialLead = initialSession?.slot ?? 0;
 const initialBestAlt = typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 9999) : 0;
 const initialQuality = typeof window !== 'undefined' ? loadQualityTier() : 'high';
 
@@ -184,8 +193,8 @@ const initialQuality = typeof window !== 'undefined' ? loadQualityTier() : 'high
  */
 export const runtimeRef = {
   tick: 0,
-  partySize: 2,
-  activeLeadIndex: 0,
+  partySize: initialSize,
+  activeLeadIndex: initialLead,
   activeChunkIdx: 0,
   remoteSlots: new Set<number>(),
   qualityTier: initialQuality as QualityTier,
@@ -220,6 +229,8 @@ export const runtimeRef = {
   crosswindVolumes: new Map<string, CrosswindVolumeRuntime>(),
   bouncePads: new Map<string, BouncePadRuntime>(),
   crumblePlatforms: new Map<string, CrumblePlatformRuntime>(),
+  // Session clock in seconds. Kept outside chunk components to survive culling.
+  crumbleStarts: new Map<string, number>(),
   obstaclePosts: new Map<string, ObstaclePostRuntime>(),
 };
 
@@ -231,7 +242,7 @@ export interface GameState {
   activeChunkIdx: number;
   partySize: number; // 1..4
   activeLeadIndex: number; // 0..partySize-1
-  controlMode: 'ai' | 'local';
+  controlMode: 'ai' | 'local' | 'online';
   casualCheckpoints: boolean;
   endlessMode: boolean;
   endlessChunksGenerated: number;
@@ -310,14 +321,15 @@ export interface GameState {
 }
 
 let lastBestSavedAt = 0;
+let resetRequestedAt = -Infinity;
 
 export const useGameStore = create<GameState>((set, get) => ({
   zone: 'tundra',
   activeChunkIdx: 0,
-  partySize: 2,
-  activeLeadIndex: 0,
-  controlMode: 'ai',
-  casualCheckpoints: true,
+  partySize: initialSize,
+  activeLeadIndex: initialLead,
+  controlMode: initialSession ? 'online' : 'ai',
+  casualCheckpoints: initialSession?.casual ?? true,
   endlessMode: false,
   endlessChunksGenerated: 0,
   activeCheckpointId: 'start',
@@ -358,40 +370,20 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   syncRoomNetworkState: (room) => {
     const prev = get();
-    const isConnected = room.status === 'connected';
-
+    // A dropped socket keeps its place in the chain until the room resumes or ends.
+    const session = onlineGame ? getSession() : null;
+    const nextPartySize = session?.members.length || prev.partySize;
+    const nextLead = session?.slot ?? prev.activeLeadIndex;
+    runtimeRef.partySize = nextPartySize;
+    runtimeRef.activeLeadIndex = nextLead;
     runtimeRef.remoteSlots.clear();
-    if (isConnected) {
-      for (const s of room.onlineSlots) {
-        if (s !== room.localSlot) runtimeRef.remoteSlots.add(s);
+    if (onlineGame) {
+      for (let slot = 0; slot < nextPartySize; slot++) {
+        if (slot !== nextLead) runtimeRef.remoteSlots.add(slot);
       }
     }
 
-    let nextPartySize = prev.partySize;
-    let nextLead = prev.activeLeadIndex;
-    if (isConnected) {
-      const maxSlotNeeded = room.onlineSlots.reduce((acc, s) => Math.max(acc, s + 1), room.localSlot + 1);
-      nextPartySize = Math.min(PHYSICS.MAX_PARTY_SIZE, Math.max(prev.partySize, 2, maxSlotNeeded));
-      nextLead = Math.min(room.localSlot, nextPartySize - 1);
-      runtimeRef.partySize = nextPartySize;
-      runtimeRef.activeLeadIndex = nextLead;
-    }
-
-    let toastMsg: string | null = null;
-    if (room.status === 'connected' && prev.roomStatus !== 'connected') {
-      toastMsg = `已连入联机房间 ${room.roomId} · 槽位 #${room.localSlot + 1}（${room.onlineCount}/${room.maxPlayers} 在线）`;
-    } else if (room.status === 'connected' && prev.roomStatus === 'connected' && room.onlineCount !== prev.roomOnlineCount) {
-      toastMsg =
-        room.onlineCount > prev.roomOnlineCount
-          ? `新旅人加入房间 ${room.roomId}（当前 ${room.onlineCount}/${room.maxPlayers} 在线）`
-          : `有旅人离开房间 ${room.roomId}（当前 ${room.onlineCount}/${room.maxPlayers} 在线）`;
-    } else if (room.status === 'fallback' && prev.roomStatus !== 'fallback') {
-      toastMsg = room.fallbackReason ?? '联机房间暂不可用，已平滑回退本地离线模式';
-    } else if (room.status === 'reconnecting' && prev.roomStatus !== 'reconnecting') {
-      toastMsg = `房间 ${room.roomId} 连接中断，正在尝试重连…`;
-    }
-
-    set((s) => ({
+    set({
       roomId: room.roomId,
       roomStatus: room.status,
       roomMode: room.mode,
@@ -403,13 +395,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       roomFallbackReason: room.fallbackReason,
       partySize: nextPartySize,
       activeLeadIndex: nextLead,
-      ...(toastMsg
-        ? {
-            toastMessage: toastMsg,
-            toastNonce: s.toastNonce + 1,
-          }
-        : {}),
-    }));
+      controlMode: session ? 'online' : prev.controlMode,
+      casualCheckpoints: session?.casual ?? prev.casualCheckpoints,
+    });
   },
 
   syncDiscreteTelemetry: ({
@@ -430,7 +418,9 @@ export const useGameStore = create<GameState>((set, get) => ({
     runtimeRef.chainEffectiveLength = chainEffectiveLength;
     runtimeRef.maxChainTension = chainTension;
 
-    if (!prev.pauseMenuOpen) {
+    if (onlineGame) {
+      runtimeRef.elapsedSec = gameSeconds();
+    } else if (!prev.pauseMenuOpen) {
       runtimeRef.elapsedSec += dt;
     }
 
@@ -478,6 +468,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   addPartyMember: () => {
+    if (onlineGame) return;
     const s = get();
     if (s.partySize >= PHYSICS.MAX_PARTY_SIZE) {
       s.showToast(`队伍已达上限 (${PHYSICS.MAX_PARTY_SIZE} 人串链)`);
@@ -493,6 +484,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   removePartyMember: () => {
+    if (onlineGame) return;
     const s = get();
     if (s.partySize <= 1) {
       s.showToast('当前已为 1 人独行模式');
@@ -511,6 +503,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   setPartySize: (size) => {
+    if (onlineGame) return;
     const clamped = Math.min(PHYSICS.MAX_PARTY_SIZE, Math.max(1, Math.round(size)));
     const s = get();
     const nextLead = Math.min(s.activeLeadIndex, clamped - 1);
@@ -526,7 +519,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   cycleLeadMember: () => {
     const s = get();
-    if (s.roomStatus === 'connected') {
+    if (onlineGame) {
       s.showToast(`联机房间模式下主控固定为你的槽位 #${s.roomLocalSlot + 1}`);
       return;
     }
@@ -542,7 +535,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   toggleControlMode: () => {
     const s = get();
-    if (s.roomStatus === 'connected') {
+    if (onlineGame) {
       s.showToast(`当前为在线多人房间 ${s.roomId}（${s.roomOnlineCount}/${s.roomMaxPlayers} 人在线）`);
       return;
     }
@@ -562,6 +555,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   toggleCasualCheckpoints: () => {
+    if (onlineGame) return;
     const next = !get().casualCheckpoints;
     set((s) => ({
       casualCheckpoints: next,
@@ -573,6 +567,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   toggleEndlessMode: () => {
+    if (onlineGame) return;
     const next = !get().endlessMode;
     set((s) => ({
       endlessMode: next,
@@ -618,6 +613,15 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   triggerReset: (hard = false) => {
+    if (onlineGame) {
+      // Manual restarts require a team vote. The hub handles falls automatically.
+      const now = performance.now();
+      if (gameRunning() && now - resetRequestedAt >= 1500) {
+        resetRequestedAt = now;
+        sendAction({ type: 'reset' });
+      }
+      return;
+    }
     const state = get();
     const shouldHardReset = hard || !state.casualCheckpoints;
     const destPos = shouldHardReset ? INITIAL_SPAWN : state.activeCheckpointPos;
@@ -650,6 +654,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   requestWarp: (pos, label, checkpointId) => {
+    if (onlineGame) return;
     const destAlt = Math.max(0, pos[1]);
     const destChunk = Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT));
     runtimeRef.activeChunkIdx = destChunk;
@@ -675,6 +680,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   consumeWarp: () => set({ warpTarget: null }),
 
   markSummit: () => {
+    if (onlineGame) return;
     const state = get();
     if (state.summitReached) return;
     set((s) => ({
@@ -693,7 +699,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     set((s) => ({
       pointerLocked: locked,
       hasLockedOnce: s.hasLockedOnce || locked,
-      pauseMenuOpen: locked ? false : s.hasLockedOnce ? true : s.pauseMenuOpen,
+      pauseMenuOpen: locked || (onlineGame && !gameRunning()) ? false : s.hasLockedOnce ? true : s.pauseMenuOpen,
     })),
 
   setPauseMenuOpen: (open) => set({ pauseMenuOpen: open }),
@@ -714,3 +720,28 @@ export const useGameStore = create<GameState>((set, get) => ({
   showToast: (msg) => set((s) => ({ toastMessage: msg, toastNonce: s.toastNonce + 1 })),
   clearToast: () => set({ toastMessage: null }),
 }));
+
+// The lobby may load this module before React mounts the game canvas. Update
+// the roster here so the very first physics frame already owns the right slot.
+networkTransport.subscribeRoomState((room) => {
+  const session = getSession();
+  if (session && session.phase !== 'lobby') useGameStore.getState().syncRoomNetworkState(room);
+});
+
+// The physics pools keep references to each member's vectors across rounds.
+export function clearPartyForMenu() {
+  for (const initial of createInitialParty()) {
+    const m = runtimeRef.party[initial.id];
+    const {pos,vel,...fields}=initial;
+    m.pos.copy(pos);
+    m.vel.copy(vel);
+    Object.assign(m,fields);
+  }
+  runtimeRef.segments = createInitialSegments();
+  runtimeRef.anyDangling = runtimeRef.anyLedgeHang = runtimeRef.activeWinching = false;
+  runtimeRef.maxChainDistance = runtimeRef.maxChainTension = 0;
+  runtimeRef.chainEffectiveLength = PHYSICS.CHAIN_MAX_LENGTH;
+  runtimeRef.hoistingBy = null;
+  runtimeRef.dustQueue.length=0;
+  resetRequestedAt = -Infinity;
+}

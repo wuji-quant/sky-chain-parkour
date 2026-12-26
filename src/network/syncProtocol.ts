@@ -51,6 +51,7 @@ export interface LevelEventPacket {
   tick: number;
   type: 'crumble_trigger' | 'checkpoint_activate' | 'summit_reached' | 'respawn' | 'party_resize';
   platformId?: string;
+  elapsedMs?: number;
   checkpointId?: string;
   altitude?: number;
   partySize?: number;
@@ -89,6 +90,26 @@ export type NetworkEnvelope =
 export const MAX_ROOM_PLAYERS = 4;
 const ROOM_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 
+export type ServerRegion = 'cn' | 'cf';
+export const REGION_LABELS: Record<ServerRegion, string> = {
+  cn: '国内高速服',
+  cf: 'Cloudflare 全球服',
+};
+export const REGION_HINTS: Record<ServerRegion, string> = {
+  cn: '四川直连 · 低延迟',
+  cf: '443 端口 · 防拦截',
+};
+const REGION_STORAGE_KEY = 'skychain-region';
+const STORE_KEY = 'skychain-resume-v2';
+
+function normalizeRegion(raw: string | null | undefined): ServerRegion | null {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === 'cn' || v === 'sichuan' || v === 'direct') return 'cn';
+  if (v === 'cf' || v === 'cloudflare' || v === 'global') return 'cf';
+  return null;
+}
+
 export function parseRoomIdFromUrl(search?: string): string | null {
   if (typeof window === 'undefined' && search === undefined) return null;
   try {
@@ -102,587 +123,768 @@ export function parseRoomIdFromUrl(search?: string): string | null {
   }
 }
 
-export function buildRoomWebSocketUrl(roomId: string): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws?room=${encodeURIComponent(roomId)}`;
+export function parseRoomInviteFromUrl(search?: string): { roomId: string | null; region: ServerRegion | null } {
+  if (typeof window === 'undefined' && search === undefined) return { roomId: null, region: null };
+  try {
+    const params = new URLSearchParams(search ?? window.location.search);
+    const rawRoom = params.get('room');
+    const cleanedRoom = rawRoom ? rawRoom.trim().toLowerCase() : null;
+    const roomId = cleanedRoom && ROOM_ID_RE.test(cleanedRoom) ? cleanedRoom : null;
+    const region = normalizeRegion(params.get('server') ?? params.get('region'));
+    return { roomId, region };
+  } catch {
+    return { roomId: null, region: null };
+  }
 }
 
-/**
- * Clean transport interface supporting offline loopback AND real Cloudflare Workers + Durable Objects WebSocket sync.
- */
-export interface INetworkTransport {
-  readonly mode: 'offline' | 'host' | 'client';
-  sendPlayerSnapshot(snapshot: PlayerStateSnapshot): void;
-  sendChainSnapshot(snapshot: ChainStateSnapshot): void;
-  sendPullEvent(event: PullEventPacket): void;
-  sendLevelEvent(event: LevelEventPacket): void;
-  subscribe(handler: (envelope: NetworkEnvelope) => void): () => void;
-  getRoomState(): RoomNetworkState;
-  subscribeRoomState(handler: (state: RoomNetworkState) => void): () => void;
-  connectRoom(roomId: string): void;
-  disconnectRoom(reason?: string): void;
-  getLatestSnapshots(): {
-    players: Map<PlayerId, PlayerStateSnapshot>;
-    chain: ChainStateSnapshot | null;
-  };
+export function getRegionHintFromCode(code: string): ServerRegion | null {
+  const cleaned = code.trim().toLowerCase();
+  if (!/^[a-z0-9]{6}$/.test(cleaned)) return null;
+  // Distinct room-code namespaces: Cloudflare fallback rooms always start with 'c'; Sichuan never does.
+  return cleaned.startsWith('c') ? 'cf' : 'cn';
 }
 
-export class LocalLoopbackTransport implements INetworkTransport {
-  readonly mode = 'offline' as const;
-  private listeners = new Set<(envelope: NetworkEnvelope) => void>();
-  private roomListeners = new Set<(state: RoomNetworkState) => void>();
-  private latestPlayers = new Map<PlayerId, PlayerStateSnapshot>();
-  private latestChain: ChainStateSnapshot | null = null;
-  private roomState: RoomNetworkState = {
-    status: 'offline',
-    mode: 'offline',
-    roomId: null,
-    localSlot: 0,
-    hostSlot: 0,
-    onlineSlots: [],
-    onlineCount: 0,
-    maxPlayers: MAX_ROOM_PLAYERS,
-    fallbackReason: null,
+export function otherRegion(region: ServerRegion): ServerRegion {
+  return region === 'cn' ? 'cf' : 'cn';
+}
+
+export function buildInviteUrl(roomId: string, region: ServerRegion): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://play.wzdong.xyz';
+  return `${origin}/?room=${encodeURIComponent(roomId.toLowerCase())}&server=${region}`;
+}
+
+function loadInitialRegion(): ServerRegion {
+  if (typeof window === 'undefined') return 'cn';
+  const fromUrl = parseRoomInviteFromUrl().region;
+  if (fromUrl) return fromUrl;
+  try {
+    return normalizeRegion(localStorage.getItem(REGION_STORAGE_KEY)) ?? 'cn';
+  } catch {
+    return 'cn';
+  }
+}
+
+export interface Member {
+  slot: number;
+  name: string;
+  ready: boolean;
+  loaded: boolean;
+  online: boolean;
+}
+export interface OnlineSession {
+  roomId: string;
+  slot: number;
+  hostSlot: number;
+  members: Member[];
+  phase: 'lobby' | 'loading' | 'playing' | 'finished';
+  casual: boolean;
+  public: boolean;
+  round: number;
+  elapsedMs: number;
+  serverTime: number;
+  checkpointId: string;
+  lastResetMs: number;
+  resetVote?: { slots: number[]; untilMs: number } | null;
+}
+export interface PublicRoom {
+  roomId: string;
+  hostName: string;
+  count: number;
+  casual: boolean;
+}
+
+type RetryAction =
+  | { kind: 'create'; name: string; isPublic: boolean; casual: boolean }
+  | { kind: 'join'; name: string; room: string };
+
+type MenuState = {
+  session: OnlineSession | null;
+  status: 'idle' | 'joining' | 'connected' | 'reconnecting';
+  statusDetail: string;
+  error: string;
+  errorCode: string;
+  errorCanSwitch: boolean;
+  region: ServerRegion;
+  lobbyNotice: string;
+};
+
+const initialRegion = loadInitialRegion();
+let menu: MenuState = {
+  session: null,
+  status: 'idle',
+  statusDetail: '',
+  error: '',
+  errorCode: '',
+  errorCanSwitch: false,
+  region: initialRegion,
+  lobbyNotice: '',
+};
+let activeRoomRegion: ServerRegion = initialRegion;
+let lastRetryAction: RetryAction | null = null;
+
+const changes = new Set<() => void>();
+export function watchSession(fn: () => void) {
+  changes.add(fn);
+  return () => {
+    changes.delete(fn);
   };
+}
+export const getMenu = () => menu;
+export const getSession = () => menu.session;
+export const getRegion = () => menu.region;
+export const getActiveRoomRegion = () => activeRoomRegion;
+export let onlineGame = false;
 
-  sendPlayerSnapshot(snapshot: PlayerStateSnapshot): void {
-    this.latestPlayers.set(snapshot.id, snapshot);
-    if (this.listeners.size > 0) {
-      this.emit({ kind: 'player', payload: snapshot });
-    }
+function patch(data: Partial<MenuState>) {
+  menu = { ...menu, ...data };
+  onlineGame = !!menu.session;
+  for (const fn of changes) fn();
+}
+
+export function clearError() {
+  patch({ error: '', errorCode: '', errorCanSwitch: false });
+}
+
+export function setRegion(region: ServerRegion) {
+  try {
+    localStorage.setItem(REGION_STORAGE_KEY, region);
+  } catch {
+    /* optional */
   }
+  patch({ region, error: '', errorCode: '', errorCanSwitch: false });
+}
 
-  sendChainSnapshot(snapshot: ChainStateSnapshot): void {
-    this.latestChain = snapshot;
-    if (this.listeners.size > 0) {
-      this.emit({ kind: 'chain', payload: snapshot });
-    }
+let stamp = 0,
+  elapsed = 0;
+export function gameRunning() {
+  const s = getSession();
+  return (
+    menu.status === 'connected' && s?.phase === 'playing' && s.members.every((m) => m.online && m.loaded)
+  );
+}
+export function gameSeconds() {
+  return (elapsed + (gameRunning() ? performance.now() - stamp : 0)) / 1000;
+}
+
+function getEndpointBase(region: ServerRegion): string {
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+  if (import.meta.env.VITE_ROOM_ORIGIN) return import.meta.env.VITE_ROOM_ORIGIN;
+  if (local) return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  if (region === 'cf') {
+    return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
   }
+  return 'wss://ws.wzdong.xyz:37172';
+}
 
-  sendPullEvent(event: PullEventPacket): void {
-    if (this.listeners.size > 0) {
-      this.emit({ kind: 'pull', payload: event });
-    }
-  }
+function endpoint(params: Record<string, string>, region: ServerRegion = menu.region) {
+  const base = getEndpointBase(region);
+  const url = new URL('/ws', base);
+  url.search = new URLSearchParams({ v: '2', ...params }).toString();
+  return url.href;
+}
 
-  sendLevelEvent(event: LevelEventPacket): void {
-    if (this.listeners.size > 0) {
-      this.emit({ kind: 'event', payload: event });
-    }
-  }
+function formatTransportError(
+  region: ServerRegion,
+  phase: 'handshake' | 'session_wait' | 'closed',
+  code: number,
+  action?: string
+): { message: string; errorCode: string; canSwitch: boolean } {
+  const label = REGION_LABELS[region];
+  const altLabel = REGION_LABELS[otherRegion(region)];
+  const portHint = region === 'cn' ? '（37172 非标端口可能被当前网络/代理拦截）' : '（当前网络到 Cloudflare 节点异常）';
+  const actionLabel = action === 'create' ? '创建大厅' : action === 'join' ? '加入房间' : action === 'list' ? '获取房间列表' : '连接';
 
-  subscribe(handler: (envelope: NetworkEnvelope) => void): () => void {
-    this.listeners.add(handler);
-    return () => {
-      this.listeners.delete(handler);
-    };
-  }
-
-  getRoomState(): RoomNetworkState {
-    return this.roomState;
-  }
-
-  subscribeRoomState(handler: (state: RoomNetworkState) => void): () => void {
-    this.roomListeners.add(handler);
-    handler(this.roomState);
-    return () => {
-      this.roomListeners.delete(handler);
-    };
-  }
-
-  connectRoom(_roomId: string): void {
-    // No-op in pure local loopback transport
-  }
-
-  disconnectRoom(_reason?: string): void {
-    // No-op in pure local loopback transport
-  }
-
-  getLatestSnapshots() {
+  if (phase === 'handshake') {
     return {
-      players: this.latestPlayers,
-      chain: this.latestChain,
+      message: `${actionLabel}超时：无法连接到${label}${portHint}，可切换${altLabel}重试。`,
+      errorCode: 'connect_timeout',
+      canSwitch: true,
     };
   }
-
-  private emit(envelope: NetworkEnvelope): void {
-    for (const listener of this.listeners) {
-      listener(envelope);
-    }
+  if (phase === 'session_wait') {
+    return {
+      message: `已连接${label}但等待大厅响应超时，网络波动较大，请重试或切换${altLabel}。`,
+      errorCode: 'session_timeout',
+      canSwitch: true,
+    };
   }
-}
-
-interface ServerRoomMessage {
-  type?: string;
-  roomId?: string;
-  slot?: number;
-  hostSlot?: number;
-  onlineSlots?: number[];
-  onlineCount?: number;
-  maxPlayers?: number;
-  code?: string;
-  message?: string;
-  payload?: unknown;
-}
-
-const CONNECT_TIMEOUT_MS = 5000;
-const RECONNECT_DELAYS_MS = [1200, 2500, 4500];
-const STATE_SEND_INTERVAL_MS = 50; // 20Hz pose sync
-const CHAIN_SEND_INTERVAL_MS = 66; // 15Hz chain sync
-const PULL_SEND_INTERVAL_MS = 66; // 15Hz continuous pull sync
-const KEEPALIVE_PING_MS = 25000;
-
-/**
- * Cloudflare Workers + Durable Objects (`RoomDO`) WebSocket Transport
- * with automatic `?room=<id>` join, throttled pose/chain/pull/event sync,
- * reconnect backoff, and seamless offline fallback to `LocalLoopbackTransport`!
- */
-export class WebSocketRoomTransport implements INetworkTransport {
-  private fallback = new LocalLoopbackTransport();
-  private listeners = new Set<(envelope: NetworkEnvelope) => void>();
-  private roomListeners = new Set<(state: RoomNetworkState) => void>();
-  private latestPlayers = new Map<PlayerId, PlayerStateSnapshot>();
-  private latestChain: ChainStateSnapshot | null = null;
-
-  private ws: WebSocket | null = null;
-  private connectTimer: number | null = null;
-  private reconnectTimer: number | null = null;
-  private pingTimer: number | null = null;
-  private reconnectAttempts = 0;
-  private hasWelcomedOnce = false;
-  private manuallyClosed = false;
-
-  private lastStateSentAt = 0;
-  private lastSentAnim: PlayerAnimState | null = null;
-  private lastSentGrounded: boolean | null = null;
-  private lastSentBracing: boolean | null = null;
-  private lastChainSentAt = 0;
-  private lastPullSentAt = 0;
-  private lastPullActive = false;
-
-  private roomState: RoomNetworkState = {
-    status: 'offline',
-    mode: 'offline',
-    roomId: null,
-    localSlot: 0,
-    hostSlot: 0,
-    onlineSlots: [],
-    onlineCount: 0,
-    maxPlayers: MAX_ROOM_PLAYERS,
-    fallbackReason: null,
+  if (code === 1006) {
+    return {
+      message: `无法建立到${label}的加密连接${portHint}，请检查网络或切换${altLabel}。`,
+      errorCode: 'ws_unreachable',
+      canSwitch: true,
+    };
+  }
+  return {
+    message: `与${label}的连接意外断开（代码 ${code}），请重试或切换${altLabel}。`,
+    errorCode: `close_${code}`,
+    canSwitch: true,
   };
+}
 
-  constructor(initialRoomId?: string | null) {
-    if (initialRoomId) {
-      this.connectRoom(initialRoomId);
-    }
-  }
-
-  get mode(): 'offline' | 'host' | 'client' {
-    return this.roomState.mode;
-  }
-
-  private isConnectedOnline(): boolean {
-    return this.roomState.status === 'connected' && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
-  }
-
-  private clearTimers(): void {
-    if (this.connectTimer !== null) {
-      window.clearTimeout(this.connectTimer);
-      this.connectTimer = null;
-    }
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
-  }
-
-  private updateRoomState(patch: Partial<RoomNetworkState>): void {
-    this.roomState = { ...this.roomState, ...patch };
-    for (const listener of this.roomListeners) {
-      listener(this.roomState);
-    }
-    this.emit({ kind: 'room', payload: this.roomState });
-  }
-
-  private switchToOfflineFallback(reason: string): void {
-    this.clearTimers();
-    if (this.ws) {
+export function listRooms(region: ServerRegion = menu.region): Promise<PublicRoom[]> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let opened = false;
+    const finish = (err?: Error, rooms?: PublicRoom[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
       try {
-        this.ws.onopen = null;
-        this.ws.onmessage = null;
-        this.ws.onerror = null;
-        this.ws.onclose = null;
-        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-          this.ws.close(1000, 'Fallback to offline');
-        }
+        socket.close();
       } catch {
         // ignore
       }
-      this.ws = null;
-    }
-
-    this.updateRoomState({
-      status: 'fallback',
-      mode: 'offline',
-      localSlot: 0,
-      hostSlot: 0,
-      onlineSlots: [],
-      onlineCount: 0,
-      fallbackReason: reason,
-    });
-  }
-
-  connectRoom(roomId: string): void {
-    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
-      this.switchToOfflineFallback('当前环境不支持 WebSocket，已回退离线模式');
-      return;
-    }
-
-    const cleaned = roomId.trim().toLowerCase();
-    if (!ROOM_ID_RE.test(cleaned)) {
-      this.switchToOfflineFallback('房间号格式无效，已回退离线模式');
-      return;
-    }
-
-    this.manuallyClosed = false;
-    this.hasWelcomedOnce = false;
-    this.reconnectAttempts = 0;
-    this.openSocket(cleaned, false);
-  }
-
-  private openSocket(roomId: string, isReconnect: boolean): void {
-    this.clearTimers();
-    if (this.ws) {
-      try {
-        this.ws.onopen = null;
-        this.ws.onmessage = null;
-        this.ws.onerror = null;
-        this.ws.onclose = null;
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-
-    this.updateRoomState({
-      status: isReconnect ? 'reconnecting' : 'connecting',
-      mode: 'offline',
-      roomId,
-      fallbackReason: null,
-    });
-
+      if (err) reject(err);
+      else resolve(rooms ?? []);
+    };
     let socket: WebSocket;
     try {
-      socket = new WebSocket(buildRoomWebSocketUrl(roomId));
+      socket = new WebSocket(endpoint({ action: 'list' }, region));
     } catch {
-      this.switchToOfflineFallback('无法建立联机 WebSocket，已自动回退离线模式');
+      reject(Error(formatTransportError(region, 'closed', 1006, 'list').message));
       return;
     }
-
-    this.ws = socket;
-
-    this.connectTimer = window.setTimeout(() => {
-      if (this.ws === socket && this.roomState.status !== 'connected') {
-        this.switchToOfflineFallback('联机房间连接超时，已平滑回退单人/离线模式');
-      }
-    }, CONNECT_TIMEOUT_MS);
-
+    const timeout = window.setTimeout(() => {
+      finish(Error(formatTransportError(region, opened ? 'session_wait' : 'handshake', 1006, 'list').message));
+    }, 7500);
     socket.onopen = () => {
-      // Wait for server `welcome` packet with assigned slot before marking connected
-      this.pingTimer = window.setInterval(() => {
-        if (this.ws === socket && socket.readyState === WebSocket.OPEN) {
-          try {
-            socket.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
-          } catch {
-            // ignore
-          }
-        }
-      }, KEEPALIVE_PING_MS);
+      opened = true;
     };
-
     socket.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return;
-      let msg: ServerRoomMessage;
       try {
-        msg = JSON.parse(ev.data) as ServerRoomMessage;
+        const data = JSON.parse(ev.data);
+        if (data.type === 'list' && Array.isArray(data.rooms)) finish(undefined, data.rooms);
+        else finish(Error(data.message || '无法获取房间列表'));
       } catch {
-        return;
+        finish(Error('房间列表数据格式异常'));
       }
-      this.handleServerMessage(msg);
     };
-
-    socket.onerror = () => {
-      // onclose fires immediately after onerror in browsers and handles fallback/retry
-    };
-
     socket.onclose = (ev) => {
-      if (this.ws !== socket) return;
-      this.ws = null;
-      this.clearTimers();
-
-      if (this.manuallyClosed) {
-        this.updateRoomState({
-          status: 'offline',
-          mode: 'offline',
-          roomId: null,
-          localSlot: 0,
-          hostSlot: 0,
-          onlineSlots: [],
-          onlineCount: 0,
-          fallbackReason: null,
-        });
-        return;
+      if (!settled) {
+        finish(Error(formatTransportError(region, 'closed', ev.code || 1006, 'list').message));
       }
-
-      if (ev.code === 4004) {
-        this.switchToOfflineFallback(this.roomState.fallbackReason ?? `房间 ${roomId} 已满 (4/4)，已切换离线模式`);
-        return;
-      }
-
-      // If we were already connected and dropped mid-game, attempt bounded reconnect backoff
-      if (this.hasWelcomedOnce && this.reconnectAttempts < RECONNECT_DELAYS_MS.length) {
-        const delay = RECONNECT_DELAYS_MS[this.reconnectAttempts++];
-        this.updateRoomState({
-          status: 'reconnecting',
-          mode: 'offline',
-        });
-        this.reconnectTimer = window.setTimeout(() => {
-          if (!this.manuallyClosed) {
-            this.openSocket(roomId, true);
-          }
-        }, delay);
-        return;
-      }
-
-      this.switchToOfflineFallback(
-        this.roomState.fallbackReason ?? '联机服务暂不可达，已平滑回退本地离线模式'
-      );
     };
+  });
+}
+
+type Action =
+  | { type: 'ready'; ready: boolean }
+  | { type: 'settings'; casual: boolean; public: boolean }
+  | { type: 'kick'; slot: number }
+  | { type: 'loaded' | 'leave' | 'lobby' | 'reset' | 'rejectReset' | 'start' };
+
+let ws: WebSocket | null = null;
+let ticket = '',
+  retryTimer = 0,
+  deadline = 0;
+
+function send(data: object) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
+}
+export function sendAction(action: Action) {
+  send(action);
+}
+
+function persist(value: string) {
+  try {
+    if (value) sessionStorage.setItem(STORE_KEY, value);
+    else sessionStorage.removeItem(STORE_KEY);
+  } catch {
+    /* optional */
   }
+}
 
-  private handleServerMessage(msg: ServerRoomMessage): void {
-    switch (msg.type) {
-      case 'welcome': {
-        if (this.connectTimer !== null) {
-          window.clearTimeout(this.connectTimer);
-          this.connectTimer = null;
-        }
-        const localSlot = typeof msg.slot === 'number' ? msg.slot : 0;
-        const hostSlot = typeof msg.hostSlot === 'number' ? msg.hostSlot : 0;
-        const onlineSlots = Array.isArray(msg.onlineSlots) ? msg.onlineSlots : [localSlot];
-        const onlineCount = typeof msg.onlineCount === 'number' ? msg.onlineCount : onlineSlots.length;
-        this.hasWelcomedOnce = true;
-        this.reconnectAttempts = 0;
+export function resumeSaved(room: string, hintRegion?: ServerRegion | null) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORE_KEY) || 'null');
+    if (saved?.room === room && saved.token) {
+      const region = hintRegion ?? normalizeRegion(saved.region) ?? menu.region;
+      ticket = saved.token;
+      activeRoomRegion = region;
+      patch({ region });
+      connect({ action: 'resume', room, token: ticket }, { region });
+      return true;
+    }
+  } catch {
+    persist('');
+  }
+  return false;
+}
 
-        this.updateRoomState({
-          status: 'connected',
-          mode: localSlot === hostSlot ? 'host' : 'client',
-          roomId: msg.roomId ?? this.roomState.roomId,
-          localSlot,
-          hostSlot,
-          onlineSlots,
-          onlineCount,
-          maxPlayers: typeof msg.maxPlayers === 'number' ? msg.maxPlayers : MAX_ROOM_PLAYERS,
-          fallbackReason: null,
-        });
-        return;
+const gameListeners = new Set<(e: NetworkEnvelope) => void>();
+const roomListeners = new Set<(r: RoomNetworkState) => void>();
+const players = new Map<number, PlayerStateSnapshot>();
+const crumbles = new Map<string, LevelEventPacket>();
+let chain: ChainStateSnapshot | null = null;
+let lastPose = -1000,
+  lastChain = -1000,
+  lastPull = -1000,
+  lastIntent = '',
+  lastAnim = '';
+function flushGame() {
+  players.clear();
+  crumbles.clear();
+  chain = null;
+  lastPose = lastChain = lastPull = -1000;
+  lastIntent = '';
+  lastAnim = '';
+}
+const emit = (ev: NetworkEnvelope) => {
+  for (const f of gameListeners) f(ev);
+};
+function roomState(): RoomNetworkState {
+  const s = getSession();
+  return {
+    status: s ? 'connected' : 'offline',
+    mode: !s ? 'offline' : s.slot === s.hostSlot ? 'host' : 'client',
+    roomId: s?.roomId ?? null,
+    localSlot: s?.slot ?? 0,
+    hostSlot: s?.hostSlot ?? 0,
+    // Keep reserved seats in the physics roster while the match is paused.
+    onlineSlots: s?.members.map((m) => m.slot) ?? [],
+    onlineCount: s?.members.filter((m) => m.online).length ?? 0,
+    maxPlayers: MAX_ROOM_PLAYERS,
+    fallbackReason: null,
+  };
+}
+
+type Incoming =
+  | ({ type: 'session'; token: string } & OnlineSession)
+  | { type: 'state'; slot: number; payload: PlayerStateSnapshot }
+  | { type: 'chain'; payload: ChainStateSnapshot }
+  | { type: 'event'; payload: LevelEventPacket }
+  | { type: 'pull'; payload: PullEventPacket }
+  | { type: 'pong'; ts: number; elapsedMs: number }
+  | { type: 'error'; code?: string; message: string }
+  | { type: 'welcome' };
+
+let lastServerErrorCode = '';
+let lastServerErrorMsg = '';
+
+function handle(data: Incoming, region: ServerRegion, notice = '') {
+  switch (data.type) {
+    case 'session': {
+      const { token, type: _, ...s } = data;
+      const prev = getSession();
+      if (!prev || prev.round !== s.round || s.phase === 'lobby') flushGame();
+      if (token) ticket = token;
+      activeRoomRegion = region;
+      persist(JSON.stringify({ room: s.roomId, token: ticket, region }));
+      deadline = 0;
+      history.replaceState(null, '', '/?room=' + encodeURIComponent(s.roomId) + '&server=' + region);
+      elapsed = s.elapsedMs;
+      stamp = performance.now();
+      patch({
+        session: s,
+        status: 'connected',
+        statusDetail: '',
+        error: '',
+        errorCode: '',
+        errorCanSwitch: false,
+        region,
+        lobbyNotice: notice || menu.lobbyNotice,
+      });
+      const r = roomState();
+      for (const f of roomListeners) f(r);
+      emit({ kind: 'room', payload: r });
+      break;
+    }
+    case 'pong': {
+      const now = performance.now(),
+        lag = now - data.ts;
+      if (gameRunning() && Number.isFinite(data.elapsedMs) && lag >= 0 && lag < 900) {
+        const estimate = gameSeconds() * 1000;
+        const diff = data.elapsedMs + lag / 2 - estimate;
+        elapsed = estimate + (Math.abs(diff) > 300 ? diff : diff * 0.25);
+        stamp = now;
       }
-
-      case 'join':
-      case 'leave': {
-        const hostSlot = typeof msg.hostSlot === 'number' ? msg.hostSlot : this.roomState.hostSlot;
-        const onlineSlots = Array.isArray(msg.onlineSlots) ? msg.onlineSlots : this.roomState.onlineSlots;
-        const onlineCount = typeof msg.onlineCount === 'number' ? msg.onlineCount : onlineSlots.length;
-        if (msg.type === 'leave' && typeof msg.slot === 'number') {
-          this.latestPlayers.delete(msg.slot);
-        }
-        this.updateRoomState({
-          hostSlot,
-          onlineSlots,
-          onlineCount,
-          mode: this.roomState.localSlot === hostSlot ? 'host' : 'client',
-        });
-        return;
+      break;
+    }
+    case 'state':
+      players.set(data.slot, data.payload);
+      emit({ kind: 'player', payload: data.payload });
+      break;
+    case 'chain':
+      chain = data.payload;
+      emit({ kind: 'chain', payload: chain });
+      break;
+    case 'pull':
+      emit({ kind: 'pull', payload: data.payload });
+      break;
+    case 'event': {
+      const p = data.payload,
+        s = getSession();
+      if (p.type === 'respawn') {
+        flushGame();
+        if (s)
+          patch({
+            session: {
+              ...s,
+              lastResetMs: p.elapsedMs ?? gameSeconds() * 1000,
+              checkpointId: p.checkpointId ?? 'start',
+            },
+          });
       }
+      if (p.type === 'crumble_trigger' && p.platformId) crumbles.set(p.platformId, p);
+      if (p.type === 'checkpoint_activate' && p.checkpointId && s)
+        patch({ session: { ...s, checkpointId: p.checkpointId } });
+      emit({ kind: 'event', payload: p });
+      break;
+    }
+    case 'error':
+      lastServerErrorCode = data.code || '';
+      lastServerErrorMsg = data.message || '操作未完成';
+      patch({ error: lastServerErrorMsg, errorCode: lastServerErrorCode });
+      break;
+    case 'welcome':
+      stop('服务器协议版本不匹配（收到 v1 握手），请切换线路或稍后重试。', 'protocol_mismatch', true);
+      break;
+  }
+}
 
-      case 'state': {
-        if (!msg.payload || typeof msg.payload !== 'object') return;
-        const snapshot = msg.payload as PlayerStateSnapshot;
-        if (typeof snapshot.id !== 'number') return;
-        this.latestPlayers.set(snapshot.id, snapshot);
-        this.emit({ kind: 'player', payload: snapshot });
-        return;
-      }
+function stop(error = '', errorCode = '', errorCanSwitch = false) {
+  clearTimeout(retryTimer);
+  const old = ws;
+  ws = null;
+  old?.close();
+  ticket = '';
+  deadline = 0;
+  persist('');
+  flushGame();
+  history.replaceState(null, '', '/');
+  patch({
+    session: null,
+    status: 'idle',
+    statusDetail: '',
+    error,
+    errorCode,
+    errorCanSwitch,
+    lobbyNotice: '',
+  });
+}
 
-      case 'chain': {
-        if (!msg.payload || typeof msg.payload !== 'object') return;
-        const chain = msg.payload as ChainStateSnapshot;
-        this.latestChain = chain;
-        this.emit({ kind: 'chain', payload: chain });
-        return;
-      }
+export function leaveRoom() {
+  sendAction({ type: 'leave' });
+  stop();
+}
 
-      case 'pull': {
-        if (!msg.payload || typeof msg.payload !== 'object') return;
-        this.emit({ kind: 'pull', payload: msg.payload as PullEventPacket });
-        return;
-      }
-
-      case 'event': {
-        if (!msg.payload || typeof msg.payload !== 'object') return;
-        this.emit({ kind: 'event', payload: msg.payload as LevelEventPacket });
-        return;
-      }
-
-      case 'error': {
-        this.switchToOfflineFallback(msg.message ?? '房间拒绝加入，已切换离线模式');
-        return;
-      }
-
-      default:
-        return;
+export function joinRoom(name: string, room: string, explicitRegion?: ServerRegion) {
+  const cleaned = room.trim().toLowerCase();
+  const prevRegion = menu.region;
+  const inferred = explicitRegion ?? getRegionHintFromCode(cleaned) ?? prevRegion;
+  if (inferred !== prevRegion) {
+    try {
+      localStorage.setItem(REGION_STORAGE_KEY, inferred);
+    } catch {
+      /* optional */
     }
   }
+  lastRetryAction = { kind: 'join', name, room: cleaned };
+  patch({ region: inferred, lobbyNotice: '' });
+  connect(
+    { action: 'join', room: cleaned, name },
+    {
+      region: inferred,
+      crossProbeAllowed: !explicitRegion,
+      autoNotice:
+        !explicitRegion && inferred !== prevRegion
+          ? `已根据房间号自动对齐至${REGION_LABELS[inferred]}`
+          : '',
+    }
+  );
+}
 
-  disconnectRoom(reason?: string): void {
-    this.manuallyClosed = true;
-    this.clearTimers();
-    if (this.ws) {
+export function createRoom(name: string, isPublic: boolean, casual: boolean, explicitRegion?: ServerRegion) {
+  const region = explicitRegion ?? menu.region;
+  lastRetryAction = { kind: 'create', name, isPublic, casual };
+  patch({ region, lobbyNotice: '' });
+  connect(
+    { action: 'create', name, public: isPublic ? '1' : '0', casual: casual ? '1' : '0' },
+    { region }
+  );
+}
+
+export function switchRegionAndRetry() {
+  const next = otherRegion(menu.region);
+  setRegion(next);
+  if (!lastRetryAction) return;
+  if (lastRetryAction.kind === 'create') {
+    createRoom(lastRetryAction.name, lastRetryAction.isPublic, lastRetryAction.casual, next);
+  } else {
+    joinRoom(lastRetryAction.name, lastRetryAction.room, next);
+  }
+}
+
+interface ConnectOptions {
+  region?: ServerRegion;
+  attempt?: number;
+  crossProbeAllowed?: boolean;
+  probedFrom?: ServerRegion;
+  autoNotice?: string;
+}
+
+const HANDSHAKE_TIMEOUT_MS = 9000;
+const SESSION_TIMEOUT_MS = 7000;
+const CONNECTED_SILENCE_MS = 12000;
+
+function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
+  const region = opts.region ?? menu.region;
+  const attempt = opts.attempt ?? 0;
+  clearTimeout(retryTimer);
+  const prev = ws;
+  ws = null;
+  prev?.close();
+  lastServerErrorCode = '';
+  lastServerErrorMsg = '';
+
+  const isResume = Boolean(getSession());
+  const detail = opts.probedFrom
+    ? `在${REGION_LABELS[opts.probedFrom]}未找到房间，正在检查${REGION_LABELS[region]}…`
+    : attempt > 0
+      ? `连接波动，正在重试${REGION_LABELS[region]}…`
+      : isResume
+        ? `正在重连${REGION_LABELS[region]}…`
+        : `正在连接${REGION_LABELS[region]}…`;
+
+  patch({
+    status: isResume ? 'reconnecting' : 'joining',
+    statusDetail: detail,
+    error: '',
+    errorCode: '',
+    errorCanSwitch: false,
+    region,
+  });
+
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(endpoint(params, region));
+  } catch {
+    const info = formatTransportError(region, 'closed', 1006, params.action);
+    stop(info.message, info.errorCode, info.canSwitch);
+    return;
+  }
+
+  ws = socket;
+  let last = performance.now();
+  let opened = false;
+  let joined = false;
+  let timedOutPhase: 'handshake' | 'session_wait' | 'connected' | null = null;
+  let handledClose = false;
+
+  const timer = window.setInterval(() => {
+    if (ws !== socket) {
+      clearInterval(timer);
+      return;
+    }
+    const now = performance.now();
+    const limit = joined ? CONNECTED_SILENCE_MS : opened ? SESSION_TIMEOUT_MS : HANDSHAKE_TIMEOUT_MS;
+    if (now - last > limit) {
+      timedOutPhase = joined ? 'connected' : opened ? 'session_wait' : 'handshake';
       try {
-        this.ws.close(1000, reason ?? 'Client disconnect');
+        socket.close();
       } catch {
         // ignore
       }
-      this.ws = null;
-    }
-    this.updateRoomState({
-      status: 'offline',
-      mode: 'offline',
-      roomId: null,
-      localSlot: 0,
-      hostSlot: 0,
-      onlineSlots: [],
-      onlineCount: 0,
-      fallbackReason: null,
-    });
-  }
-
-  sendPlayerSnapshot(snapshot: PlayerStateSnapshot): void {
-    this.latestPlayers.set(snapshot.id, snapshot);
-    if (!this.isConnectedOnline()) {
-      this.fallback.sendPlayerSnapshot(snapshot);
+      closed(1006);
       return;
     }
-    if (snapshot.id !== this.roomState.localSlot) return;
+    if (joined && socket.readyState === WebSocket.OPEN) send({ type: 'ping', ts: now });
+  }, 1500);
 
-    const now = performance.now();
-    const stateChanged =
-      snapshot.animState !== this.lastSentAnim ||
-      snapshot.grounded !== this.lastSentGrounded ||
-      snapshot.bracing !== this.lastSentBracing;
+  function closed(code: number) {
+    if (handledClose) return;
+    handledClose = true;
+    clearInterval(timer);
+    if (ws !== socket) return;
+    ws = null;
 
-    if (!stateChanged && now - this.lastStateSentAt < STATE_SEND_INTERVAL_MS) {
+    const s = getSession();
+    if (code === 4009) {
+      stop('已在另一个标签页或设备进入该房间。', 'replaced', false);
       return;
     }
-    this.lastStateSentAt = now;
-    this.lastSentAnim = snapshot.animState;
-    this.lastSentGrounded = snapshot.grounded;
-    this.lastSentBracing = snapshot.bracing;
 
-    this.safeSend({ type: 'state', payload: snapshot });
-  }
-
-  sendChainSnapshot(snapshot: ChainStateSnapshot): void {
-    this.latestChain = snapshot;
-    if (!this.isConnectedOnline()) {
-      this.fallback.sendChainSnapshot(snapshot);
+    // Cross-route probe on explicit room_not_found so friends never get stranded by a route mismatch
+    if (
+      !s &&
+      !joined &&
+      params.action === 'join' &&
+      lastServerErrorCode === 'room_not_found' &&
+      opts.crossProbeAllowed &&
+      !opts.probedFrom
+    ) {
+      const alt = otherRegion(region);
+      connect(params, {
+        region: alt,
+        attempt: 0,
+        crossProbeAllowed: false,
+        probedFrom: region,
+        autoNotice: `已在${REGION_LABELS[alt]}找到房间，已自动对齐线路`,
+      });
       return;
     }
-    if (this.roomState.mode !== 'host') return;
-    const now = performance.now();
-    if (now - this.lastChainSentAt < CHAIN_SEND_INTERVAL_MS) return;
-    this.lastChainSentAt = now;
 
-    this.safeSend({ type: 'chain', payload: snapshot });
-  }
-
-  sendPullEvent(event: PullEventPacket): void {
-    if (!this.isConnectedOnline()) {
-      this.fallback.sendPullEvent(event);
+    // If cross-route probe also failed, report both routes truthfully
+    if (!s && !joined && params.action === 'join' && opts.probedFrom) {
+      const codeUpper = (params.room || '').toUpperCase();
+      if (lastServerErrorCode === 'room_not_found') {
+        stop(
+          `国内高速服与 Cloudflare 全球服均未找到房间 ${codeUpper}，请核对房间号或确认房主仍在房间内。`,
+          'room_not_found',
+          false
+        );
+      } else {
+        stop(
+          `${REGION_LABELS[opts.probedFrom]}未找到房间 ${codeUpper}，且备用${REGION_LABELS[region]}暂时无法连接（代码 ${code}）。`,
+          'room_not_found_alt_unreachable',
+          false
+        );
+      }
       return;
     }
-    const now = performance.now();
-    const toggled = event.active !== this.lastPullActive;
-    if (!toggled && now - this.lastPullSentAt < PULL_SEND_INTERVAL_MS) {
+
+    // Explicit server-side rejection (4xxx or JSON error before close)
+    if (code >= 4000 || lastServerErrorMsg) {
+      const errMsg =
+        lastServerErrorMsg ||
+        (code === 4004
+          ? '房间已满（4/4），无法加入。'
+          : code === 4003
+            ? '房主已将你移出房间。'
+            : `连接被服务器关闭（代码 ${code}）。`);
+      const canSwitch = !['room_full', 'room_started', 'kicked', 'host_reconnecting', 'room_not_found'].includes(
+        lastServerErrorCode
+      );
+      stop(errMsg, lastServerErrorCode || `close_${code}`, canSwitch);
       return;
     }
-    this.lastPullSentAt = now;
-    this.lastPullActive = event.active;
-    this.safeSend({ type: 'pull', payload: event });
-  }
 
-  sendLevelEvent(event: LevelEventPacket): void {
-    if (!this.isConnectedOnline()) {
-      this.fallback.sendLevelEvent(event);
+    // Pre-join transient network drop: retry once before failing
+    if (!s && !joined && attempt < 1 && !timedOutPhase) {
+      retryTimer = window.setTimeout(() => {
+        connect(params, { ...opts, region, attempt: attempt + 1 });
+      }, 800);
+      patch({ status: 'joining', statusDetail: `连接波动，正在重试${REGION_LABELS[region]}…` });
       return;
     }
-    this.safeSend({ type: 'event', payload: event });
+
+    if (!s || !ticket || code === 1000) {
+      if (s && code === 1000) {
+        stop('已离开房间。', 'left', false);
+        return;
+      }
+      const phase: 'handshake' | 'session_wait' | 'closed' =
+        timedOutPhase === 'handshake'
+          ? 'handshake'
+          : timedOutPhase === 'session_wait'
+            ? 'session_wait'
+            : 'closed';
+      const info = formatTransportError(region, phase, code, params.action);
+      stop(info.message, info.errorCode, info.canSwitch);
+      return;
+    }
+
+    if (!deadline) deadline = Date.now() + 29000;
+    if (Date.now() >= deadline) {
+      stop(`重连${REGION_LABELS[region]}超时，请重新加入房间。`, 'reconnect_timeout', false);
+      return;
+    }
+    elapsed = gameSeconds() * 1000;
+    stamp = performance.now();
+    patch({ status: 'reconnecting', statusDetail: `正在重连${REGION_LABELS[region]}…` });
+    retryTimer = window.setTimeout(
+      () => connect({ action: 'resume', room: s.roomId, token: ticket }, { region }),
+      1200
+    );
   }
 
-  subscribe(handler: (envelope: NetworkEnvelope) => void): () => void {
-    this.listeners.add(handler);
-    return () => {
-      this.listeners.delete(handler);
-    };
-  }
-
-  getRoomState(): RoomNetworkState {
-    return this.roomState;
-  }
-
-  subscribeRoomState(handler: (state: RoomNetworkState) => void): () => void {
-    this.roomListeners.add(handler);
-    handler(this.roomState);
-    return () => {
-      this.roomListeners.delete(handler);
-    };
-  }
-
-  getLatestSnapshots() {
-    return {
-      players: this.latestPlayers,
-      chain: this.latestChain,
-    };
-  }
-
-  private safeSend(obj: Record<string, unknown>): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    opened = true;
+    last = performance.now();
+    if (!joined) {
+      patch({ statusDetail: `已连接${REGION_LABELS[region]}，正在进入大厅…` });
+    }
+  };
+  socket.onerror = () => {
+    // Browser fires `close` right after `error`; classification happens in `closed()`.
+  };
+  socket.onclose = (ev) => closed(ev.code);
+  socket.onmessage = (ev) => {
+    if (ws !== socket) return;
+    let d: Incoming;
     try {
-      this.ws.send(JSON.stringify(obj));
+      d = JSON.parse(ev.data) as Incoming;
     } catch {
-      // onclose/onerror handles teardown
+      return;
     }
-  }
-
-  private emit(envelope: NetworkEnvelope): void {
-    for (const listener of this.listeners) {
-      listener(envelope);
+    last = performance.now();
+    if (d.type === 'session') {
+      joined = true;
+      lastRetryAction = null;
     }
-  }
+    handle(d, region, d.type === 'session' ? opts.autoNotice || '' : '');
+  };
 }
 
-function createDefaultNetworkTransport(): INetworkTransport {
-  const roomFromUrl = parseRoomIdFromUrl();
-  if (roomFromUrl) {
-    return new WebSocketRoomTransport(roomFromUrl);
-  }
-  return new LocalLoopbackTransport();
-}
-
-export const networkTransport: INetworkTransport = createDefaultNetworkTransport();
+export const networkTransport = {
+  get mode() {
+    return roomState().mode;
+  },
+  getRoomState: roomState,
+  subscribeRoomState(f: (r: RoomNetworkState) => void) {
+    roomListeners.add(f);
+    f(roomState());
+    return () => {
+      roomListeners.delete(f);
+    };
+  },
+  subscribe(f: (e: NetworkEnvelope) => void) {
+    gameListeners.add(f);
+    for (const p of players.values()) f({ kind: 'player', payload: p });
+    for (const p of crumbles.values())
+      if (gameSeconds() * 1000 - (p.elapsedMs ?? 0) < 5600) f({ kind: 'event', payload: p });
+    if (chain) f({ kind: 'chain', payload: chain });
+    return () => {
+      gameListeners.delete(f);
+    };
+  },
+  getLatestSnapshots() {
+    return { players, chain };
+  },
+  sendPlayerSnapshot(payload: PlayerStateSnapshot) {
+    if (!gameRunning() || payload.id !== getSession()?.slot) return;
+    const now = performance.now(),
+      anim = payload.animState + '-' + payload.grounded + '-' + payload.bracing;
+    if ((now - lastPose < 49 && anim === lastAnim) || (ws?.bufferedAmount ?? 0) > 32768) return;
+    lastPose = now;
+    lastAnim = anim;
+    send({ type: 'state', payload });
+  },
+  sendChainSnapshot(payload: ChainStateSnapshot) {
+    const now = performance.now(),
+      s = getSession();
+    if (
+      !gameRunning() ||
+      !s ||
+      s.slot !== s.hostSlot ||
+      now - lastChain < 65 ||
+      (ws?.bufferedAmount ?? 0) > 32768
+    )
+      return;
+    lastChain = now;
+    send({ type: 'chain', payload });
+  },
+  sendPullEvent(payload: PullEventPacket) {
+    const now = performance.now(),
+      intent = payload.targetSlot + '-' + payload.active;
+    if (!gameRunning() || (lastIntent === intent && now - lastPull < 65)) return;
+    lastPull = now;
+    lastIntent = intent;
+    send({ type: 'pull', payload });
+  },
+  sendLevelEvent(payload: LevelEventPacket) {
+    if (gameRunning()) send({ type: 'event', payload });
+  },
+};

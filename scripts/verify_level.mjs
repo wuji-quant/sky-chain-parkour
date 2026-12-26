@@ -1,6 +1,8 @@
 import { LEVEL_STAGES, generateEndlessChunk } from '../src/level/levelData.ts';
+import { PHYSICS } from '../src/physics/constants.ts';
+import { computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
 
-// Full mathematical reachability validator for the 150+ stage 6-biome course (0m -> 662m+) + Endless Ascent chunks
+// Full ballistic & anti-floating-stone validator for the v7 compact high-tempo course + Endless Ascent
 const endless1 = generateEndlessChunk(1);
 const endless2 = generateEndlessChunk(2);
 const allStages = [...LEVEL_STAGES, ...endless1, ...endless2];
@@ -10,6 +12,23 @@ console.log(`Loaded ${LEVEL_STAGES.length} core stages + ${endless1.length + end
 if (LEVEL_STAGES.length < 130) {
   console.error(`FAIL: Expected >= 130 core stages, got ${LEVEL_STAGES.length}`);
   process.exit(1);
+}
+
+// 1. Assert ZERO floating/bobbing stone stages remain anywhere in Core + Endless!
+const movingStages = allStages.filter((s) => s.type === 'moving' || s.moveOffset);
+if (movingStages.length > 0) {
+  console.error(`FAIL: Found ${movingStages.length} forbidden floating/moving stone stages: ${movingStages.map((s) => s.id).join(', ')}`);
+  process.exit(1);
+}
+
+// 2. Assert exact circular footprint parity (w === d) on rounded plateaus so CylinderCollider matches 100%!
+for (const s of allStages) {
+  if ((s.type === 'static' && s.zone !== 'celestial') || s.type === 'bounce' || s.type === 'updraft' || s.type === 'crumble' || s.type === 'pillar') {
+    if (Math.abs(s.size[0] - s.size[2]) > 0.01) {
+      console.error(`FAIL: Rounded stage ${s.id} (${s.name}) has non-circular footprint ${s.size[0]}x${s.size[2]} (mismatches CylinderCollider!)`);
+      process.exit(1);
+    }
+  }
 }
 
 const coreMaxAlt = Math.max(...LEVEL_STAGES.map((s) => s.position[1]));
@@ -27,62 +46,34 @@ function getExitPoint(s) {
       s.position[2] + s.updraft.offset[2],
     ];
   }
-  if (s.type === 'moving' && s.moveOffset) {
-    const a = s.position.map((v, k) => v + s.moveOffset[k]);
-    const b = s.position.map((v, k) => v - s.moveOffset[k]);
-    return a[1] >= b[1] ? a : b;
-  }
   return s.position;
 }
 
 function getEntryPoint(s) {
   if (s.type === 'bridge' && s.bridgeStart) return s.bridgeStart;
-  if (s.type === 'moving' && s.moveOffset) {
-    const a = s.position.map((v, k) => v + s.moveOffset[k]);
-    const b = s.position.map((v, k) => v - s.moveOffset[k]);
-    return a[1] <= b[1] ? a : b;
-  }
   return s.position;
 }
 
 function getReachRadius(s) {
-  if (s.type === 'bridge') return 1.15;
+  if (s.type === 'bridge') return 0.9;
   if (s.type === 'windmill_walk' && s.windmillWalk) return s.windmillWalk.bladeSpan * 0.5;
-  if (s.type === 'seesaw' || s.type === 'pendulum' || s.type === 'crosswind') {
-    return Math.max(s.size[0], s.size[2]) * 0.48;
-  }
+  if (s.type === 'seesaw' || s.type === 'crosswind') return s.size[0] * 0.48;
+  if (s.type === 'pendulum') return s.size[2] * 0.48;
   return Math.min(s.size[0], s.size[2]) * 0.5;
 }
 
 let failures = 0;
 let maxObservedGap = 0;
+let minRegularGap = Infinity;
 let maxObservedRegularDy = 0;
+let worstReachRatio = 0;
 
 for (let i = 0; i < allStages.length - 1; i++) {
   const cur = allStages[i];
   const next = allStages[i + 1];
 
-  let exitPt = getExitPoint(cur);
-  let entryPt = getEntryPoint(next);
-
-  if (cur.type === 'moving' && cur.moveOffset && cur.moveOffset[1] === 0) {
-    const p1 = cur.position.map((v, k) => v + cur.moveOffset[k]);
-    const p2 = cur.position.map((v, k) => v - cur.moveOffset[k]);
-    exitPt =
-      Math.hypot(p1[0] - entryPt[0], p1[2] - entryPt[2]) <
-      Math.hypot(p2[0] - entryPt[0], p2[2] - entryPt[2])
-        ? p1
-        : p2;
-  }
-  if (next.type === 'moving' && next.moveOffset && next.moveOffset[1] === 0) {
-    const p1 = next.position.map((v, k) => v + next.moveOffset[k]);
-    const p2 = next.position.map((v, k) => v - next.moveOffset[k]);
-    entryPt =
-      Math.hypot(p1[0] - exitPt[0], p1[2] - exitPt[2]) <
-      Math.hypot(p2[0] - exitPt[0], p2[2] - exitPt[2])
-        ? p1
-        : p2;
-  }
+  const exitPt = getExitPoint(cur);
+  const entryPt = getEntryPoint(next);
 
   const centerDist = Math.hypot(entryPt[0] - exitPt[0], entryPt[2] - exitPt[2]);
   const exitRadius = cur.type === 'updraft' ? cur.updraft.radius : getReachRadius(cur);
@@ -91,10 +82,7 @@ for (let i = 0; i < allStages.length - 1; i++) {
   const dy = entryPt[1] - exitPt[1];
 
   if (cur.type === 'bridge' && cur.bridgeStart && cur.bridgeEnd) {
-    const bHoriz = Math.hypot(
-      cur.bridgeEnd[0] - cur.bridgeStart[0],
-      cur.bridgeEnd[2] - cur.bridgeStart[2]
-    );
+    const bHoriz = Math.hypot(cur.bridgeEnd[0] - cur.bridgeStart[0], cur.bridgeEnd[2] - cur.bridgeStart[2]);
     const bDy = cur.bridgeEnd[1] - cur.bridgeStart[1];
     const slopeDeg = (Math.atan2(bDy, bHoriz) * 180) / Math.PI;
     if (slopeDeg > 31) {
@@ -103,16 +91,28 @@ for (let i = 0; i < allStages.length - 1; i++) {
     }
   }
 
-  // Max normal jump apex = 12.3^2 / 53 = 2.85m; Bounce mushroom apex = 19.3^2 / 53 = 7.03m!
-  const maxAllowedDy = cur.type === 'bounce' && cur.bounce ? (cur.bounce.power ** 2) / 53 - 0.35 : 2.35;
-  const maxAllowedEdgeGap = cur.type === 'updraft' ? 4.8 : cur.type === 'bounce' ? 5.2 : 4.2;
+  // Exact ballistic parabolic check (conservative: WITHOUT apex hold bonus!)
+  const launchVy = cur.type === 'bounce' && cur.bounce ? cur.bounce.power : PHYSICS.JUMP_VELOCITY;
+  const ballistic = computeBallisticReachAtDy(dy, launchVy, PHYSICS.RUN_SPEED, false);
+  const safeMaxHoriz = cur.type === 'updraft' ? 4.6 : ballistic.maxHorizDist * 0.80;
+  const chainSafeCap = cur.type === 'bounce' ? 4.5 : 4.4;
+  const allowedGap = Math.min(safeMaxHoriz, chainSafeCap);
 
   if (cur.type !== 'bounce' && dy > maxObservedRegularDy) maxObservedRegularDy = dy;
   if (edgeGap > maxObservedGap) maxObservedGap = edgeGap;
+  if (cur.type !== 'bridge' && next.type !== 'bridge' && cur.type !== 'updraft' && edgeGap < minRegularGap) {
+    minRegularGap = edgeGap;
+  }
+  if (cur.type !== 'updraft' && ballistic.maxHorizDist > 0.1) {
+    worstReachRatio = Math.max(worstReachRatio, edgeGap / ballistic.maxHorizDist);
+  }
 
-  if (dy > maxAllowedDy || edgeGap > maxAllowedEdgeGap) {
+  if (cur.type !== 'updraft' && !ballistic.reachable) {
+    console.error(`FAIL: ${cur.id} -> ${next.id} (${cur.name} -> ${next.name}): dy=${dy.toFixed(2)}m exceeds ballistic peak ${ballistic.peakY.toFixed(2)}m!`);
+    failures++;
+  } else if (edgeGap > allowedGap) {
     console.error(
-      `FAIL: ${cur.id} -> ${next.id} (${cur.name} -> ${next.name}): dy=${dy.toFixed(2)}m (max ${maxAllowedDy.toFixed(2)}), edgeGap=${edgeGap.toFixed(2)}m (max ${maxAllowedEdgeGap.toFixed(2)})`
+      `FAIL: ${cur.id} -> ${next.id} (${cur.name} -> ${next.name}): edgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (ballistic max=${ballistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
     );
     failures++;
   }
@@ -123,10 +123,12 @@ const zones = new Set(LEVEL_STAGES.map((s) => s.zone));
 const checkpoints = LEVEL_STAGES.filter((s) => s.checkpoint);
 
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
-console.log(`Core Mechanics (${types.size}): ${[...types].join(', ')}`);
+console.log(`Core Mechanics (${types.size}, ZERO moving stones): ${[...types].join(', ')}`);
 console.log(`Core Checkpoints (${checkpoints.length}): ${checkpoints.map((c) => `${c.checkpoint.id}@${Math.round(c.position[1])}m`).join(' | ')}`);
 console.log(`Core Summit Altitude: ${coreMaxAlt.toFixed(1)}m | Endless Chunk 2 Top: ${endless2[endless2.length - 1].position[1].toFixed(1)}m`);
-console.log(`Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Max Edge Gap: ${maxObservedGap.toFixed(2)}m`);
+console.log(
+  `Regular Gaps: min=${minRegularGap.toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Ballistic Usage: ${(worstReachRatio * 100).toFixed(1)}% (limit 80%)`
+);
 
 if (zones.size < 6) {
   console.error(`FAIL: Expected 6 biomes, got ${zones.size}`);
@@ -136,4 +138,4 @@ if (failures > 0) {
   console.error(`Level verification FAILED with ${failures} unreachable transitions.`);
   process.exit(1);
 }
-console.log(`PASS: All ${LEVEL_STAGES.length} core + ${endless1.length + endless2.length} endless stages mathematically verified reachable!`);
+console.log(`PASS: All ${LEVEL_STAGES.length} core + ${endless1.length + endless2.length} endless stages verified ZERO floating stones, 100% circular collider parity & 100% ballistically reachable!`);

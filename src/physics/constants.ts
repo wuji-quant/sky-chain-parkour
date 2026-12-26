@@ -1,18 +1,21 @@
 export const PHYSICS = {
-  GRAVITY: -26.5,
-  FALL_GRAVITY_MULTIPLIER: 1.24,
-  JUMP_VELOCITY: 12.4,
-  JUMP_CUT_MULTIPLIER: 0.56,
-  RUN_SPEED: 7.9,
-  GROUND_ACCEL: 56.0,
-  GROUND_DECEL: 48.0,
-  BRACED_GROUND_DECEL: 155.0, // Strong anti-slip ground anchor while holding F / RMB
+  // Crisp, punchy parkour jump feel ("爽跳": snappy launch, brief apex control, fast grounded descent)
+  GRAVITY: -27.2,
+  FALL_GRAVITY_MULTIPLIER: 1.28,
+  APEX_GRAVITY_MULTIPLIER: 0.78, // Subtle hang-time precision near jump crest for landing on compact pillars
+  APEX_VY_THRESHOLD: 1.85,
+  JUMP_VELOCITY: 13.05,
+  JUMP_CUT_MULTIPLIER: 0.54,
+  RUN_SPEED: 8.35,
+  GROUND_ACCEL: 68.0,
+  GROUND_DECEL: 58.0,
+  BRACED_GROUND_DECEL: 165.0, // Strong anti-slip ground anchor while holding F / RMB
   BRACED_SPEED_MULT: 0.28,
-  AIR_ACCEL: 38.0, // Responsive mid-air steering control
-  AIR_DECEL: 5.0,
+  AIR_ACCEL: 48.0, // Razor-sharp mid-air micro-correction
+  AIR_DECEL: 9.5, // Clean mid-air braking to stick compact stepping landings
   MAX_FALL_SPEED: -35.0,
-  COYOTE_TIME: 0.15,
-  JUMP_BUFFER_TIME: 0.15,
+  COYOTE_TIME: 0.16,
+  JUMP_BUFFER_TIME: 0.18,
   DETACH_WINDOW: 0.15, // Forced ground-detach grace period after every jump (zero slope snap!)
   MAX_CLIMB_SLOPE_DEG: 48.0,
   AUTOSTEP_MAX_HEIGHT: 0.35,
@@ -38,9 +41,9 @@ export const PHYSICS = {
   CRUMBLE_DELAY: 1.5,
   CRUMBLE_RESPAWN: 4.0,
 
-  BOUNCE_VELOCITY: 19.3,
-  UPDRAFT_TARGET_VY: 12.6,
-  UPDRAFT_ACCEL: 48.0,
+  BOUNCE_VELOCITY: 19.8,
+  UPDRAFT_TARGET_VY: 13.0,
+  UPDRAFT_ACCEL: 50.0,
 
   // Altitude chunking performance windows
   CHUNK_HEIGHT: 45,
@@ -48,7 +51,7 @@ export const PHYSICS = {
   VISIBLE_LANDMARK_WINDOW: 165,
 
   VOID_RESET_Y: -20.0,
-  SUMMIT_ALTITUDE: 663,
+  SUMMIT_ALTITUDE: 661,
 } as const;
 
 export type AltitudeZone =
@@ -96,7 +99,7 @@ export const ZONE_LABELS: Record<AltitudeZone, { zh: string; subtitle: string; c
   },
   celestial: {
     zh: '苍穹金色神殿',
-    subtitle: '550–663m+ · Celestial Golden Temple',
+    subtitle: '550–661m+ · Celestial Golden Temple',
     color: '#ffe585',
   },
 };

@@ -1,7 +1,7 @@
-import { simulateRampRunAndJump, projectVelocityOntoSlope } from '../src/physics/slopePhysics.ts';
+import { simulateRampRunAndJump, projectVelocityOntoSlope, computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 
-console.log('=== Sky Chain Parkour v4 Slope & Jump Physics Verification ===');
+console.log('=== Sky Chain Parkour v7 Crisp Jump & Slope Physics Verification ===');
 
 const flat = simulateRampRunAndJump(0);
 const slope25 = simulateRampRunAndJump(25);
@@ -17,7 +17,13 @@ for (const r of [flat, slope25, slope35, slope45]) {
   );
 }
 
-// Verify tangent orthogonality: v · n === 0 on 35° ramp
+const reachFlat = computeBallisticReachAtDy(0, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
+const reachClimb = computeBallisticReachAtDy(2.4, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
+console.log(
+  `Conservative Ballistic Reach (no apex hold): dy=0m -> ${reachFlat.maxHorizDist.toFixed(2)}m (peak ${reachFlat.peakY.toFixed(2)}m) | ` +
+    `dy=2.40m -> ${reachClimb.maxHorizDist.toFixed(2)}m (reachable=${reachClimb.reachable})`
+);
+
 const rad35 = (35 * Math.PI) / 180;
 const p35 = projectVelocityOntoSlope(1, 0, PHYSICS.RUN_SPEED, -Math.sin(rad35), Math.cos(rad35), 0);
 const dotNormal = p35.vx * -Math.sin(rad35) + p35.vy * Math.cos(rad35);
@@ -33,8 +39,11 @@ if (slope35.reSnappedDuringDetach || slope45.reSnappedDuringDetach) failures.pus
 if (slope35.peakHeightAboveTakeoff < flat.peakHeightAboveTakeoff) {
   failures.push(`35° uphill peak (${slope35.peakHeightAboveTakeoff.toFixed(2)}m) lower than flat (${flat.peakHeightAboveTakeoff.toFixed(2)}m)`);
 }
-if (slope35.peakClearanceAboveSlope < 1.6) {
+if (slope35.peakClearanceAboveSlope < 1.8) {
   failures.push(`35° ramp jump clearance too low: ${slope35.peakClearanceAboveSlope.toFixed(2)}m`);
+}
+if (!reachClimb.reachable || reachClimb.maxHorizDist < 5.0) {
+  failures.push(`Ballistic reach at dy=2.40m insufficient: ${reachClimb.maxHorizDist.toFixed(2)}m`);
 }
 
 if (failures.length > 0) {
@@ -44,6 +53,6 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `PASS: 0° Flat vs 35° Uphill Bridge parity confirmed! Speed parity=${(speedParity * 100).toFixed(1)}%, ` +
+  `PASS: 0° Flat vs 35° Uphill parity confirmed! Speed parity=${(speedParity * 100).toFixed(1)}%, ` +
     `35° PeakAboveTakeoff=${slope35.peakHeightAboveTakeoff.toFixed(2)}m vs Flat=${flat.peakHeightAboveTakeoff.toFixed(2)}m, Zero detach re-snap!`
 );

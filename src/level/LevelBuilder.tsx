@@ -15,6 +15,7 @@ import {
   RuinArchProp,
   SnowShrineProp,
   SummitTempleAltarProp,
+  UpdraftWindTotemProp,
   useExtractedGLBMesh,
   useScenicMaterialSet,
   WindmillTowerProp,
@@ -121,18 +122,16 @@ function useObstacleRegistration(id: string, x: number, y: number, z: number, ra
 }
 
 /**
- * Instanced GLB Island Undersides & Carved Stone Pillar Columns per Chunk:
- * Compresses 25–40 individual island underside & column draw calls down to JUST 4 InstancedMesh calls!
+ * Instanced v7 A100 PBR+Draco Island Undersides & Carved Lotus Stepping Pillars per Chunk:
+ * Compresses 25–40 individual island underside & column draw calls down to JUST 3 InstancedMesh calls!
  */
 function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
-  const heroMesh = useExtractedGLBMesh('/assets/models/cliff_island_hero.glb', '#ffbf78', 0.46);
-  const bMesh = useExtractedGLBMesh('/assets/models/floating_island_b.glb', '#ffbf78', 0.46);
-  const basaltMesh = useExtractedGLBMesh('/assets/models/cliff_rock_base.glb', '#d4b4f0', 0.46);
-  const pillarMesh = useExtractedGLBMesh('/assets/models/stone_pillar.glb', '#ffd494', 0.48);
+  const sculptIslandMesh = useExtractedGLBMesh('/assets/models/floating_island_sculpt_a.glb', '#ffbf78', 0.48);
+  const crystalIslandMesh = useExtractedGLBMesh('/assets/models/floating_island_crystal_b.glb', '#7ef2ff', 0.54);
+  const pillarMesh = useExtractedGLBMesh('/assets/models/carved_stepping_pillar.glb', '#ffd494', 0.52);
 
-  const heroRef = useRef<THREE.InstancedMesh>(null);
-  const bRef = useRef<THREE.InstancedMesh>(null);
-  const basaltRef = useRef<THREE.InstancedMesh>(null);
+  const sculptRef = useRef<THREE.InstancedMesh>(null);
+  const crystalRef = useRef<THREE.InstancedMesh>(null);
   const pillarRef = useRef<THREE.InstancedMesh>(null);
 
   const buckets = useMemo(() => {
@@ -145,9 +144,8 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       sz: number;
       ry: number;
     }
-    const hero: UnderItem[] = [];
-    const b: UnderItem[] = [];
-    const basalt: UnderItem[] = [];
+    const sculpt: UnderItem[] = [];
+    const crystal: UnderItem[] = [];
     const pillars: UnderItem[] = [];
 
     const pushIsland = (
@@ -162,42 +160,47 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       ry = 0
     ) => {
       if (!refAsset) return;
-      const sx = (w * 1.16) / Math.max(refAsset.size.x, 0.1);
-      const szScale = (d * 1.16) / Math.max(refAsset.size.z, 0.1);
-      const targetH = Math.max(h * 1.2, Math.min(w, d) * 0.78);
+      // Tight 1.04x footprint fit under exact CylinderCollider plateau -> crisp sculptural cliff overhang, ZERO floating gap!
+      const sx = (w * 1.04) / Math.max(refAsset.size.x, 0.1);
+      const szScale = (d * 1.04) / Math.max(refAsset.size.z, 0.1);
+      const targetH = Math.max(h * 1.15, Math.min(w, d) * 0.78);
       const sy = targetH / Math.max(refAsset.size.y, 0.1);
-      // Top of normalized GLB sits at local y = 0 -> place at `y - 0.34` cleanly below walkable deck!
-      list.push({ x, y: y - 0.34, z, sx, sy, sz: szScale, ry });
+      // Top of flat-capped GLB sits at local y = 0 -> seat cleanly at y - 0.30 right beneath walkable deck rim!
+      list.push({ x, y: y - 0.3, z, sx, sy, sz: szScale, ry });
     };
 
     for (const s of stages) {
       const [x, y, z] = s.position;
       const [w, h, d] = s.size;
-      if (s.type === 'static') {
-        if (s.zone === 'pillars' || s.zone === 'snowpeak') {
-          pushIsland(basalt, basaltMesh, x, y, z, w, h, d);
-        } else if (s.zone === 'windmill') {
-          pushIsland(b, bMesh, x, y, z, w, h, d);
+      const yawJitter = ((s.index * 1.37) % (Math.PI * 2));
+      if (s.type === 'static' || s.type === 'bounce' || s.type === 'updraft') {
+        if (s.zone === 'pillars' || s.zone === 'snowpeak' || s.zone === 'celestial') {
+          pushIsland(crystal, crystalIslandMesh, x, y, z, w, h, d, yawJitter);
         } else {
-          pushIsland(hero, heroMesh, x, y, z, w, h, d);
-        }
-      } else if (s.type === 'bounce' || s.type === 'updraft') {
-        if (s.zone === 'tundra' || s.zone === 'aqueduct') {
-          pushIsland(hero, heroMesh, x, y, z, w, h, d);
-        } else {
-          pushIsland(b, bMesh, x, y, z, w, h, d);
+          pushIsland(sculpt, sculptIslandMesh, x, y, z, w, h, d, yawJitter);
         }
       } else if (s.type === 'pendulum') {
-        pushIsland(b, bMesh, x, y, z, w, h, d, s.rotationY ?? 0);
+        pushIsland(
+          s.zone === 'pillars' || s.zone === 'snowpeak' || s.zone === 'celestial' ? crystal : sculpt,
+          s.zone === 'pillars' || s.zone === 'snowpeak' || s.zone === 'celestial' ? crystalIslandMesh : sculptIslandMesh,
+          x,
+          y,
+          z,
+          w,
+          h,
+          d,
+          s.rotationY ?? 0
+        );
       } else if (s.type === 'pillar' && pillarMesh) {
-        const sx = (w * 0.92) / Math.max(pillarMesh.size.x, 0.1);
-        const szScale = (w * 0.92) / Math.max(pillarMesh.size.z, 0.1);
-        const sy = h / Math.max(pillarMesh.size.y, 0.1);
-        pillars.push({ x, y: y - 0.1, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
+        // Exact 1:1 top-cap fit with CylinderCollider(h/2, w/2): flat-planed lotus capital sits dead flush at y = 0!
+        const sx = (w * 1.01) / Math.max(pillarMesh.size.x, 0.1);
+        const szScale = (d * 1.01) / Math.max(pillarMesh.size.z, 0.1);
+        const sy = Math.max(h * 0.78, w * 1.55) / Math.max(pillarMesh.size.y, 0.1);
+        pillars.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
       }
     }
-    return { hero, b, basalt, pillars };
-  }, [stages, heroMesh, bMesh, basaltMesh, pillarMesh]);
+    return { sculpt, crystal, pillars };
+  }, [stages, sculptIslandMesh, crystalIslandMesh, pillarMesh]);
 
   useEffect(() => {
     const fill = (
@@ -216,34 +219,25 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       mesh.count = items.length;
       mesh.instanceMatrix.needsUpdate = true;
     };
-    fill(heroRef.current, buckets.hero);
-    fill(bRef.current, buckets.b);
-    fill(basaltRef.current, buckets.basalt);
+    fill(sculptRef.current, buckets.sculpt);
+    fill(crystalRef.current, buckets.crystal);
     fill(pillarRef.current, buckets.pillars);
   }, [buckets]);
 
   return (
     <group name="chunk-instanced-understructures">
-      {heroMesh && buckets.hero.length > 0 && (
+      {sculptIslandMesh && buckets.sculpt.length > 0 && (
         <instancedMesh
-          ref={heroRef}
-          args={[heroMesh.geom, heroMesh.mat, buckets.hero.length]}
+          ref={sculptRef}
+          args={[sculptIslandMesh.geom, sculptIslandMesh.mat, buckets.sculpt.length]}
           receiveShadow
           frustumCulled={false}
         />
       )}
-      {bMesh && buckets.b.length > 0 && (
+      {crystalIslandMesh && buckets.crystal.length > 0 && (
         <instancedMesh
-          ref={bRef}
-          args={[bMesh.geom, bMesh.mat, buckets.b.length]}
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-      {basaltMesh && buckets.basalt.length > 0 && (
-        <instancedMesh
-          ref={basaltRef}
-          args={[basaltMesh.geom, basaltMesh.mat, buckets.basalt.length]}
+          ref={crystalRef}
+          args={[crystalIslandMesh.geom, crystalIslandMesh.mat, buckets.crystal.length]}
           receiveShadow
           frustumCulled={false}
         />
@@ -276,76 +270,80 @@ function StaticPlatform({
   const cpActive = stage.checkpoint ? unlockedCheckpoints.includes(stage.checkpoint.id) : false;
 
   const hasLantern = Boolean(stage.checkpoint && !stage.isSummit);
-  const lanternX = x - w * 0.28;
-  const lanternZ = z + d * 0.21;
-  // Widened pavilion smooth collider radius (0.92m) matches actual pagoda eaves & pillars -> ZERO pavilion clipping!
-  useObstacleRegistration(`${stage.id}_cp`, lanternX, y + 1.0, lanternZ, 0.96, chunkActive && hasLantern);
+  const lanternX = x - w * 0.25;
+  const lanternZ = z + d * 0.19;
+  // Smooth collider radius matched to pagoda eaves & pillars -> ZERO pavilion clipping!
+  useObstacleRegistration(`${stage.id}_cp`, lanternX, y + 1.0, lanternZ, 0.92, chunkActive && hasLantern);
 
   const hasRuinArch = stage.propTag === 'ruin_gate' || stage.propTag === 'ruin_arch';
   const hasAqueductArch = stage.propTag === 'aqueduct_arch';
   const hasSnowShrine = stage.propTag === 'snow_shrine';
   const hasAnyArch = hasRuinArch || hasAqueductArch || hasSnowShrine;
   const archX = x;
-  const archZ = z - d * 0.31;
-  const archScale = stage.propTag === 'ruin_gate' ? 1.02 : 0.78;
-  const pillarHalfSpan = 2.15 * archScale;
-  useObstacleRegistration(`${stage.id}_archL`, archX - pillarHalfSpan, y + 1.6, archZ, 0.68, chunkActive && hasAnyArch && w >= 5.6);
-  useObstacleRegistration(`${stage.id}_archR`, archX + pillarHalfSpan, y + 1.6, archZ, 0.68, chunkActive && hasAnyArch && w >= 5.6);
+  const archZ = z - d * 0.24;
+  const archScale = stage.propTag === 'ruin_gate' ? 0.94 : 0.80;
+  // Exact measured pillar span from ancient_sky_torii.glb manifest (left x=-1.745, right x=+1.831, r=0.62)
+  const pillarLeftX = hasRuinArch ? -1.75 * archScale : -2.05 * archScale;
+  const pillarRightX = hasRuinArch ? 1.83 * archScale : 2.05 * archScale;
+  const pillarColRadius = hasRuinArch ? 0.56 * archScale : 0.54;
+  useObstacleRegistration(`${stage.id}_archL`, archX + pillarLeftX, y + 1.6, archZ, pillarColRadius + 0.08, chunkActive && hasAnyArch && w >= 5.2);
+  useObstacleRegistration(`${stage.id}_archR`, archX + pillarRightX, y + 1.6, archZ, pillarColRadius + 0.08, chunkActive && hasAnyArch && w >= 5.2);
 
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
   const useRoundedPlateau = stage.zone !== 'celestial';
-  const cylRadius = Math.max(w, d) * 0.52;
-  const cylScaleX = w / (cylRadius * 2);
-  const cylScaleZ = d / (cylRadius * 2);
+  // Exact 1:1 visual-to-physics circular radius (zero mismatched square corners!)
+  const cylRadius = Math.min(w, d) * 0.5;
   const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
 
   return (
     <group>
       <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CuboidCollider args={[w * 0.48, h / 2, d * 0.48]} friction={0.86} restitution={0} />
-
         {useRoundedPlateau ? (
-          <group>
-            <mesh
-              position={[0, h / 2 - 0.19, 0]}
-              scale={[cylScaleX, 1, cylScaleZ]}
-              castShadow
-              receiveShadow
-              material={plateauMats}
-            >
-              <cylinderGeometry args={[cylRadius * 0.99, cylRadius * 0.92, 0.38, 28]} />
-            </mesh>
-            <mesh
-              position={[0, h / 2 - 0.54, 0]}
-              scale={[cylScaleX, 1, cylScaleZ]}
-              receiveShadow
-              material={rimMat}
-            >
-              <cylinderGeometry args={[cylRadius * 0.94, cylRadius * 0.78, 0.36, 20]} />
-            </mesh>
-          </group>
+          <>
+            <CylinderCollider args={[h / 2, cylRadius]} friction={0.86} restitution={0} />
+            <group>
+              <mesh
+                position={[0, h / 2 - 0.19, 0]}
+                castShadow
+                receiveShadow
+                material={plateauMats}
+              >
+                <cylinderGeometry args={[cylRadius, cylRadius * 0.93, 0.38, 28]} />
+              </mesh>
+              <mesh
+                position={[0, h / 2 - 0.54, 0]}
+                receiveShadow
+                material={rimMat}
+              >
+                <cylinderGeometry args={[cylRadius * 0.94, cylRadius * 0.78, 0.36, 20]} />
+              </mesh>
+            </group>
+          </>
         ) : (
-          <group>
-            <mesh position={[0, h / 2 - 0.16, 0]} castShadow receiveShadow material={mats.temple}>
-              <boxGeometry args={[w, 0.32, d]} />
-            </mesh>
-            <mesh position={[0, h / 2 - 0.36, 0]} material={mats.goldAccent}>
-              <boxGeometry args={[w + 0.18, 0.12, d + 0.18]} />
-            </mesh>
-            <mesh position={[0, h / 2 - 0.62, 0]} material={mats.temple}>
-              <boxGeometry args={[w * 0.9, 0.42, d * 0.9]} />
-            </mesh>
-          </group>
+          <>
+            <CuboidCollider args={[w * 0.5, h / 2, d * 0.5]} friction={0.86} restitution={0} />
+            <group>
+              <mesh position={[0, h / 2 - 0.16, 0]} castShadow receiveShadow material={mats.temple}>
+                <boxGeometry args={[w, 0.32, d]} />
+              </mesh>
+              <mesh position={[0, h / 2 - 0.36, 0]} material={mats.goldAccent}>
+                <boxGeometry args={[w + 0.14, 0.12, d + 0.14]} />
+              </mesh>
+              <mesh position={[0, h / 2 - 0.62, 0]} material={mats.temple}>
+                <boxGeometry args={[w * 0.9, 0.42, d * 0.9]} />
+              </mesh>
+            </group>
+          </>
         )}
 
         {stage.zone === 'aqueduct' && w >= 4.2 && (
           <group position={[0, h / 2, 0]}>
             {[-1, 1].map((side) => (
-              <group key={side} position={[side * (w * 0.43), 0.24, 0]}>
-                <CuboidCollider args={[0.17, 0.24, d * 0.28]} friction={0} restitution={0} />
+              <group key={side} position={[side * (cylRadius * 0.82), 0.24, 0]}>
+                <CuboidCollider args={[0.16, 0.24, cylRadius * 0.48]} friction={0} restitution={0} />
                 <mesh castShadow receiveShadow material={mats.aqueductStone}>
-                  <boxGeometry args={[0.34, 0.48, d * 0.56]} />
+                  <boxGeometry args={[0.32, 0.48, cylRadius * 0.96]} />
                 </mesh>
               </group>
             ))}
@@ -354,18 +352,17 @@ function StaticPlatform({
 
         {stage.zone === 'snowpeak' && !stage.isSummit && (
           <mesh
-            position={[0, h / 2 + 0.02, 0]}
-            scale={[cylScaleX * 0.94, 0.22, cylScaleZ * 0.94]}
+            position={[0, h / 2 + 0.015, 0]}
             receiveShadow
             material={mats.snowTop}
           >
-            <cylinderGeometry args={[cylRadius * 0.86, cylRadius * 0.98, 0.35, 12]} />
+            <cylinderGeometry args={[cylRadius * 0.82, cylRadius * 0.95, 0.08, 16]} />
           </mesh>
         )}
       </RigidBody>
 
       {/* Biome-Dedicated Monument Landmarks with full Twin Pillar + Overhead Lintel smooth colliders */}
-      {hasAnyArch && w >= 5.6 && (
+      {hasAnyArch && w >= 5.2 && (
         <group>
           {hasAqueductArch ? (
             <AqueductArchProp position={[archX, y, archZ]} rotationY={0} scale={archScale * 0.92} />
@@ -375,10 +372,10 @@ function StaticPlatform({
             <RuinArchProp position={[archX, y, archZ]} rotationY={0} scale={archScale} />
           )}
           <RigidBody type="fixed" position={[archX, y, archZ]} colliders={false}>
-            <CylinderCollider position={[-pillarHalfSpan, 2.0 * archScale, 0]} args={[2.0 * archScale, 0.54]} friction={0} />
-            <CylinderCollider position={[pillarHalfSpan, 2.0 * archScale, 0]} args={[2.0 * archScale, 0.54]} friction={0} />
+            <CylinderCollider position={[pillarLeftX, 2.2 * archScale, 0]} args={[2.2 * archScale, pillarColRadius]} friction={0} />
+            <CylinderCollider position={[pillarRightX, 2.2 * archScale, 0]} args={[2.2 * archScale, pillarColRadius]} friction={0} />
             {/* Overhead lintel collider prevents jumping straight through arch crown */}
-            <CuboidCollider position={[0, 4.15 * archScale, 0]} args={[pillarHalfSpan + 0.55, 0.48, 0.58]} friction={0} />
+            <CuboidCollider position={[0, 4.45 * archScale, 0]} args={[Math.abs(pillarRightX) + 0.75 * archScale, 0.42 * archScale, 0.55 * archScale]} friction={0} />
           </RigidBody>
         </group>
       )}
@@ -424,29 +421,22 @@ function StaticPlatform({
   );
 }
 
-function PillarPlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet }) {
+function PillarPlatform({ stage }: { stage: LevelStage }) {
   const [x, y, z] = stage.position;
-  const [w] = stage.size;
+  const [w, h] = stage.size;
   const r = w * 0.5;
   const yaw = stage.rotationY ?? 0;
 
-  const deckMat = selectDeckMaterial(stage, mats);
-  const accentMat =
-    stage.zone === 'celestial'
-      ? mats.goldAccent
-      : stage.zone === 'snowpeak'
-        ? mats.snowTop
-        : mats.stone;
-
   return (
     <RigidBody type="fixed" position={[x, y, z]} rotation={[0, yaw, 0]} colliders={false}>
-      <CylinderCollider position={[0, -0.45, 0]} args={[0.45, r * 0.98]} friction={0.88} restitution={0} />
-      <mesh position={[0, -0.11, 0]} castShadow receiveShadow material={deckMat}>
-        <cylinderGeometry args={[r * 1.02, r * 0.94, 0.22, 8]} />
-      </mesh>
-      <mesh position={[0, -0.27, 0]} receiveShadow material={accentMat}>
-        <cylinderGeometry args={[r * 0.88, r * 0.92, 0.14, 8]} />
-      </mesh>
+      {/* Exact 1:1 lotus-capital CylinderCollider + deep column shaft collider; visual is instanced carved_stepping_pillar.glb */}
+      <CylinderCollider position={[0, -0.35, 0]} args={[0.35, r]} friction={0.88} restitution={0} />
+      <CylinderCollider
+        position={[0, -Math.max(1.2, h * 0.45), 0]}
+        args={[Math.max(1.0, h * 0.42), r * 0.68]}
+        friction={0}
+        restitution={0}
+      />
     </RigidBody>
   );
 }
@@ -480,18 +470,19 @@ function BouncePlatform({
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
   const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
+  const r = Math.min(w, d) * 0.5;
 
   return (
     <group>
       <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CuboidCollider args={[w * 0.48, h / 2, d * 0.48]} friction={0.85} restitution={0} />
+        <CylinderCollider args={[h / 2, r]} friction={0.85} restitution={0} />
         <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
-          <cylinderGeometry args={[w * 0.5, w * 0.44, 0.38, 14]} />
+          <cylinderGeometry args={[r, r * 0.9, 0.38, 20]} />
         </mesh>
       </RigidBody>
 
       <RigidBody type="fixed" position={[x, y + 0.65, z]} colliders={false}>
-        <CylinderCollider args={[0.65, bounce.radius * 0.8]} friction={0.4} restitution={0.2} />
+        <CylinderCollider args={[0.65, bounce.radius * 0.78]} friction={0.2} restitution={0.15} />
       </RigidBody>
       <BouncyMushroomProp
         position={[x, y, z]}
@@ -630,22 +621,22 @@ function BridgePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
 
   return (
     <RigidBody type="fixed" position={geom.mid} quaternion={geom.quat} colliders={false}>
-      {/* Extended (+0.36m) buttery-smooth zero-friction ramp collider bridging island seams seamlessly! */}
+      {/* Extended (+0.34m) deep zero-friction ramp collider (min 0.74m thick -> ZERO high-speed drop tunneling!) */}
       <CuboidCollider
-        position={[0, -geom.thickness * 0.5, 0]}
-        args={[geom.width * 0.52, geom.thickness * 0.5, geom.slopeLen * 0.5 + 0.36]}
+        position={[0, -Math.max(0.37, geom.thickness * 0.5), 0]}
+        args={[geom.width * 0.5, Math.max(0.37, geom.thickness * 0.5), geom.slopeLen * 0.5 + 0.34]}
         friction={0}
         restitution={0}
       />
-      {/* Smooth zero-friction invisible side handrail guard colliders preventing rail/post clipping! */}
+      {/* Smooth zero-friction invisible side handrail guard colliders aligned with rope posts! */}
       <CuboidCollider
-        position={[-(geom.width * 0.5 - 0.04), 0.52, 0]}
+        position={[-(geom.width * 0.5 - 0.06), 0.52, 0]}
         args={[0.10, 0.52, geom.slopeLen * 0.48]}
         friction={0}
         restitution={0}
       />
       <CuboidCollider
-        position={[geom.width * 0.5 - 0.04, 0.52, 0]}
+        position={[geom.width * 0.5 - 0.06, 0.52, 0]}
         args={[0.10, 0.52, geom.slopeLen * 0.48]}
         friction={0}
         restitution={0}
@@ -659,76 +650,6 @@ function BridgePlatform({ stage, mats }: { stage: LevelStage; mats: MaterialSet 
           <meshStandardMaterial color="#fff0b8" emissive="#ffaa38" emissiveIntensity={1.6} />
         </mesh>
       )}
-    </RigidBody>
-  );
-}
-
-function MovingPlatform({
-  stage,
-  mats,
-  chunkActive,
-}: {
-  stage: LevelStage;
-  mats: MaterialSet;
-  chunkActive: boolean;
-}) {
-  const bodyRef = useRef<RapierRigidBody>(null);
-  const [bx, by, bz] = stage.position;
-  const [w, h, d] = stage.size;
-  const offset = stage.moveOffset ?? [0, 0, 0];
-  const speed = stage.moveSpeed ?? 0.6;
-  const phase = stage.movePhase ?? 0;
-
-  useEffect(() => {
-    const startPos = new THREE.Vector3(bx, by, bz);
-    runtimeRef.movingPlatforms.set(stage.id, {
-      id: stage.id,
-      position: startPos.clone(),
-      prevPosition: startPos.clone(),
-      delta: new THREE.Vector3(),
-      halfSize: new THREE.Vector3(w / 2, h / 2, d / 2),
-    });
-    return () => {
-      runtimeRef.movingPlatforms.delete(stage.id);
-    };
-  }, [stage.id, bx, by, bz, w, h, d]);
-
-  useEffect(() => {
-    bodyRef.current?.setEnabled(chunkActive);
-  }, [chunkActive]);
-
-  useFrame((state) => {
-    if (!chunkActive) return;
-    const body = bodyRef.current;
-    const entry = runtimeRef.movingPlatforms.get(stage.id);
-    if (!body || !entry) return;
-
-    const s = Math.sin(state.clock.elapsedTime * speed + phase);
-    const nx = bx + offset[0] * s;
-    const ny = by + offset[1] * s;
-    const nz = bz + offset[2] * s;
-
-    entry.prevPosition.copy(entry.position);
-    entry.position.set(nx, ny, nz);
-    entry.delta.subVectors(entry.position, entry.prevPosition);
-
-    body.setNextKinematicTranslation({ x: nx, y: ny - h / 2, z: nz });
-  });
-
-  return (
-    <RigidBody ref={bodyRef} type="kinematicPosition" position={[bx, by - h / 2, bz]} colliders={false}>
-      <CuboidCollider args={[w / 2, h / 2, d / 2]} friction={0.92} restitution={0} />
-      <mesh position={[0, 0.08, 0]} castShadow receiveShadow material={mats.movingStone}>
-        <cylinderGeometry args={[Math.max(w, d) * 0.56, Math.max(w, d) * 0.44, h * 0.85, 8]} />
-      </mesh>
-      <mesh position={[0, h / 2 - 0.06, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[Math.max(w, d) * 0.48, 0.085, 6, 16]} />
-        <meshStandardMaterial color="#a8f5ff" emissive="#45d1eb" emissiveIntensity={1.3} roughness={0.25} />
-      </mesh>
-      <mesh position={[0, -h * 0.82, 0]} rotation={[Math.PI, 0, 0]}>
-        <coneGeometry args={[Math.min(w, d) * 0.25, 1.25, 6]} />
-        <meshStandardMaterial color="#9ef7ff" emissive="#3ac5e0" emissiveIntensity={1.5} roughness={0.2} />
-      </mesh>
     </RigidBody>
   );
 }
@@ -832,8 +753,8 @@ function SeesawPlatform({
         <cylinderGeometry args={[0.24, 0.24, cfg.width + 0.45, 10]} />
       </mesh>
 
-      <RigidBody ref={bodyRef} type="kinematicPosition" position={[x, y - h / 2, z]} colliders={false}>
-        <CuboidCollider args={[cfg.length / 2, h / 2, cfg.width / 2]} friction={0.92} restitution={0} />
+      <RigidBody ref={bodyRef} type="kinematicPosition" ccd position={[x, y - h / 2, z]} colliders={false}>
+        <CuboidCollider args={[cfg.length / 2, Math.max(0.36, h / 2), cfg.width / 2]} friction={0.92} restitution={0} />
         <mesh geometry={mergedWoodGeom} castShadow receiveShadow material={mats.wood} />
         <mesh position={[0, 0.08, 0]} material={mats.goldAccent}>
           <boxGeometry args={[0.42, 0.32, cfg.width + 0.12]} />
@@ -941,9 +862,9 @@ function WindmillWalkPlatform({
 
   return (
     <group>
-      <RigidBody ref={wheelRef} type="kinematicPosition" position={[x, y - h / 2, z]} colliders={false}>
-        <CuboidCollider args={[cfg.bladeSpan / 2, h / 2, cfg.bladeWidth / 2]} friction={0.95} restitution={0} />
-        <CuboidCollider args={[cfg.bladeWidth / 2, h / 2, cfg.bladeSpan / 2]} friction={0.95} restitution={0} />
+      <RigidBody ref={wheelRef} type="kinematicPosition" ccd position={[x, y - h / 2, z]} colliders={false}>
+        <CuboidCollider args={[cfg.bladeSpan / 2, Math.max(0.37, h / 2), cfg.bladeWidth / 2]} friction={0.95} restitution={0} />
+        <CuboidCollider args={[cfg.bladeWidth / 2, Math.max(0.37, h / 2), cfg.bladeSpan / 2]} friction={0.95} restitution={0} />
 
         <mesh geometry={mergedSpars} castShadow material={isTemple ? mats.goldAccent : mats.wood} />
         <mesh geometry={mergedSlats} castShadow receiveShadow material={slatMat} />
@@ -1036,7 +957,7 @@ function PendulumPlatform({
         </group>
       </group>
 
-      <RigidBody ref={bobRef} type="kinematicPosition" position={[x, pivotY - cfg.armLength, z]} colliders={false}>
+      <RigidBody ref={bobRef} type="kinematicPosition" ccd position={[x, pivotY - cfg.armLength, z]} colliders={false}>
         <CuboidCollider args={[0.62, 0.62, 2.0]} friction={0.15} restitution={0.65} />
         <mesh castShadow material={mats.wood} rotation={[Math.PI / 2, 0, 0]}>
           <cylinderGeometry args={[0.56, 0.56, 3.9, 10]} />
@@ -1130,16 +1051,15 @@ function CrosswindPlatform({
 
 function CrumblePlatform({
   stage,
-  mats,
   chunkActive,
 }: {
   stage: LevelStage;
-  mats: MaterialSet;
   chunkActive: boolean;
 }) {
   const bodyRef = useRef<RapierRigidBody>(null);
   const meshGroupRef = useRef<THREE.Group>(null);
-  const crackMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const warnRingMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const slabAsset = useExtractedGLBMesh('/assets/models/crumble_rune_slab.glb', '#ffa047', 0.62);
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
   const dropOffsetRef = useRef(0);
@@ -1198,14 +1118,14 @@ function CrumblePlatform({
 
     prevStateRef.current = entry.state;
 
-    if (meshGroupRef.current && crackMatRef.current) {
+    if (meshGroupRef.current && warnRingMatRef.current) {
       if (entry.state === 'solid') {
         meshGroupRef.current.visible = true;
-        meshGroupRef.current.position.set(x, y - h / 2, z);
+        meshGroupRef.current.position.set(x, y, z);
         meshGroupRef.current.scale.setScalar(1);
-        crackMatRef.current.color.set('#3d2318');
-        crackMatRef.current.emissive.set('#6e250e');
-        crackMatRef.current.emissiveIntensity = 0.3;
+        warnRingMatRef.current.emissive.set('#ff8f32');
+        warnRingMatRef.current.emissiveIntensity = 0.55;
+        warnRingMatRef.current.opacity = 0.28;
       } else if (entry.state === 'shaking') {
         const progress = THREE.MathUtils.clamp(entry.timer / PHYSICS.CRUMBLE_DELAY, 0, 1);
         const jitter = 0.04 + progress * 0.14;
@@ -1213,46 +1133,62 @@ function CrumblePlatform({
         meshGroupRef.current.visible = true;
         meshGroupRef.current.position.set(
           x + Math.sin(t) * jitter,
-          y - h / 2 + Math.cos(t * 1.3) * jitter * 0.45,
+          y + Math.cos(t * 1.3) * jitter * 0.45,
           z + Math.cos(t * 0.9) * jitter
         );
         meshGroupRef.current.scale.setScalar(1);
-        crackMatRef.current.color.set('#ff8844');
-        crackMatRef.current.emissive.set('#ff4514');
-        crackMatRef.current.emissiveIntensity = 1.2 + progress * 2.6;
+        warnRingMatRef.current.emissive.set('#ff3d0e');
+        warnRingMatRef.current.emissiveIntensity = 1.6 + progress * 3.0;
+        warnRingMatRef.current.opacity = 0.65 + progress * 0.35;
       } else {
         const visible = entry.timer < 1.1;
         meshGroupRef.current.visible = visible;
         if (visible) {
-          meshGroupRef.current.position.set(x, y - h / 2 - dropOffsetRef.current, z);
+          meshGroupRef.current.position.set(x, y - dropOffsetRef.current, z);
           meshGroupRef.current.scale.setScalar(Math.max(0.05, 1 - entry.timer / 1.1));
         }
       }
     }
   });
 
-  const slabMat = stage.zone === 'snowpeak' ? mats.snowTop : stage.zone === 'pillars' ? mats.basaltStone : mats.stone;
+  const r = Math.min(w, d) * 0.5;
+  const slabScale = useMemo<[number, number, number]>(() => {
+    if (!slabAsset) return [w, h, d];
+    return [
+      (w * 1.02) / Math.max(slabAsset.size.x, 0.1),
+      Math.max(h * 0.92, 0.96) / Math.max(slabAsset.size.y, 0.1),
+      (d * 1.02) / Math.max(slabAsset.size.z, 0.1),
+    ];
+  }, [slabAsset, w, h, d]);
 
   return (
     <group>
-      <RigidBody ref={bodyRef} type="kinematicPosition" position={[x, y - h / 2, z]} colliders={false}>
-        <CuboidCollider args={[w / 2, h / 2, d / 2]} friction={0.86} restitution={0} />
+      <RigidBody ref={bodyRef} type="kinematicPosition" ccd position={[x, y - h / 2, z]} colliders={false}>
+        {/* Exact circular CylinderCollider matching the flat-top A100 crumble_rune_slab.glb perimeter & >=1.1m thickness! */}
+        <CylinderCollider args={[Math.max(0.55, h / 2), r]} friction={0.86} restitution={0} />
       </RigidBody>
 
-      <group ref={meshGroupRef} position={[x, y - h / 2, z]}>
-        <mesh castShadow receiveShadow material={slabMat}>
-          <cylinderGeometry args={[w * 0.56, w * 0.42, h, 7]} />
-        </mesh>
-        <mesh position={[0, -h * 0.72, 0]} rotation={[Math.PI, 0.5, 0]} material={mats.cliffRock}>
-          <coneGeometry args={[w * 0.36, 0.85, 6]} />
-        </mesh>
-        <mesh position={[0, h / 2 + 0.02, 0]} rotation={[-Math.PI / 2, 0, 0.58]}>
-          <planeGeometry args={[w * 0.78, 0.15]} />
-          <meshStandardMaterial ref={crackMatRef} color="#3d2318" emissive="#6e250e" emissiveIntensity={0.3} />
-        </mesh>
-        <mesh position={[0, h / 2 + 0.022, 0]} rotation={[-Math.PI / 2, 0, -0.68]}>
-          <planeGeometry args={[w * 0.65, 0.13]} />
-          <meshStandardMaterial color="#ff7733" emissive="#ff5018" emissiveIntensity={0.85} />
+      <group ref={meshGroupRef} position={[x, y, z]}>
+        {slabAsset && (
+          <mesh
+            geometry={slabAsset.geom}
+            material={slabAsset.mat}
+            scale={slabScale}
+            castShadow
+            receiveShadow
+          />
+        )}
+        <mesh position={[0, -0.04, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[r * 0.97, 0.045, 6, 20]} />
+          <meshStandardMaterial
+            ref={warnRingMatRef}
+            color="#ffba6b"
+            emissive="#ff8f32"
+            emissiveIntensity={0.55}
+            transparent
+            opacity={0.28}
+            depthWrite={false}
+          />
         </mesh>
       </group>
     </group>
@@ -1305,21 +1241,21 @@ function UpdraftPlatform({
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
   const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
+  const r = Math.min(w, d) * 0.5;
 
   return (
     <group>
       <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CuboidCollider args={[w * 0.48, h / 2, d * 0.48]} friction={0.85} restitution={0} />
+        <CylinderCollider args={[h / 2, r]} friction={0.85} restitution={0} />
         <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
-          <cylinderGeometry args={[w * 0.52, w * 0.46, 0.38, 12]} />
+          <cylinderGeometry args={[r, r * 0.9, 0.38, 20]} />
         </mesh>
       </RigidBody>
 
+      {/* Carved hollow A100 stone wind-shrine halo anchoring the updraft column (1.3m open inner walk-in!) */}
+      <UpdraftWindTotemProp position={[x, y, z]} scale={Math.min(1.06, (r * 0.86) / 1.75)} />
+
       <group position={[colX, y, colZ]}>
-        <mesh position={[0, 0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[up.radius * 0.62, 0.13, 8, 20]} />
-          <meshStandardMaterial color="#b4fff5" emissive="#4ce8d2" emissiveIntensity={1.6} />
-        </mesh>
         <mesh position={[0, up.height / 2, 0]}>
           <cylinderGeometry args={[up.radius * 0.86, up.radius * 0.7, up.height, 14, 1, true]} />
           <meshBasicMaterial
@@ -1459,13 +1395,11 @@ function DistantLandmarksInstanced({
 function renderInteractiveStage(stage: LevelStage, mats: MaterialSet, chunkActive: boolean) {
   switch (stage.type) {
     case 'pillar':
-      return <PillarPlatform key={stage.id} stage={stage} mats={mats} />;
+      return <PillarPlatform key={stage.id} stage={stage} />;
     case 'bounce':
       return <BouncePlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'bridge':
       return <BridgePlatform key={stage.id} stage={stage} mats={mats} />;
-    case 'moving':
-      return <MovingPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'seesaw':
       return <SeesawPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'windmill_walk':
@@ -1475,7 +1409,7 @@ function renderInteractiveStage(stage: LevelStage, mats: MaterialSet, chunkActiv
     case 'crosswind':
       return <CrosswindPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'crumble':
-      return <CrumblePlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
+      return <CrumblePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
     case 'updraft':
       return <UpdraftPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'static':

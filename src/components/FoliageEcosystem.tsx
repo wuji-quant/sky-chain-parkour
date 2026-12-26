@@ -462,8 +462,10 @@ export function ChunkFoliageEcosystem({
       const [x, y, z] = s.position;
       const [w, , d] = s.size;
       const rand = makeSeededRand(s.index * 71 + Math.round(y * 3));
-      const rxMax = w * 0.45;
-      const rzMax = d * 0.45;
+      // Match exact circular CylinderCollider radius (min(w, d) * 0.5) so rim rocks hug tightly without foot clipping!
+      const exactR = Math.min(w, d) * 0.5;
+      const rxMax = exactR * 0.94;
+      const rzMax = exactR * 0.94;
       const isStart = s.propTag === 'start_meadow';
       const isSummit = Boolean(s.isSummit);
       const isPillar = s.type === 'pillar';
@@ -488,29 +490,26 @@ export function ChunkFoliageEcosystem({
               ? '#e3d07a'
               : '#78cc66';
 
-      // 1. Flush-Aligned Rim-Hugging Mossy Cliff Rocks:
-      // Tops sit cleanly 2–3cm BELOW walkable deck surface (y - 0.02..0.04) so boots NEVER sink into rocks,
-      // while organically wrapping the 28-sided rim skirt!
+      // 1. Flush-Aligned Rim-Hugging Mossy Cliff Rocks seated strictly 2.5cm BELOW exact CylinderCollider rim!
       if (!isSummit && !isPillar && s.zone !== 'celestial') {
-        const rimCount = isStart ? 24 : Math.min(16, Math.max(8, Math.round((w + d) * 1.25)));
+        const rimCount = isStart ? 22 : Math.min(14, Math.max(7, Math.round(exactR * 3.8)));
         for (let i = 0; i < rimCount; i++) {
           const ang = (i / rimCount) * Math.PI * 2 + (rand() - 0.5) * 0.16;
-          const isFrontJumpLane = isStart && Math.sin(ang) < -0.78 && Math.abs(Math.cos(ang)) < 0.34;
-          const distScale = isFrontJumpLane ? 1.06 : 0.99 + (rand() - 0.5) * 0.03;
-          const bx = x + Math.cos(ang) * rxMax * distScale;
-          const bz = z + Math.sin(ang) * rzMax * distScale;
-          const sc = (isStart ? 0.96 : 0.72) + rand() * 0.34;
+          const isFrontJumpLane = isStart && Math.sin(ang) < -0.78 && Math.abs(Math.cos(ang)) < 0.36;
+          const distScale = isFrontJumpLane ? 1.07 : 1.015 + (rand() - 0.5) * 0.025;
+          const bx = x + Math.cos(ang) * exactR * distScale;
+          const bz = z + Math.sin(ang) * exactR * distScale;
+          const sc = (isStart ? 0.86 : 0.62) + rand() * 0.28;
           const item: InstanceItem = {
             x: bx,
-            // Top of boulder is local y=0 -> seated strictly 1–2.5cm below walkable floor (zero foot sinking, zero edge gap!)
-            y: y - (isFrontJumpLane ? 0.1 : 0.008 + rand() * 0.014),
+            y: y - (isFrontJumpLane ? 0.11 : 0.022 + rand() * 0.015),
             z: bz,
-            sx: sc * (1.08 + rand() * 0.28),
-            sy: sc * (0.84 + rand() * 0.26),
-            sz: sc * (1.08 + rand() * 0.28),
+            sx: sc * (1.06 + rand() * 0.24),
+            sy: sc * (0.82 + rand() * 0.22),
+            sz: sc * (1.06 + rand() * 0.24),
             ry: -ang + Math.PI * 0.5 + (rand() - 0.5) * 0.6,
-            rx: (rand() - 0.5) * 0.05,
-            rz: (rand() - 0.5) * 0.05,
+            rx: (rand() - 0.5) * 0.04,
+            rz: (rand() - 0.5) * 0.04,
             color: '#ffffff',
           };
           if (i % 2 === 0) rimRocksA.push(item);
@@ -584,18 +583,18 @@ export function ChunkFoliageEcosystem({
       // 5. Instanced Airy Ghibli Alpha-Card Trees (with automatic smooth trunk colliders!) & Fluffy Bushes
       if (isStart) {
         heroTrees.push(
-          { key: `${s.id}_t0`, variant: 'pine', position: [x - 3.35, y, z - 2.15], scale: 0.92, rotationY: 0.6, frosted: false },
-          { key: `${s.id}_t1`, variant: 'sakura', position: [x + 3.25, y, z - 1.85], scale: 0.88, rotationY: 2.3, frosted: false }
+          { key: `${s.id}_t0`, variant: 'pine', position: [x - 2.85, y, z - 1.95], scale: 0.88, rotationY: 0.6, frosted: false },
+          { key: `${s.id}_t1`, variant: 'sakura', position: [x + 2.8, y, z - 1.7], scale: 0.84, rotationY: 2.3, frosted: false }
         );
         heroBushes.push(
-          { key: `${s.id}_b0`, position: [x - 2.85, y, z - 3.05], scale: 0.85, rotationY: 0.5 },
-          { key: `${s.id}_b1`, position: [x + 3.15, y, z + 1.85], scale: 0.92, rotationY: 1.9 },
-          { key: `${s.id}_b2`, position: [x + 2.65, y, z - 2.95], scale: 0.76, rotationY: 3.6 }
+          { key: `${s.id}_b0`, position: [x - 2.4, y, z - 2.65], scale: 0.78, rotationY: 0.5 },
+          { key: `${s.id}_b1`, position: [x + 2.65, y, z + 1.55], scale: 0.84, rotationY: 1.9 },
+          { key: `${s.id}_b2`, position: [x + 2.3, y, z - 2.55], scale: 0.72, rotationY: 3.6 }
         );
       } else if (
         !isPillar &&
         !isSummit &&
-        w >= 5.2 &&
+        w >= 4.8 &&
         (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill' || s.zone === 'snowpeak')
       ) {
         const hasMonument =

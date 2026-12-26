@@ -7,19 +7,20 @@ import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
 const DRACO_PATH = '/draco/';
 
-// Preload ONLY actively rendered GLB landmarks (dead legacy GLBs eliminated!)
-useGLTF.preload('/assets/models/cliff_island_hero.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/cliff_rock_base.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/floating_island_b.glb', DRACO_PATH);
+// Preload ONLY actively rendered v7 A100 PBR+Draco GLB landmarks (replaced legacy GLBs pruned!)
+useGLTF.preload('/assets/models/floating_island_sculpt_a.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/floating_island_crystal_b.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/carved_stepping_pillar.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/spring_mushroom_hero.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/crumble_rune_slab.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/updraft_wind_totem.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/ancient_sky_torii.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/rim_moss_rock_a.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/rim_moss_rock_b.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/checkpoint_lantern.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/ruin_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/aqueduct_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/snow_shrine.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/stone_pillar.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/windmill_tower.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/bouncy_mushroom.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/temple_summit.glb', DRACO_PATH);
 
 // Global shared material & extracted-mesh caches -> ZERO redundant shader compiles or material clones!
@@ -28,23 +29,69 @@ const _extractedMeshCache = new Map<
   { geom: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial; size: THREE.Vector3; min: THREE.Vector3; max: THREE.Vector3 }
 >();
 
+function configurePBRMaterial(
+  mat: THREE.MeshStandardMaterial,
+  maxAniso: number,
+  rimColor: string,
+  rimStrength: number,
+  roughnessOverride?: number,
+  metalnessOverride?: number
+) {
+  if (mat.map) {
+    mat.map.anisotropy = maxAniso;
+    mat.map.colorSpace = THREE.SRGBColorSpace;
+  }
+  if (mat.normalMap) {
+    mat.normalMap.anisotropy = maxAniso;
+    mat.normalScale.set(1.05, 1.05);
+  }
+  if (mat.roughnessMap) {
+    mat.roughnessMap.anisotropy = maxAniso;
+  }
+  if (mat.metalnessMap) {
+    mat.metalnessMap.anisotropy = maxAniso;
+  }
+  if (mat.aoMap) {
+    mat.aoMap.anisotropy = maxAniso;
+    mat.aoMapIntensity = 0.88;
+  }
+  if (mat.emissiveMap) {
+    mat.emissiveMap.anisotropy = maxAniso;
+    mat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    mat.emissive.set('#ffffff');
+    mat.emissiveIntensity = 1.35;
+  }
+
+  // Respect full baked PBR metallicRoughness textures on v7 A100 GLBs; keep gentle clamp for legacy single-map GLBs
+  const hasBakedPBR = Boolean(mat.roughnessMap || mat.normalMap);
+  if (hasBakedPBR) {
+    mat.roughness = roughnessOverride ?? 1.0;
+    mat.metalness = metalnessOverride ?? 1.0;
+  } else {
+    mat.roughness = roughnessOverride ?? Math.max(0.42, mat.roughness ?? 0.78);
+    mat.metalness = metalnessOverride ?? Math.min(0.28, mat.metalness ?? 0.08);
+  }
+  applyGhibliRimShader(mat, { rimColor, rimStrength, rimPower: 2.5 });
+}
+
 /**
  * Extracts a single normalized geometry + ONE globally cached PBR/Ghibli material from a GLB
- * so multiple islands/pillars/rim rocks render in 1 InstancedMesh draw call!
+ * so multiple islands/pillars/crumble slabs/rim rocks render in 1 InstancedMesh draw call!
  */
 export function useExtractedGLBMesh(
   url: string,
   rimColor = '#ffd285',
   rimStrength = 0.46,
   roughnessOverride?: number,
-  metalnessOverride?: number
+  metalnessOverride?: number,
+  alignMode: 'hang-below' | 'sit-on-top' = 'hang-below'
 ) {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
   const { scene } = useGLTF(url, DRACO_PATH);
 
   return useMemo(() => {
-    const cacheKey = `${url}|${rimColor}|${rimStrength}|${roughnessOverride ?? 'd'}|${metalnessOverride ?? 'd'}`;
+    const cacheKey = `${url}|${rimColor}|${rimStrength}|${roughnessOverride ?? 'd'}|${metalnessOverride ?? 'd'}|${alignMode}`;
     const cached = _extractedMeshCache.get(cacheKey);
     if (cached) return cached;
 
@@ -66,19 +113,14 @@ export function useExtractedGLBMesh(
     const size = new THREE.Vector3();
     bb.getCenter(center);
     bb.getSize(size);
-    // Center X/Z at 0 and keep Y aligned cleanly so top sits at 0 (for hanging underside/pillars) or bottom at 0!
-    geom.translate(-center.x, -bb.max.y, -center.z);
+    // Center X/Z at 0 and keep Y aligned cleanly so top sits at 0 (hang-below) or bottom sits at 0 (sit-on-top)
+    const yShift = alignMode === 'sit-on-top' ? -bb.min.y : -bb.max.y;
+    geom.translate(-center.x, yShift, -center.z);
     geom.computeBoundingBox();
 
     const orig = mesh.material as THREE.MeshStandardMaterial | undefined;
     const mat = orig && orig.isMeshStandardMaterial ? orig.clone() : new THREE.MeshStandardMaterial({ color: '#9c9284' });
-    if (mat.map) {
-      mat.map.anisotropy = maxAniso;
-      mat.map.colorSpace = THREE.SRGBColorSpace;
-    }
-    mat.roughness = roughnessOverride ?? Math.max(0.42, mat.roughness ?? 0.78);
-    mat.metalness = metalnessOverride ?? Math.min(0.28, mat.metalness ?? 0.08);
-    applyGhibliRimShader(mat, { rimColor, rimStrength, rimPower: 2.5 });
+    configurePBRMaterial(mat, maxAniso, rimColor, rimStrength, roughnessOverride, metalnessOverride);
 
     const entry = {
       geom,
@@ -89,7 +131,7 @@ export function useExtractedGLBMesh(
     };
     _extractedMeshCache.set(cacheKey, entry);
     return entry;
-  }, [scene, url, maxAniso, rimColor, rimStrength, roughnessOverride, metalnessOverride]);
+  }, [scene, url, maxAniso, rimColor, rimStrength, roughnessOverride, metalnessOverride, alignMode]);
 }
 
 const _sharedPropMaterialCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -117,13 +159,7 @@ function prepareHunyuanModel(
         let mat = _sharedPropMaterialCache.get(key);
         if (!mat) {
           mat = orig.clone();
-          if (mat.map) {
-            mat.map.anisotropy = maxAniso;
-            mat.map.colorSpace = THREE.SRGBColorSpace;
-          }
-          mat.roughness = roughnessOverride ?? Math.max(0.42, mat.roughness ?? 0.78);
-          mat.metalness = metalnessOverride ?? Math.min(0.28, mat.metalness ?? 0.08);
-          applyGhibliRimShader(mat, { rimColor, rimStrength, rimPower: 2.5 });
+          configurePBRMaterial(mat, maxAniso, rimColor, rimStrength, roughnessOverride, metalnessOverride);
           _sharedPropMaterialCache.set(key, mat);
         }
         node.material = mat;
@@ -463,10 +499,10 @@ export function RuinArchProp({
 }) {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
-  const { scene } = useGLTF('/assets/models/ruin_arch.glb', DRACO_PATH);
+  const { scene } = useGLTF('/assets/models/ancient_sky_torii.glb', DRACO_PATH);
 
   const model = useMemo(() => {
-    const m = prepareHunyuanModel('ruin_arch', scene, maxAniso, 'sit-on-top', 0, '#ffd485', 0.5);
+    const m = prepareHunyuanModel('ancient_sky_torii', scene, maxAniso, 'sit-on-top', 0, '#ffd485', 0.54);
     m.scale.setScalar(scale);
     alignObjectToSurface(m, 0, 'sit-on-top', true);
     return m;
@@ -474,6 +510,32 @@ export function RuinArchProp({
 
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
+      <primitive object={model} />
+    </group>
+  );
+}
+
+export function UpdraftWindTotemProp({
+  position,
+  scale = 1.0,
+}: {
+  position: [number, number, number];
+  scale?: number;
+}) {
+  const { gl } = useThree();
+  const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
+  const { scene } = useGLTF('/assets/models/updraft_wind_totem.glb', DRACO_PATH);
+
+  const model = useMemo(() => {
+    const m = prepareHunyuanModel('updraft_wind_totem', scene, maxAniso, 'sit-on-top', 0, '#72f5e2', 0.62);
+    // Sleek carved low shrine halo (0.72m rim height, 2.5m wide open wind core!)
+    m.scale.set(scale, scale * 0.42, scale);
+    alignObjectToSurface(m, -0.02, 'sit-on-top', true);
+    return m;
+  }, [scene, maxAniso, scale]);
+
+  return (
+    <group position={position}>
       <primitive object={model} />
     </group>
   );
@@ -517,12 +579,12 @@ export function BouncyMushroomProp({
 }) {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
-  const { scene } = useGLTF('/assets/models/bouncy_mushroom.glb', DRACO_PATH);
+  const { scene } = useGLTF('/assets/models/spring_mushroom_hero.glb', DRACO_PATH);
   const animRef = useRef<THREE.Group>(null);
 
   const model = useMemo(() => {
-    const m = prepareHunyuanModel('bouncy_mush', scene, maxAniso, 'sit-on-top', 0, '#ffbc7a', 0.6);
-    m.scale.setScalar(1.35);
+    const m = prepareHunyuanModel('spring_mushroom_hero', scene, maxAniso, 'sit-on-top', 0, '#ffbc7a', 0.62);
+    m.scale.setScalar(1.06);
     alignObjectToSurface(m, 0, 'sit-on-top', true);
     return m;
   }, [scene, maxAniso]);

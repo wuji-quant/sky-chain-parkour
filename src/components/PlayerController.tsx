@@ -11,6 +11,7 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { getZoneForAltitude, PHYSICS } from '../physics/constants';
 import {
+  computeAirGravityMultiplier,
   computeSlopeJumpVelocity,
   isWalkableSlopeNormal,
   normalToSlopeDeg,
@@ -795,6 +796,16 @@ export function PlayerController() {
           surf.slopeDeg > 4 ? PHYSICS.RUN_SPEED * Math.sin((surf.slopeDeg * Math.PI) / 180) + 1.4 : 1.25;
         grounded = surf.grounded && m.vel.y <= maxGroundedVy;
         groundSlopeDegRef.current[i] = grounded ? surf.slopeDeg : 0;
+
+        // Anti-penetration foot flush correction: eliminates brief boot sink on high-speed drops!
+        if (grounded && surf.groundY > -9000) {
+          const footY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
+          const pen = surf.groundY - footY;
+          if (pen > 0.014 && pen < 0.36) {
+            m.pos.y += pen;
+            b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
+          }
+        }
       } else {
         groundNormalsRef.current[i].set(0, 1, 0);
         groundSlopeDegRef.current[i] = 0;
@@ -1080,6 +1091,7 @@ export function PlayerController() {
         );
         m.vel.set(jv.x, jv.y, jv.z);
         m.grounded = false;
+        m.landImpactTimer = 0; // Instant snappy rhythmic pogo-jump chain without landing lag!
         m.jumpLaunchTimer = 0.12;
         coyoteRef.current[i] = 0;
         jumpBufRef.current[i] = 0;
@@ -1129,9 +1141,11 @@ export function PlayerController() {
           }
         }
       } else {
+        // Razor-sharp airborne steering with subtle apex precision boost!
+        const nearApex = Math.abs(m.vel.y) < PHYSICS.APEX_VY_THRESHOLD;
         const targetVx = hasInput ? _wish.x * effectiveSpeed : 0;
         const targetVz = hasInput ? _wish.z * effectiveSpeed : 0;
-        const rate = hasInput ? PHYSICS.AIR_ACCEL : PHYSICS.AIR_DECEL;
+        const rate = (hasInput ? PHYSICS.AIR_ACCEL : PHYSICS.AIR_DECEL) * (nearApex ? 1.15 : 1.0);
         const maxStep = rate * dt;
         const dvx = targetVx - m.vel.x;
         const dvz = targetVz - m.vel.z;
@@ -1153,11 +1167,18 @@ export function PlayerController() {
         m.vel.z += _windVec.z * dt * cwScale;
       }
 
+      const holdingJump =
+        i === leadIdx
+          ? keys.has('Space')
+          : i === localP2Idx
+            ? keys.has('Enter') || keys.has('ShiftRight') || keys.has('Numpad0')
+            : true;
+
       if (inUp) {
         const diff = PHYSICS.UPDRAFT_TARGET_VY - m.vel.y;
         m.vel.y += Math.sign(diff) * Math.min(Math.abs(diff), PHYSICS.UPDRAFT_ACCEL * dt);
       } else if (!m.grounded || detachRef.current[i] > 0) {
-        const gMult = m.vel.y < 0 ? PHYSICS.FALL_GRAVITY_MULTIPLIER : 1.0;
+        const gMult = computeAirGravityMultiplier(m.vel.y, holdingJump);
         m.vel.y = Math.max(PHYSICS.MAX_FALL_SPEED, m.vel.y + PHYSICS.GRAVITY * gMult * dt);
       }
 
@@ -1319,6 +1340,14 @@ export function PlayerController() {
       if (isRemotePeer) {
         b.setLinvel({ x: 0, y: 0, z: 0 }, true);
       } else {
+        // Hard velocity safety clamp prevents any low-FPS/background-tab chain impulse spike
+        m.vel.y = THREE.MathUtils.clamp(m.vel.y, PHYSICS.MAX_FALL_SPEED, PHYSICS.BOUNCE_VELOCITY * 1.06);
+        const hMag = Math.hypot(m.vel.x, m.vel.z);
+        if (hMag > 16.5) {
+          const s = 16.5 / hMag;
+          m.vel.x *= s;
+          m.vel.z *= s;
+        }
         b.setLinvel({ x: m.vel.x, y: m.vel.y, z: m.vel.z }, true);
       }
 

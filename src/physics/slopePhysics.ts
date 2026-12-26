@@ -26,6 +26,16 @@ export function normalToSlopeDeg(ny: number): number {
 }
 
 /**
+ * Computes effective vertical gravity multiplier with crisp apex hang control and punchy fall descent.
+ */
+export function computeAirGravityMultiplier(vy: number, holdingJump: boolean): number {
+  if (holdingJump && Math.abs(vy) < PHYSICS.APEX_VY_THRESHOLD) {
+    return PHYSICS.APEX_GRAVITY_MULTIPLIER;
+  }
+  return vy < 0 ? PHYSICS.FALL_GRAVITY_MULTIPLIER : 1.0;
+}
+
+/**
  * Projects a horizontal desired movement vector `(wishX, 0, wishZ)` cleanly onto the tangent plane
  * of a walkable surface with unit normal `(nx, ny, nz)`.
  *
@@ -52,7 +62,6 @@ export function projectVelocityOntoSlope(
     return { vx: dx * targetSpeed, vy: 0, vz: dz * targetSpeed, slopeVy: 0 };
   }
 
-  // Exact tangent vector in the vertical plane of (dx, 0, dz): tx*nx + ty*ny + tz*nz = 0
   const ty = -(dx * nx + dz * nz) / ny;
   const tLen = Math.hypot(dx, ty, dz) || 1;
   const scale = targetSpeed / tLen;
@@ -67,13 +76,6 @@ export function projectVelocityOntoSlope(
 
 /**
  * Computes direct velocity overwrite on Jump takeoff (NEVER uses addImpulse!).
- *
- * Key guarantees:
- * 1. Immediately clears any negative downward velocity.
- * 2. On uphill slopes (`slopeVy > 0`), preserves full uphill climb momentum and adds uphill
- *    clearance boost so jumping while sprinting up a 35° ramp feels identical in apex clearance
- *    and horizontal carry to a flat-ground jump!
- * 3. Paired with `PHYSICS.DETACH_WINDOW` (0.15s) to completely disable ground snap after takeoff.
  */
 export function computeSlopeJumpVelocity(
   curVx: number,
@@ -87,7 +89,6 @@ export function computeSlopeJumpVelocity(
   nz: number,
   jumpVelocity: number = PHYSICS.JUMP_VELOCITY
 ): Vec3Like {
-  // Never inherit downward velocity at takeoff
   let vx = curVx;
   let vz = curVz;
   const baseVy = Math.max(0, curVy);
@@ -97,9 +98,8 @@ export function computeSlopeJumpVelocity(
   if (hWish > 1e-4) {
     const dx = wishX / hWish;
     const dz = wishZ / hWish;
-    // Keep horizontal jump carry at full running vigor even when taking off mid-slope!
     const curHorizAlong = vx * dx + vz * dz;
-    if (curHorizAlong < runSpeed * 0.96 && Math.hypot(vx, vz) > runSpeed * 0.5) {
+    if (curHorizAlong < runSpeed * 0.96 && Math.hypot(vx, vz) > runSpeed * 0.45) {
       const boost = runSpeed - curHorizAlong;
       vx += dx * boost;
       vz += dz * boost;
@@ -108,8 +108,7 @@ export function computeSlopeJumpVelocity(
     if (isWalkableSlopeNormal(ny) && ny < 0.999) {
       const proj = projectVelocityOntoSlope(dx, dz, runSpeed, nx, ny, nz);
       if (proj.slopeVy > 0) {
-        // Add proportional uphill vertical momentum so rising ramp ahead never shortens jump height!
-        uphillBonus = Math.min(proj.slopeVy * 0.62, 3.2);
+        uphillBonus = Math.min(proj.slopeVy * 0.62, 3.3);
       }
     }
   }
@@ -118,6 +117,49 @@ export function computeSlopeJumpVelocity(
     x: vx,
     y: Math.max(jumpVelocity + uphillBonus, baseVy + jumpVelocity * 0.75),
     z: vz,
+  };
+}
+
+/**
+ * Simulates a conservative 60Hz jump trajectory (WITHOUT apex hold cheat, so even brief taps clear it!)
+ * to determine exact maximum horizontal reach (edge-to-edge) at a given vertical step `targetDy`.
+ */
+export function computeBallisticReachAtDy(
+  targetDy: number,
+  jumpVelocity: number = PHYSICS.JUMP_VELOCITY,
+  runSpeed: number = PHYSICS.RUN_SPEED,
+  holdingJump = false
+): { reachable: boolean; peakY: number; maxHorizDist: number; airtimeSec: number } {
+  const dt = 1 / 60;
+  let y = 0;
+  let vy = jumpVelocity;
+  let x = 0;
+  let peakY = 0;
+  let lastValidX = 0;
+  let lastValidT = 0;
+  let crossedTarget = targetDy <= 0;
+
+  for (let step = 1; step <= 240; step++) {
+    const gMult = computeAirGravityMultiplier(vy, holdingJump);
+    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
+    y += vy * dt;
+    x += runSpeed * dt;
+    if (y > peakY) peakY = y;
+
+    if (y >= targetDy) {
+      crossedTarget = true;
+      lastValidX = x;
+      lastValidT = step * dt;
+    } else if (vy < 0 && crossedTarget) {
+      break;
+    }
+  }
+
+  return {
+    reachable: crossedTarget && peakY >= targetDy + 0.12,
+    peakY,
+    maxHorizDist: lastValidX,
+    airtimeSec: lastValidT,
   };
 }
 
@@ -134,7 +176,6 @@ export interface JumpBenchmarkResult {
 
 /**
  * Deterministic 60Hz kinematic simulation benchmarking flat ground (0°) vs steep inclined ramp (e.g. 35°).
- * Used by `scripts/verify_physics.mjs` to mathematically verify uphill run & jump feel parity.
  */
 export function simulateRampRunAndJump(slopeDeg: number): JumpBenchmarkResult {
   const dt = 1 / 60;
@@ -151,7 +192,6 @@ export function simulateRampRunAndJump(slopeDeg: number): JumpBenchmarkResult {
   let vx = 0;
   let vy = 0;
 
-  // 1. Accelerate on ramp for 0.6s toward +X
   for (let step = 0; step < 36; step++) {
     const proj = projectVelocityOntoSlope(1, 0, PHYSICS.RUN_SPEED, nx, ny, nz);
     const maxStep = PHYSICS.GROUND_ACCEL * dt;
@@ -172,7 +212,6 @@ export function simulateRampRunAndJump(slopeDeg: number): JumpBenchmarkResult {
   const steadyRunSpeed3D = Math.hypot(vx, vy);
   const steadyHorizSpeed = vx;
 
-  // 2. Trigger Jump with 0.15s Detach Window
   const takeoffX = x;
   const takeoffY = y;
   const jv = computeSlopeJumpVelocity(vx, vy, 0, 1, 0, PHYSICS.RUN_SPEED, nx, ny, nz, PHYSICS.JUMP_VELOCITY);
@@ -189,12 +228,11 @@ export function simulateRampRunAndJump(slopeDeg: number): JumpBenchmarkResult {
     airtime += dt;
     detachTimer = Math.max(0, detachTimer - dt);
 
-    // Air steering toward +X
     const targetAirVx = PHYSICS.RUN_SPEED;
     const dvx = targetAirVx - vx;
     vx += Math.sign(dvx) * Math.min(Math.abs(dvx), PHYSICS.AIR_ACCEL * dt);
 
-    const gMult = vy < 0 ? PHYSICS.FALL_GRAVITY_MULTIPLIER : 1.0;
+    const gMult = computeAirGravityMultiplier(vy, true);
     vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
 
     x += vx * dt;

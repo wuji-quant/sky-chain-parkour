@@ -1,7 +1,7 @@
 import { getActiveRoomRegion, getSession, leaveRoom, REGION_LABELS, sendAction } from '../network/syncProtocol';
 import { useEffect, useRef, useState } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
-import { CHECKPOINT_LIST } from '../level/levelData';
+import { CHECKPOINT_LIST, LEVEL_STAGES } from '../level/levelData';
 import { QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
 import { soundEngine } from '../audio/soundEngine';
 
@@ -306,7 +306,7 @@ export function HUD() {
             <button
               className={`hud-btn ${endlessMode ? 'hud-btn-active' : ''}`}
               onClick={toggleEndlessMode}
-              title="开启后 663m 神殿之上持续生成无尽攀爬路线"
+              title={`开启后 ${PHYSICS.SUMMIT_ALTITUDE}m 神殿之上持续生成无尽攀爬路线`}
             >
               无尽: {endlessMode ? '开' : '关'}
             </button>
@@ -614,16 +614,16 @@ export function HUD() {
       {/* Summit Victory Banner */}
       {!session && summitReached && !endlessMode && (
         <div className="hud-summit-card">
-          <div className="hud-summit-eyebrow">SUMMIT REACHED · 663m</div>
+          <div className="hud-summit-eyebrow">SUMMIT REACHED · {PHYSICS.SUMMIT_ALTITUDE}m</div>
           <h2>登顶苍穹金色神殿</h2>
           <p>
-            {partySize} 人锁链征服 160 级立体关卡耗时{' '}
+            {partySize} 人锁链征服 {LEVEL_STAGES.length} 级立体关卡耗时{' '}
             <strong>{formatTime(summitTimeSec ?? runtimeRef.elapsedSec)}</strong>，最高海拔{' '}
             <strong>{runtimeRef.bestAltitude.toFixed(1)}m</strong>
           </p>
           <div className="hud-summit-actions">
             <button className="hud-btn hud-btn-primary" onClick={toggleEndlessMode}>
-              开启无尽攀爬 (663m → ∞)
+              开启无尽攀爬 ({PHYSICS.SUMMIT_ALTITUDE}m → ∞)
             </button>
             <button className="hud-btn" onClick={() => triggerReset(true)}>
               从 0m 重开

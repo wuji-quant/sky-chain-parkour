@@ -271,7 +271,7 @@ export function ChunkLushGrassSea({
     const tmpCol = new THREE.Color();
 
     for (const s of stages) {
-      if (s.type !== 'static' && s.type !== 'pillar' && s.type !== 'updraft') continue;
+      if (s.type !== 'static' && s.type !== 'pillar') continue;
       if (s.isSummit || s.propTag === 'ruin_gate') continue;
 
       const zoneDensity =

@@ -199,87 +199,70 @@ export function simulateBunnyHopChain(hops = 5): BunnyHopChainResult {
   };
 }
 
-/**
- * Computes crisp Air Double-Jump / Cloud-Step velocity:
- * - Instant sharp directional steering (60°–180° mid-air dragon-turn reversal with zero sluggishness!)
- * - Clean vertical reset & secondary cloud-ring boost (`DOUBLE_JUMP_VELOCITY`)
- */
-export function computeDoubleJumpVelocity(
-  curVx: number,
-  curVy: number,
-  curVz: number,
-  wishX: number,
-  wishZ: number,
-  runSpeed: number = PHYSICS.RUN_SPEED
-): Vec3Like {
-  let vx = curVx;
-  let vz = curVz;
-  const hWish = Math.hypot(wishX, wishZ);
-  if (hWish > 1e-4) {
-    const dx = wishX / hWish;
-    const dz = wishZ / hWish;
-    const curSpd = Math.hypot(curVx, curVz);
-    const snapSpd = Math.min(runSpeed * 1.38, Math.max(curSpd * 0.96, runSpeed * PHYSICS.DOUBLE_JUMP_TURN_BOOST));
-    vx = dx * snapSpd;
-    vz = dz * snapSpd;
-  }
-  return {
-    x: vx,
-    y: Math.max(PHYSICS.DOUBLE_JUMP_VELOCITY, curVy * 0.35 + PHYSICS.DOUBLE_JUMP_VELOCITY * 0.85),
-    z: vz,
-  };
+export interface AirTurnBenchmarkResult {
+  turnAngleDeg: number;
+  lateralDisplacement: number;
+  finalAlignedSpeed: number;
+  airtimeSec: number;
 }
 
 /**
- * Simulates a conservative 60Hz primary-jump + Cloud-Step air double-jump trajectory
- * (triggers second jump near apex `vy <= 1.2` without holding apex hang) to compute exact
- * safe dragon-path wide-span horizontal reach at `targetDy`.
+ * Deterministic 60Hz pure single-jump mid-air steering benchmark:
+ * Launches straight along +Z (`vz = -RUN_SPEED`), then immediately steers at `turnAngleDeg`
+ * (e.g. 90° sharp lateral carve or 135° air whip) using our upgraded single-jump `AIR_ACCEL`
+ * and `AIR_TURN_ACCEL` (ZERO double jump!).
  */
-export function computeDoubleJumpReachAtDy(
-  targetDy: number,
-  primaryJumpVy: number = PHYSICS.JUMP_VELOCITY,
-  doubleJumpVy: number = PHYSICS.DOUBLE_JUMP_VELOCITY,
-  runSpeed: number = PHYSICS.RUN_SPEED,
-  holdingJump = false
-): { reachable: boolean; peakY: number; maxHorizDist: number; airtimeSec: number } {
+export function simulateSingleJumpAirTurn(turnAngleDeg = 90): AirTurnBenchmarkResult {
   const dt = 1 / 60;
-  let y = 0;
-  let vy = primaryJumpVy;
+  const rad = (turnAngleDeg * Math.PI) / 180;
+  const wishX = Math.sin(rad);
+  const wishZ = -Math.cos(rad);
+
+  let vx = 0;
+  let vz = -PHYSICS.RUN_SPEED;
+  let vy: number = PHYSICS.JUMP_VELOCITY;
   let x = 0;
-  let peakY = 0;
-  let lastValidX = 0;
-  let lastValidT = 0;
-  let crossedTarget = targetDy <= 0;
-  let usedSecond = false;
-  let curHorizSpeed = runSpeed;
+  let y = 0;
+  let z = 0;
+  let t = 0;
 
-  for (let step = 1; step <= 320; step++) {
-    const t = step * dt;
-    if (!usedSecond && t >= 0.24 && vy <= 1.2) {
-      usedSecond = true;
-      vy = doubleJumpVy;
-      curHorizSpeed = runSpeed * PHYSICS.DOUBLE_JUMP_TURN_BOOST;
+  for (let step = 0; step < 180; step++) {
+    t += dt;
+    const curSpd = Math.hypot(vx, vz);
+    const alignDot = curSpd > 0.2 ? (vx * wishX + vz * wishZ) / curSpd : 1;
+    const isTurning = alignDot < 0.72;
+    const targetSpd = PHYSICS.RUN_SPEED * (isTurning ? PHYSICS.AIR_CURVE_SPEED_MULT : 1.0);
+    const targetVx = wishX * targetSpd;
+    const targetVz = wishZ * targetSpd;
+    const rate = isTurning ? PHYSICS.AIR_TURN_ACCEL : PHYSICS.AIR_ACCEL;
+    const maxStep = rate * dt;
+    const dvx = targetVx - vx;
+    const dvz = targetVz - vz;
+    const dvLen = Math.hypot(dvx, dvz);
+    if (dvLen <= maxStep) {
+      vx = targetVx;
+      vz = targetVz;
+    } else if (dvLen > 1e-5) {
+      vx += (dvx / dvLen) * maxStep;
+      vz += (dvz / dvLen) * maxStep;
     }
-    const gMult = computeAirGravityMultiplier(vy, holdingJump);
-    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
-    y += vy * dt;
-    x += curHorizSpeed * dt;
-    if (y > peakY) peakY = y;
 
-    if (y >= targetDy) {
-      crossedTarget = true;
-      lastValidX = x;
-      lastValidT = t;
-    } else if (vy < 0 && usedSecond && crossedTarget) {
+    const gMult = computeAirGravityMultiplier(vy, false);
+    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+    if (y <= 0 && step > 1) {
+      y = 0;
       break;
     }
   }
 
   return {
-    reachable: crossedTarget && peakY >= targetDy + 0.22,
-    peakY,
-    maxHorizDist: lastValidX,
-    airtimeSec: lastValidT,
+    turnAngleDeg,
+    lateralDisplacement: Math.abs(x),
+    finalAlignedSpeed: vx * wishX + vz * wishZ,
+    airtimeSec: t,
   };
 }
 

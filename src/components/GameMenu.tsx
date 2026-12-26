@@ -19,6 +19,7 @@ import {
   watchSession,
 } from '../network/syncProtocol';
 import type { OnlineSession, PublicRoom, ServerRegion } from '../network/syncProtocol';
+import { PHYSICS } from '../physics/constants';
 import './menu.css';
 
 export type LocalPlay = 'solo' | 'local' | 'ai';
@@ -362,7 +363,7 @@ export function GameMenu({ start }: { start: (mode: LocalPlay) => void }) {
         ) : page === 'create' ? (
           <>
             <h2>创建房间</h2>
-            <p>主线攀登 · 2–4 人 · 全员登上 670 米神殿</p>
+            <p>主线攀登 · 2–4 人 · 全员登上 {PHYSICS.SUMMIT_ALTITUDE} 米神殿</p>
             <RouteSelector region={region} onChange={setRegion} />
             <RoomOptions
               casual={casual}
@@ -441,7 +442,7 @@ export function GameMenu({ start }: { start: (mode: LocalPlay) => void }) {
             <p>点击画面控制视角，滚轮调节距离。按 Esc 打开设置。</p>
             <dl>
               {[
-                ['移动 / 跳跃 / 空中二段踏云', 'W A S D　/　空格（空中再按）'],
+                ['移动 / 跳跃', 'W A S D　/　空格（空中支持大幅转向）'],
                 ['攀上边缘 / 松手', 'W　/　S'],
                 ['站稳后拉起队友', 'F 或鼠标右键'],
                 ['返回存档点', 'R'],

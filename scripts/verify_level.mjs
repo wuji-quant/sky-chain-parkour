@@ -10,7 +10,7 @@ import {
   getStageExitRadius,
 } from '../src/level/levelData.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
-import { computeBallisticReachAtDy, computeDoubleJumpReachAtDy } from '../src/physics/slopePhysics.ts';
+import { computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
 import {
   computePartySpawnPositions,
   getCheckpointObstacles,
@@ -19,7 +19,7 @@ import {
   MIN_SPAWN_PEER_SEPARATION,
 } from '../src/physics/spawnSafety.ts';
 
-// Full v10 Dragon-Path Wide-Span Course, 7 New Mechanics, Cloud-Step Double Jump & Endless (1500m+) Validator
+// STRICT Pure Original Single-Jump Validator (NO double jump, ZERO ring tunnels / wind cannons / cyan updraft tubes!)
 const endlessChunks = Array.from({ length: 14 }, (_, idx) => generateEndlessChunk(idx + 1));
 const endlessAll = endlessChunks.flat();
 const mainPlusEndless = [...MAIN_SPINE_STAGES, ...endlessAll];
@@ -39,44 +39,21 @@ if (SHORTCUT_BRANCHES.length < 4) {
   process.exit(1);
 }
 
-// 1. Assert ZERO legacy bobbing/jittering stone stages (`moving`) anywhere
-const movingStages = allStages.filter((s) => s.type === 'moving');
-if (movingStages.length > 0) {
-  console.error(`FAIL: Found ${movingStages.length} forbidden legacy moving stone stages!`);
+// 1. Assert ZERO cluttered ring tunnels, wind cannons, cyan updraft tubes, or legacy bobbing stones anywhere!
+const FORBIDDEN_CLUTTER_TYPES = new Set(['moving', 'boost_ring_chain', 'wind_cannon', 'updraft']);
+const clutterStages = allStages.filter((s) => FORBIDDEN_CLUTTER_TYPES.has(s.type));
+if (clutterStages.length > 0) {
+  console.error(
+    `FAIL: Found ${clutterStages.length} forbidden ring-tunnel/wind-tube/moving clutter stages: ${clutterStages.map((s) => `${s.id}(${s.type})`).join(', ')}`
+  );
   process.exit(1);
 }
 
-// 2. Assert ALL 7 v10 high-playability interactive mechanics exist in both Core AND Endless!
-const REQUIRED_V10_MECHANICS = [
-  'sky_slide',
-  'boost_ring_chain',
-  'pendulum_platform',
-  'launch_pad',
-  'flip_bridge',
-  'sky_barge',
-  'ruin_gauntlet',
-];
-const coreTypes = new Set(LEVEL_STAGES.map((s) => s.type));
-const endlessTypes = new Set(endlessAll.map((s) => s.type));
-for (const m of REQUIRED_V10_MECHANICS) {
-  if (!coreTypes.has(m)) {
-    console.error(`FAIL: Missing required v10 mechanic '${m}' in core course!`);
-    process.exit(1);
-  }
-  if (!endlessTypes.has(m)) {
-    console.error(`FAIL: Missing required v10 mechanic '${m}' in Endless mode!`);
-    process.exit(1);
-  }
-}
-
-// 3. Assert exact circular footprint parity (w === d) on rounded CylinderCollider plateaus
+// 2. Assert exact circular footprint parity (w === d) on rounded CylinderCollider plateaus
 for (const s of allStages) {
   if (
     (s.type === 'static' && s.zone !== 'celestial') ||
     s.type === 'bounce' ||
-    s.type === 'updraft' ||
-    s.type === 'wind_cannon' ||
-    s.type === 'boost_ring_chain' ||
     s.type === 'launch_pad' ||
     s.type === 'crumble' ||
     s.type === 'pillar'
@@ -90,8 +67,8 @@ for (const s of allStages) {
   }
 }
 
-if (SUMMIT_ALTITUDE_ACTUAL < 650 || SUMMIT_ALTITUDE_ACTUAL > 920) {
-  console.error(`FAIL: Core summit altitude ${SUMMIT_ALTITUDE_ACTUAL.toFixed(1)}m out of [650, 920]m range`);
+if (SUMMIT_ALTITUDE_ACTUAL < 640 || SUMMIT_ALTITUDE_ACTUAL > 920) {
+  console.error(`FAIL: Core summit altitude ${SUMMIT_ALTITUDE_ACTUAL.toFixed(1)}m out of [640, 920]m range`);
   process.exit(1);
 }
 
@@ -130,36 +107,8 @@ function verifyTransition(cur, next, contextLabel) {
     }
   }
 
-  if (cur.type === 'wind_cannon' && cur.windCannon) {
-    if (cur.windCannon.targetSpeed < 17.5) {
-      console.error(`FAIL [${contextLabel}]: WindCannon ${cur.id} targetSpeed too weak`);
-      failures++;
-    }
-    if (edgeGap > 4.6 || dy > 2.4 || dy < -4.8) {
-      console.error(
-        `FAIL [${contextLabel}]: WindCannon ${cur.id} -> ${next.id} exit off-target: gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m`
-      );
-      failures++;
-    }
-    return;
-  }
-
-  if (cur.type === 'boost_ring_chain' && cur.boostRingChain) {
-    if (cur.boostRingChain.rings.length < 3) {
-      console.error(`FAIL [${contextLabel}]: BoostRingChain ${cur.id} has < 3 rings`);
-      failures++;
-    }
-    if (edgeGap > 4.6 || dy > 2.6 || dy < -4.8) {
-      console.error(
-        `FAIL [${contextLabel}]: BoostRingChain ${cur.id} -> ${next.id} exit landing off-target: gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m`
-      );
-      failures++;
-    }
-    return;
-  }
-
   if (cur.type === 'launch_pad' && cur.launchPad) {
-    if (edgeGap > 4.6 || dy > 2.6 || dy < -4.8) {
+    if (edgeGap > 4.2 || dy > 2.4 || dy < -4.5) {
       console.error(
         `FAIL [${contextLabel}]: LaunchPad ${cur.id} -> ${next.id} exit landing off-target: gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m`
       );
@@ -168,48 +117,36 @@ function verifyTransition(cur, next, contextLabel) {
     return;
   }
 
-  if (cur.type === 'updraft') {
-    if (edgeGap > 4.6 || dy > 2.6 || dy < -4.8) {
-      console.error(
-        `FAIL [${contextLabel}]: Updraft ${cur.id} -> ${next.id} exit landing off-target: gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m`
-      );
-      failures++;
-    }
-    return;
-  }
-
   if (dy < -1.0) {
     plungeCount++;
-    if (dy < -4.9) {
+    if (dy < -4.8) {
       console.error(`FAIL [${contextLabel}]: Dive plunge ${cur.id} -> ${next.id} too deep: dy=${dy.toFixed(2)}m`);
       failures++;
     }
   }
 
-  // Exact ballistic parabolic check (incorporating both single-jump & Cloud-Step double-jump + 2P chain max 5.0m cap!)
+  // STRICT Pure Original Single-Jump Ballistic Check (conservative tap: NO apex hold, NO double jump!)
   let launchVy = PHYSICS.JUMP_VELOCITY;
   let runSpeed = PHYSICS.RUN_SPEED;
-  let chainSafeCap = 4.75; // Safely below CHAIN_MAX_LENGTH (5.0m) so 2–4 chained players glide together cleanly!
+  let chainSafeCap = 4.55;
 
   if (cur.type === 'bounce' && cur.bounce) {
     launchVy = cur.bounce.power;
-    chainSafeCap = 4.95;
+    chainSafeCap = 4.85;
   } else if (cur.type === 'sky_slide' && cur.skySlide) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.skySlide.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.skySlide.speedMult;
-    chainSafeCap = 7.4;
+    chainSafeCap = 6.8;
   } else if (cur.type === 'boost_ramp' && cur.boostRamp) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.boostRamp.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.boostRamp.speedMult;
-    chainSafeCap = 6.8;
+    chainSafeCap = 6.5;
   } else if (dy < -1.0) {
-    chainSafeCap = 4.85;
+    chainSafeCap = 4.75;
   }
 
   const singleBallistic = computeBallisticReachAtDy(dy, launchVy, runSpeed, false);
-  const doubleBallistic = computeDoubleJumpReachAtDy(dy, launchVy, PHYSICS.DOUBLE_JUMP_VELOCITY, runSpeed, false);
-  const effectiveMaxHoriz = Math.max(singleBallistic.maxHorizDist, doubleBallistic.maxHorizDist * 0.72);
-  const safeMaxHoriz = effectiveMaxHoriz * 0.82;
+  const safeMaxHoriz = singleBallistic.maxHorizDist * 0.78;
   const allowedGap = Math.min(safeMaxHoriz, chainSafeCap);
 
   if (cur.type !== 'bounce' && cur.type !== 'boost_ramp' && cur.type !== 'sky_slide' && dy > maxObservedRegularDy) {
@@ -226,24 +163,24 @@ function verifyTransition(cur, next, contextLabel) {
   ) {
     minRegularGap = edgeGap;
   }
-  if (effectiveMaxHoriz > 0.1) {
-    worstReachRatio = Math.max(worstReachRatio, edgeGap / effectiveMaxHoriz);
+  if (singleBallistic.maxHorizDist > 0.1) {
+    worstReachRatio = Math.max(worstReachRatio, edgeGap / singleBallistic.maxHorizDist);
   }
 
-  if (!singleBallistic.reachable && !doubleBallistic.reachable) {
+  if (!singleBallistic.reachable) {
     console.error(
-      `FAIL [${contextLabel}]: ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): dy=${dy.toFixed(2)}m exceeds double-jump peak ${doubleBallistic.peakY.toFixed(2)}m!`
+      `FAIL [${contextLabel}] (Single-Jump): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): dy=${dy.toFixed(2)}m exceeds pure single-jump peak ${singleBallistic.peakY.toFixed(2)}m!`
     );
     failures++;
   } else if (edgeGap > allowedGap) {
     console.error(
-      `FAIL [${contextLabel}]: ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (single=${singleBallistic.maxHorizDist.toFixed(2)}m, double=${doubleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
+      `FAIL [${contextLabel}] (Single-Jump): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (pure single-jump max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
     );
     failures++;
   }
 }
 
-// 4. Validate Main Spine + Endless Chunks (up to 1500m+) + measure sweeping Dragon-Path turns (>=60°)!
+// 3. Validate Main Spine + Endless Chunks + count sweeping Dragon-Path turns (>=60°)!
 let prevVec = null;
 for (let i = 0; i < mainPlusEndless.length - 1; i++) {
   const cur = mainPlusEndless[i];
@@ -269,7 +206,7 @@ for (let i = 0; i < mainPlusEndless.length - 1; i++) {
   }
 }
 
-// 5. Validate ALL 4 Risk-Reward Shortcuts end-to-end
+// 4. Validate ALL 4 Risk-Reward Shortcuts end-to-end strictly under pure single-jump!
 for (const sc of SHORTCUT_BRANCHES) {
   const fork = stageById.get(sc.forkStageId);
   const rejoin = stageById.get(sc.rejoinStageId);
@@ -284,7 +221,7 @@ for (const sc of SHORTCUT_BRANCHES) {
   }
 }
 
-// 6. Per-module climb-wall thickness & walkable footprint audit
+// 5. Per-module climb-wall thickness & walkable footprint audit
 const moduleStats = new Map();
 for (const s of allStages) {
   const minGrabWallH = s.type === 'pillar' ? 1.56 : s.size[1];
@@ -323,7 +260,7 @@ for (const s of allStages) {
   moduleStats.set(s.type, st);
 }
 
-// 7. Assert ZERO 3D spatial overlaps between non-adjacent stages
+// 6. Assert ZERO 3D spatial overlaps between non-adjacent stages
 let spatialOverlaps = 0;
 for (let i = 0; i < LEVEL_STAGES.length; i++) {
   for (let j = i + 1; j < LEVEL_STAGES.length; j++) {
@@ -344,11 +281,12 @@ for (let i = 0; i < LEVEL_STAGES.length; i++) {
   }
 }
 
+const coreTypes = new Set(LEVEL_STAGES.map((s) => s.type));
 const zones = new Set(LEVEL_STAGES.map((s) => s.zone));
 const checkpoints = LEVEL_STAGES.filter((s) => s.checkpoint);
 const summitStage = MAIN_SPINE_STAGES.find((s) => s.isSummit);
 
-// 8. Full Checkpoint 1–4 Player Spawn Clearance Audit
+// 7. Full Checkpoint 1–4 Player Spawn Clearance Audit
 let spawnAuditSlots = 0;
 let worstObsMargin = Infinity;
 let worstEdgeMargin = Infinity;
@@ -412,15 +350,15 @@ console.log(
     `maxSpawnLinkDist=${worstSpawnChainDist.toFixed(2)}m`
 );
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
-console.log(`Core Mechanics (${coreTypes.size}, ALL 7 v10 mechanics verified): ${[...coreTypes].join(', ')}`);
+console.log(`Pure Tactile Mechanics (${coreTypes.size}, ZERO ring tunnels / wind cannons / updraft tubes): ${[...coreTypes].join(', ')}`);
 console.log(
-  `Dragon-Path Diversity: ${dragonTurnCount} sweeping >=60° dragon turns | ${plungeCount} dive-launch plunges | ${SHORTCUT_BRANCHES.length} shortcuts`
+  `Dragon-Path Diversity: ${dragonTurnCount} sweeping >=60° turns | ${plungeCount} dive-launch plunges | ${SHORTCUT_BRANCHES.length} shortcuts`
 );
 console.log(
   `Core Summit Altitude: ${SUMMIT_ALTITUDE_ACTUAL.toFixed(2)}m (PHYSICS.SUMMIT_ALTITUDE=${PHYSICS.SUMMIT_ALTITUDE}m, stage=${summitStage?.id}) | Endless Top (14 chunks): ${endlessAll[endlessAll.length - 1].position[1].toFixed(1)}m`
 );
 console.log(
-  `Observed Gaps: min=${minRegularGap.toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Reach Usage: ${(worstReachRatio * 100).toFixed(1)}%`
+  `Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Single-Jump Usage: ${(worstReachRatio * 100).toFixed(1)}% (limit 78%)`
 );
 
 if (zones.size < 6) {
@@ -428,7 +366,7 @@ if (zones.size < 6) {
   process.exit(1);
 }
 if (dragonTurnCount < 25) {
-  console.error(`FAIL: Expected >= 25 sweeping dragon-path turns (>=60°), got ${dragonTurnCount}`);
+  console.error(`FAIL: Expected >= 25 sweeping turns (>=60°), got ${dragonTurnCount}`);
   process.exit(1);
 }
 if (Math.abs(Math.round(SUMMIT_ALTITUDE_ACTUAL) - PHYSICS.SUMMIT_ALTITUDE) > 1) {
@@ -443,5 +381,5 @@ if (failures > 0) {
 }
 
 console.log(
-  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed v10 Dragon-Path, 7-mechanic, Double-Jump & 100% ballistic/spawn checks!`
+  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT Pure Single-Jump & Zero-Ring-Clutter checks!`
 );

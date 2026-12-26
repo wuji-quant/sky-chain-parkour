@@ -4,13 +4,12 @@ import {
   simulateBunnyHopChain,
   projectVelocityOntoSlope,
   computeBallisticReachAtDy,
-  computeDoubleJumpReachAtDy,
-  computeDoubleJumpVelocity,
+  simulateSingleJumpAirTurn,
 } from '../src/physics/slopePhysics.ts';
 import { solvePartyChainConstraints } from '../src/physics/chainConstraint.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 
-console.log('=== Sky Chain Parkour v10 Dragon-Path, Double-Jump Cloud Step, Slope, Bunny-Hop & Chain Physics Verification ===');
+console.log('=== Sky Chain Parkour Pure Single-Jump, High-Authority Air Steering, Slope, Bunny-Hop & Chain Physics Verification ===');
 
 const flat = simulateRampRunAndJump(0);
 const slope25 = simulateRampRunAndJump(25);
@@ -29,18 +28,19 @@ for (const r of [flat, slope25, slope35, slope45]) {
 const reachFlat = computeBallisticReachAtDy(0, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
 const reachClimb = computeBallisticReachAtDy(2.4, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
 const reachBoost = computeBallisticReachAtDy(2.4, PHYSICS.JUMP_VELOCITY + 2.30, PHYSICS.RUN_SPEED * 1.36, false);
-const reachDouble = computeDoubleJumpReachAtDy(2.4, PHYSICS.JUMP_VELOCITY, PHYSICS.DOUBLE_JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
-const djTurn = computeDoubleJumpVelocity(PHYSICS.RUN_SPEED, -1.5, 0, -1, 0, PHYSICS.RUN_SPEED); // 180° dragon air reversal!
+const airTurn90 = simulateSingleJumpAirTurn(90);
+const airTurn135 = simulateSingleJumpAirTurn(135);
 console.log(
-  `Conservative Ballistic Reach (no apex hold): dy=0m -> ${reachFlat.maxHorizDist.toFixed(2)}m (peak ${reachFlat.peakY.toFixed(2)}m) | ` +
+  `Conservative Pure Single-Jump Reach (no apex hold, NO double jump): dy=0m -> ${reachFlat.maxHorizDist.toFixed(2)}m (peak ${reachFlat.peakY.toFixed(2)}m) | ` +
     `dy=2.40m -> ${reachClimb.maxHorizDist.toFixed(2)}m (reachable=${reachClimb.reachable})`
 );
 console.log(
-  `Boost Ramp Ballistic Reach (1.36x run +2.30 vy): dy=2.40m -> ${reachBoost.maxHorizDist.toFixed(2)}m (peak ${reachBoost.peakY.toFixed(2)}m, reachable=${reachBoost.reachable})`
+  `Boost Ramp Single-Jump Reach (1.36x run +2.30 vy): dy=2.40m -> ${reachBoost.maxHorizDist.toFixed(2)}m (peak ${reachBoost.peakY.toFixed(2)}m, reachable=${reachBoost.reachable})`
 );
 console.log(
-  `Cloud-Step Air Double-Jump Reach: dy=2.40m -> ${reachDouble.maxHorizDist.toFixed(2)}m (peak ${reachDouble.peakY.toFixed(2)}m, airtime=${reachDouble.airtimeSec.toFixed(2)}s) | ` +
-    `180° Reversal Snap: vx=${djTurn.x.toFixed(2)} m/s, vy=${djTurn.y.toFixed(2)} m/s`
+  `Single-Jump Air Steering Authority (AIR_ACCEL=${PHYSICS.AIR_ACCEL}, AIR_TURN_ACCEL=${PHYSICS.AIR_TURN_ACCEL}): ` +
+    `90° carve -> lateral=${airTurn90.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn90.finalAlignedSpeed.toFixed(2)} m/s | ` +
+    `135° whip -> lateral=${airTurn135.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn135.finalAlignedSpeed.toFixed(2)} m/s`
 );
 
 // 5-Hop Continuous Bunny-Hop Momentum & Height Consistency Benchmark
@@ -84,11 +84,14 @@ if (!reachClimb.reachable || reachClimb.maxHorizDist < 5.0) {
 if (!reachBoost.reachable || reachBoost.maxHorizDist < 7.5 || reachBoost.peakY < 4.2) {
   failures.push(`Boost Ramp launch reach insufficient: dist=${reachBoost.maxHorizDist.toFixed(2)}m, peak=${reachBoost.peakY.toFixed(2)}m`);
 }
-if (!reachDouble.reachable || reachDouble.maxHorizDist < 9.5 || reachDouble.peakY < 4.8) {
-  failures.push(`Air Double-Jump Cloud Step reach insufficient: dist=${reachDouble.maxHorizDist.toFixed(2)}m, peak=${reachDouble.peakY.toFixed(2)}m`);
+if ('DOUBLE_JUMP_VELOCITY' in PHYSICS) {
+  failures.push('DOUBLE_JUMP_VELOCITY must be removed (pure single jump enforced)!');
 }
-if (djTurn.x > -PHYSICS.RUN_SPEED * 1.05 || djTurn.y < PHYSICS.DOUBLE_JUMP_VELOCITY - 0.05) {
-  failures.push(`Air Double-Jump 180° dragon reversal snap failed: vx=${djTurn.x.toFixed(2)}, vy=${djTurn.y.toFixed(2)}`);
+if (airTurn90.lateralDisplacement < 5.2 || airTurn90.finalAlignedSpeed < PHYSICS.RUN_SPEED * 0.98) {
+  failures.push(`Single-jump 90° lateral air steering too weak: lat=${airTurn90.lateralDisplacement.toFixed(2)}m, spd=${airTurn90.finalAlignedSpeed.toFixed(2)}`);
+}
+if (airTurn135.lateralDisplacement < 3.4 || airTurn135.finalAlignedSpeed < PHYSICS.RUN_SPEED * 0.95) {
+  failures.push(`Single-jump 135° air whip too weak: lat=${airTurn135.lateralDisplacement.toFixed(2)}m, spd=${airTurn135.finalAlignedSpeed.toFixed(2)}`);
 }
 if (bhop.minMomentumRetention < 0.96) {
   failures.push(`Bunny-hop horizontal retention too low: ${(bhop.minMomentumRetention * 100).toFixed(1)}% < 96%`);

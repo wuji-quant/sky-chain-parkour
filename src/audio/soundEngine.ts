@@ -194,65 +194,6 @@ class ProceduralSoundEngine {
     osc.stop(now + 0.13);
   }
 
-  playDoubleJump(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    // Crisp cloud-step airy whoosh + shimmering pentatonic chime
-    const notes = [587.33, 880.0]; // D5 -> A5
-    notes.forEach((f, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const t = now + idx * 0.045;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(f, t);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.12, t + 0.14);
-      gain.gain.setValueAtTime(0.085, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 0.19);
-    });
-    if (this.noiseBuffer) {
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const flt = this.ctx.createBiquadFilter();
-      flt.type = 'bandpass';
-      flt.frequency.setValueAtTime(1400, now);
-      flt.frequency.exponentialRampToValueAtTime(2600, now + 0.14);
-      flt.Q.value = 1.8;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.11, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-      src.connect(flt);
-      flt.connect(g);
-      g.connect(this.masterGain);
-      src.start(now, Math.random() * 1.2, 0.16);
-    }
-  }
-
-  playBoostRing(chainIdx = 0): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const pitchMult = 1 + Math.min(3, chainIdx) * 0.14;
-    const notes = [523.25 * pitchMult, 783.99 * pitchMult, 1046.5 * pitchMult];
-    notes.forEach((f, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const t = now + idx * 0.038;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, t);
-      gain.gain.setValueAtTime(0.095, t);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.28);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 0.30);
-    });
-  }
-
   playLaunchPad(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;

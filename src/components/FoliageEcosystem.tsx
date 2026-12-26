@@ -455,7 +455,7 @@ export function ChunkFoliageEcosystem({
     const heroBushes: InstancedBushPlacement[] = [];
 
     for (const s of stages) {
-      if (s.type !== 'static' && s.type !== 'pillar' && s.type !== 'bounce' && s.type !== 'updraft') {
+      if (s.type !== 'static' && s.type !== 'pillar' && s.type !== 'bounce') {
         continue;
       }
 

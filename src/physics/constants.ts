@@ -6,19 +6,17 @@ export const PHYSICS = {
   APEX_VY_THRESHOLD: 1.85,
   JUMP_VELOCITY: 13.05,
   JUMP_CUT_MULTIPLIER: 0.54,
-  DOUBLE_JUMP_VELOCITY: 11.45, // Crisp Cloud-Step air double-jump vertical lift
-  DOUBLE_JUMP_TURN_BOOST: 1.08, // Instant sharp 60°-180° dragon-turn horizontal snap!
-  DOUBLE_JUMP_MAX_CHARGES: 1,
-  DOUBLE_JUMP_MIN_AIR_SEC: 0.09, // Prevents accidental same-frame burn right off ground
   FOV_BASE: 56,
-  FOV_MAX_BOOST: 67,
+  FOV_MAX_BOOST: 65,
   RUN_SPEED: 8.35,
   GROUND_ACCEL: 68.0,
   GROUND_DECEL: 58.0,
   BRACED_GROUND_DECEL: 165.0, // Strong anti-slip ground anchor while holding F / RMB
   BRACED_SPEED_MULT: 0.28,
-  AIR_ACCEL: 48.0, // Razor-sharp mid-air micro-correction
-  AIR_DECEL: 9.5, // Clean mid-air braking to stick compact stepping landings
+  AIR_ACCEL: 88.0, // High-authority single-jump mid-air directional control
+  AIR_TURN_ACCEL: 122.0, // Snappy counter-steer & lateral curve authority for sharp dragon-path S-turns in one jump!
+  AIR_CURVE_SPEED_MULT: 1.07, // Subtle carving air-speed carry when whipping left/right mid-air
+  AIR_DECEL: 11.5, // Clean mid-air braking to stick compact stepping landings
   MAX_FALL_SPEED: -35.0,
   COYOTE_TIME: 0.16,
   JUMP_BUFFER_TIME: 0.19,
@@ -72,7 +70,7 @@ export const PHYSICS = {
   VISIBLE_LANDMARK_WINDOW: 165,
 
   VOID_RESET_Y: -20.0,
-  SUMMIT_ALTITUDE: 670,
+  SUMMIT_ALTITUDE: 672,
 } as const;
 
 export type AltitudeZone =
@@ -120,7 +118,7 @@ export const ZONE_LABELS: Record<AltitudeZone, { zh: string; subtitle: string; c
   },
   celestial: {
     zh: '苍穹金色神殿',
-    subtitle: '550–670m+ · Celestial Golden Temple',
+    subtitle: '550–672m+ · Celestial Golden Temple',
     color: '#ffe585',
   },
 };

@@ -12,23 +12,19 @@ import * as THREE from 'three';
 import { getZoneForAltitude, PHYSICS } from '../physics/constants';
 import {
   computeAirGravityMultiplier,
-  computeDoubleJumpReachAtDy,
-  computeDoubleJumpVelocity,
   computeSlopeJumpVelocity,
   isWalkableSlopeNormal,
   normalToSlopeDeg,
   projectVelocityOntoSlope,
   simulateBunnyHopChain,
   simulateRampRunAndJump,
+  simulateSingleJumpAirTurn,
 } from '../physics/slopePhysics';
 import { detectGrabbleLedge, detectRimStepUp, LedgeGrabInfo, probeLedgeShimmy } from '../physics/ledgeDetector';
 import {
   BoostRampSample,
   checkDirectionalLaunchPad,
-  checkSkyBoostRing,
   sampleBoostRamp,
-  sampleWindCannon,
-  WindCannonSample,
 } from '../physics/courseMechanisms';
 import { findSafeClearancePosition, findSafeSpawnPosition, hasCapsuleClearance, hasFullCapsuleClearance } from '../physics/clearanceCheck';
 import { computePartySpawnPositions, getPlatformSafeInnerRadius } from '../physics/spawnSafety';
@@ -102,16 +98,6 @@ const _wish = new THREE.Vector3();
 const _windVec = new THREE.Vector3();
 const _safePosTmp = new THREE.Vector3();
 const _boostSample: BoostRampSample = { active: false, speedMult: 1, launchBonusVy: 0, dirX: 0, dirZ: 0 };
-const _cannonSample: WindCannonSample = {
-  active: false,
-  targetVx: 0,
-  targetVy: 0,
-  targetVz: 0,
-  pullX: 0,
-  pullY: 0,
-  pullZ: 0,
-  accel: 64,
-};
 const _partyHandles = new Set<number>();
 const _justJumped: boolean[] = [false, false, false, false];
 const _wantWinchArr: boolean[] = [false, false, false, false];
@@ -166,7 +152,6 @@ declare global {
         leadVel: [number, number, number];
         leadGrounded: boolean;
         leadLedgeState: string;
-        leadAirJumps: number;
         checkpoints: typeof CHECKPOINT_LIST;
       };
       getPerf: () => typeof runtimeRef.perf & { qualityTier: QualityTier };
@@ -181,7 +166,7 @@ declare global {
         flat: ReturnType<typeof simulateRampRunAndJump>;
         slope35: ReturnType<typeof simulateRampRunAndJump>;
         bunnyHop: ReturnType<typeof simulateBunnyHopChain>;
-        doubleJump: ReturnType<typeof computeDoubleJumpReachAtDy>;
+        airTurn90: ReturnType<typeof simulateSingleJumpAirTurn>;
         pass: boolean;
       };
       getChainDebug: () => typeof runtimeRef.chainDebug & {
@@ -222,13 +207,6 @@ export function PlayerController() {
   const jumpBufRef = useRef<number[]>([0, 0, 0, 0]);
   const detachRef = useRef<number[]>([0, 0, 0, 0]);
   const jumpCutRef = useRef<boolean[]>([false, false, false, false]);
-  const airJumpsRef = useRef<number[]>([
-    PHYSICS.DOUBLE_JUMP_MAX_CHARGES,
-    PHYSICS.DOUBLE_JUMP_MAX_CHARGES,
-    PHYSICS.DOUBLE_JUMP_MAX_CHARGES,
-    PHYSICS.DOUBLE_JUMP_MAX_CHARGES,
-  ]);
-  const airborneTimeRef = useRef<number[]>([0, 0, 0, 0]);
   const speedGlideTimerRef = useRef<number[]>([0, 0, 0, 0]);
   const ledgeInfoRef = useRef<(LedgeGrabInfo | null)[]>([null, null, null, null]);
   const ledgeCooldownRef = useRef<number[]>([0, 0, 0, 0]);
@@ -460,7 +438,6 @@ export function PlayerController() {
       runtimeRef.party[i].inUpdraft = false;
       runtimeRef.party[i].inCrosswind = false;
       runtimeRef.party[i].inSpeedGlide = false;
-      runtimeRef.party[i].airJumpsRemaining = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
       runtimeRef.party[i].ledgeState = 'none';
       runtimeRef.party[i].ledgeShimmyDir = 0;
       runtimeRef.party[i].mantleProgress = 0;
@@ -474,8 +451,6 @@ export function PlayerController() {
       jumpBufRef.current[i] = 0;
       jumpCutRef.current[i] = false;
       detachRef.current[i] = 0;
-      airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-      airborneTimeRef.current[i] = 0;
       speedGlideTimerRef.current[i] = 0;
       prevHorizSpdRef.current[i] = 0;
       groundNormalsRef.current[i].set(0, 1, 0);
@@ -657,7 +632,6 @@ export function PlayerController() {
           })(),
           leadGrounded: runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)].grounded,
           leadLedgeState: runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)].ledgeState,
-          leadAirJumps: runtimeRef.party[Math.min(s.activeLeadIndex, s.partySize - 1)].airJumpsRemaining,
           checkpoints: CHECKPOINT_LIST,
         };
       },
@@ -684,7 +658,7 @@ export function PlayerController() {
         const flat = simulateRampRunAndJump(0);
         const slope35 = simulateRampRunAndJump(35);
         const bunnyHop = simulateBunnyHopChain(5);
-        const doubleJump = computeDoubleJumpReachAtDy(2.4);
+        const airTurn90 = simulateSingleJumpAirTurn(90);
         const speedRatio = slope35.steadyRunSpeed3D / Math.max(0.01, flat.steadyRunSpeed3D);
         const pass =
           speedRatio >= 0.99 &&
@@ -693,9 +667,9 @@ export function PlayerController() {
           slope35.peakClearanceAboveSlope >= 1.55 &&
           bunnyHop.minMomentumRetention >= 0.96 &&
           bunnyHop.peakHeightDelta < 0.05 &&
-          doubleJump.reachable &&
-          doubleJump.maxHorizDist >= 9.0;
-        return { flat, slope35, bunnyHop, doubleJump, pass };
+          airTurn90.lateralDisplacement >= 5.2 &&
+          airTurn90.finalAlignedSpeed >= PHYSICS.RUN_SPEED * 0.98;
+        return { flat, slope35, bunnyHop, airTurn90, pass };
       },
       getChainDebug: () => {
         const n = runtimeRef.partySize;
@@ -1178,13 +1152,6 @@ export function PlayerController() {
       coyoteRef.current[i] = grounded ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteRef.current[i] - dt);
       jumpBufRef.current[i] = Math.max(0, jumpBufRef.current[i] - dt);
       speedGlideTimerRef.current[i] = Math.max(0, speedGlideTimerRef.current[i] - dt);
-      if (grounded) {
-        airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-        airborneTimeRef.current[i] = 0;
-      } else {
-        airborneTimeRef.current[i] += dt;
-      }
-      m.airJumpsRemaining = airJumpsRef.current[i];
     }
 
     const activeSiblings = _siblingsPool.slice(0, n);
@@ -1447,9 +1414,6 @@ export function PlayerController() {
             jumpBufRef.current[i] = 0;
             jumpCutRef.current[i] = false;
             detachRef.current[i] = PHYSICS.DETACH_WINDOW;
-            airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-            airborneTimeRef.current[i] = 0;
-            m.airJumpsRemaining = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
             ledgeInfoRef.current[i] = null;
             ledgeCooldownRef.current[i] = 0.2;
             _justJumped[i] = true;
@@ -1475,9 +1439,6 @@ export function PlayerController() {
             m.grounded = true;
             m.mantleProgress = 0;
             coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
-            airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-            airborneTimeRef.current[i] = 0;
-            m.airJumpsRemaining = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
             ledgeInfoRef.current[i] = null;
             ledgeCooldownRef.current[i] = 0.16;
             const zoneNow = getZoneForAltitude(Math.max(0, m.pos.y));
@@ -1494,16 +1455,16 @@ export function PlayerController() {
       }
 
       const inUp = isInUpdraft(m.pos);
-      const inCannon = sampleWindCannon(m.pos, _cannonSample);
       const onBoostRamp = sampleBoostRamp(m.pos, PHYSICS.PLAYER_FOOT_OFFSET, _boostSample);
       if (onBoostRamp && _boostSample.isSkySlide) {
         speedGlideTimerRef.current[i] = Math.max(speedGlideTimerRef.current[i], 0.45);
-        if (i === leadIdx) runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 3.8);
+        if (i === leadIdx) runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 3.4);
       }
-      m.inUpdraft = inUp || inCannon;
+      m.inUpdraft = inUp;
       m.inSpeedGlide = speedGlideTimerRef.current[i] > 0 || (onBoostRamp && Boolean(_boostSample.isSkySlide));
       const gNorm = groundNormalsRef.current[i];
 
+      // Pure Single-Jump Takeoff (zero double jump: crisp ground/coyote jump + buffered bunny-hop!)
       if (jumpBufRef.current[i] > 0 && coyoteRef.current[i] > 0) {
         const boostRunSpeed = PHYSICS.RUN_SPEED * speedScale * (onBoostRamp ? _boostSample.speedMult : 1.0);
         const boostJumpVy = PHYSICS.JUMP_VELOCITY + (onBoostRamp ? _boostSample.launchBonusVy : 0);
@@ -1521,66 +1482,21 @@ export function PlayerController() {
         );
         m.vel.set(jv.x, jv.y, jv.z);
         m.grounded = false;
-        m.landImpactTimer = 0; // Instant snappy rhythmic pogo-jump chain without landing lag!
+        m.landImpactTimer = 0;
         m.jumpLaunchTimer = 0.12;
         coyoteRef.current[i] = 0;
         jumpBufRef.current[i] = 0;
         detachRef.current[i] = PHYSICS.DETACH_WINDOW;
         jumpCutRef.current[i] = false;
-        airborneTimeRef.current[i] = 0;
         _justJumped[i] = true;
         if (onBoostRamp && _boostSample.isSkySlide) {
           speedGlideTimerRef.current[i] = Math.max(speedGlideTimerRef.current[i], 0.95);
-          if (i === leadIdx) runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 5.2);
+          if (i === leadIdx) runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 4.8);
         }
         if (i === leadIdx) soundEngine.playJump();
-      } else if (
-        jumpBufRef.current[i] > 0 &&
-        coyoteRef.current[i] <= 0 &&
-        !m.grounded &&
-        airborneTimeRef.current[i] >= PHYSICS.DOUBLE_JUMP_MIN_AIR_SEC &&
-        airJumpsRef.current[i] > 0 &&
-        !inUp &&
-        !inCannon
-      ) {
-        // v10 Air Double-Jump / Cloud Step: secondary lift + razor-sharp 60°–180° dragon-path mid-air turn!
-        const dj = computeDoubleJumpVelocity(
-          m.vel.x,
-          m.vel.y,
-          m.vel.z,
-          _wish.x,
-          _wish.z,
-          PHYSICS.RUN_SPEED * speedScale
-        );
-        m.vel.set(dj.x, dj.y, dj.z);
-        airJumpsRef.current[i] = Math.max(0, airJumpsRef.current[i] - 1);
-        m.airJumpsRemaining = airJumpsRef.current[i];
-        jumpBufRef.current[i] = 0;
-        jumpCutRef.current[i] = false;
-        detachRef.current[i] = Math.max(detachRef.current[i], 0.12);
-        m.jumpLaunchTimer = 0.16;
-        _justJumped[i] = true;
-        runtimeRef.cloudRingQueue.push({
-          x: m.pos.x,
-          y: m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET + 0.08,
-          z: m.pos.z,
-          scale: 1.0,
-          tint: '#fff1c2',
-        });
-        runtimeRef.dustQueue.push({
-          x: m.pos.x,
-          y: m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET + 0.05,
-          z: m.pos.z,
-          intensity: 0.72,
-          isGrass: false,
-        });
-        if (i === leadIdx) {
-          runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 4.4);
-          soundEngine.playDoubleJump();
-        }
       } else if (jumpCutRef.current[i]) {
         jumpCutRef.current[i] = false;
-        if ((i === leadIdx || i === localP2Idx) && m.vel.y > 4.5 && !inUp && !inCannon) {
+        if ((i === leadIdx || i === localP2Idx) && m.vel.y > 4.5 && !inUp) {
           m.vel.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
         }
       }
@@ -1627,14 +1543,20 @@ export function PlayerController() {
           }
         }
       } else {
-        // Razor-sharp airborne steering: preserve Boost Ramp / Sky-Slide / Boost-Ring overspeed while steering smoothly!
+        // High-authority single-jump mid-air steering & lateral curve authority:
+        // Enables crisp wide left/right carving & 90°-150° aerial whipping inside ONE pure jump!
         const nearApex = Math.abs(m.vel.y) < PHYSICS.APEX_VY_THRESHOLD;
         const curAirSpd = Math.hypot(m.vel.x, m.vel.z);
-        const overspeedCap = m.inSpeedGlide ? PHYSICS.RUN_SPEED * 2.4 : PHYSICS.RUN_SPEED * 1.65;
-        const airTargetSpeed = hasInput ? Math.max(effectiveSpeed, Math.min(curAirSpd, overspeedCap)) : 0;
+        const alignDot =
+          hasInput && curAirSpd > 0.25 ? (m.vel.x * _wish.x + m.vel.z * _wish.z) / curAirSpd : 1.0;
+        const isTurning = hasInput && alignDot < 0.72;
+        const baseAirSpeed = isTurning ? effectiveSpeed * PHYSICS.AIR_CURVE_SPEED_MULT : effectiveSpeed;
+        const overspeedCap = m.inSpeedGlide ? PHYSICS.RUN_SPEED * 2.35 : PHYSICS.RUN_SPEED * 1.62;
+        const airTargetSpeed = hasInput ? Math.max(baseAirSpeed, Math.min(curAirSpd, overspeedCap)) : 0;
         const targetVx = hasInput ? _wish.x * airTargetSpeed : 0;
         const targetVz = hasInput ? _wish.z * airTargetSpeed : 0;
-        const rate = (hasInput ? PHYSICS.AIR_ACCEL : PHYSICS.AIR_DECEL) * (nearApex ? 1.15 : 1.0);
+        const baseRate = hasInput ? (isTurning ? PHYSICS.AIR_TURN_ACCEL : PHYSICS.AIR_ACCEL) : PHYSICS.AIR_DECEL;
+        const rate = baseRate * (nearApex ? 1.18 : 1.0);
         const maxStep = rate * dt;
         const dvx = targetVx - m.vel.x;
         const dvz = targetVz - m.vel.z;
@@ -1663,17 +1585,7 @@ export function PlayerController() {
             ? keys.has('Enter') || keys.has('ShiftRight') || keys.has('Numpad0')
             : true;
 
-      if (inCannon) {
-        const desVx = _cannonSample.targetVx + _cannonSample.pullX;
-        const desVy = _cannonSample.targetVy + _cannonSample.pullY;
-        const desVz = _cannonSample.targetVz + _cannonSample.pullZ;
-        const step = Math.min(1, (_cannonSample.accel * dt) / 14);
-        m.vel.x = THREE.MathUtils.lerp(m.vel.x, desVx, step);
-        m.vel.y = THREE.MathUtils.lerp(m.vel.y, desVy, step);
-        m.vel.z = THREE.MathUtils.lerp(m.vel.z, desVz, step);
-        m.grounded = false;
-        detachRef.current[i] = Math.max(detachRef.current[i], 0.12);
-      } else if (inUp) {
+      if (inUp) {
         const diff = PHYSICS.UPDRAFT_TARGET_VY - m.vel.y;
         m.vel.y += Math.sign(diff) * Math.min(Math.abs(diff), PHYSICS.UPDRAFT_ACCEL * dt);
       } else if (!m.grounded || detachRef.current[i] > 0) {
@@ -1686,55 +1598,20 @@ export function PlayerController() {
         detachRef.current[i] = PHYSICS.DETACH_WINDOW;
         m.jumpLaunchTimer = 0.12;
         m.grounded = false;
-        airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-        m.airJumpsRemaining = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
         if (i === leadIdx) soundEngine.playBounce();
       }
 
-      // v10 Mechanic #2: Suspended Sky Boost Ring Chain trigger -> dragon-arc flight + air double-jump recharge!
-      const ringHit = checkSkyBoostRing(i, m.pos, m.vel, nowSec);
-      if (ringHit.hit) {
-        coyoteRef.current[i] = 0;
-        detachRef.current[i] = Math.max(detachRef.current[i], 0.14);
-        m.grounded = false;
-        m.jumpLaunchTimer = 0.18;
-        airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-        m.airJumpsRemaining = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-        speedGlideTimerRef.current[i] = 1.45;
-        m.inSpeedGlide = true;
-        runtimeRef.cloudRingQueue.push({
-          x: ringHit.ringPos?.x ?? m.pos.x,
-          y: ringHit.ringPos?.y ?? m.pos.y,
-          z: ringHit.ringPos?.z ?? m.pos.z,
-          scale: 1.55,
-          tint: '#ffe588',
-        });
-        if (i === leadIdx) {
-          runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 7.2);
-          soundEngine.playBoostRing(ringHit.chainIndex);
-        }
-      }
-
-      // v10 Mechanic #4: Directional Lotus Launch Pad -> high parabolic cloud-valley vault + air double-jump recharge!
+      // Directional Lotus Launch Pad -> clean stone catapult parabola (ZERO floating ring tunnels!)
       const launchHit = checkDirectionalLaunchPad(i, m.pos, m.vel, PHYSICS.PLAYER_FOOT_OFFSET, nowSec);
       if (launchHit.hit) {
         coyoteRef.current[i] = 0;
         detachRef.current[i] = PHYSICS.DETACH_WINDOW;
         m.grounded = false;
         m.jumpLaunchTimer = 0.18;
-        airJumpsRef.current[i] = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
-        m.airJumpsRemaining = PHYSICS.DOUBLE_JUMP_MAX_CHARGES;
         speedGlideTimerRef.current[i] = 1.65;
         m.inSpeedGlide = true;
-        runtimeRef.cloudRingQueue.push({
-          x: launchHit.padPos?.x ?? m.pos.x,
-          y: (launchHit.padPos?.y ?? m.pos.y) + 0.2,
-          z: launchHit.padPos?.z ?? m.pos.z,
-          scale: 1.45,
-          tint: '#94f5d6',
-        });
         if (i === leadIdx) {
-          runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 6.6);
+          runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 5.2);
           soundEngine.playLaunchPad();
         }
       }

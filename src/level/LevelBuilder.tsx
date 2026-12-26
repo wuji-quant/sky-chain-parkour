@@ -16,7 +16,6 @@ import {
   RuinArchProp,
   SnowShrineProp,
   SummitTempleAltarProp,
-  UpdraftWindTotemProp,
   useExtractedGLBMesh,
   useExtractedV10MultiMesh,
   useScenicMaterialSet,
@@ -210,9 +209,6 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       if (
         (s.type === 'static' ||
           s.type === 'bounce' ||
-          s.type === 'updraft' ||
-          s.type === 'wind_cannon' ||
-          s.type === 'boost_ring_chain' ||
           s.type === 'launch_pad' ||
           s.type === 'ruin_gauntlet' ||
           s.type === 'pendulum') &&
@@ -1248,97 +1244,6 @@ function CrumblePlatform({
   );
 }
 
-function UpdraftPlatform({
-  stage,
-  mats,
-  chunkActive,
-}: {
-  stage: LevelStage;
-  mats: MaterialSet;
-  chunkActive: boolean;
-}) {
-  const ringsRef = useRef<THREE.Group>(null);
-  const [x, y, z] = stage.position;
-  const [w, h, d] = stage.size;
-  const up = stage.updraft ?? { offset: [0, 0, 0], radius: 3.4, height: 22 };
-  const colX = x + up.offset[0];
-  const colZ = z + up.offset[2];
-
-  useEffect(() => {
-    runtimeRef.updraftVolumes.set(stage.id, {
-      id: stage.id,
-      center: new THREE.Vector3(colX, y, colZ),
-      radius: up.radius,
-      baseY: y,
-      height: up.height,
-    });
-    return () => {
-      runtimeRef.updraftVolumes.delete(stage.id);
-    };
-  }, [stage.id, colX, y, colZ, up.radius, up.height]);
-
-  useFrame((state) => {
-    if (!chunkActive || !ringsRef.current) return;
-    const t = (onlineGame ? gameSeconds() : state.clock.elapsedTime);
-    const kids = ringsRef.current.children;
-    for (let idx = 0; idx < kids.length; idx++) {
-      const child = kids[idx];
-      const phase = (t * 0.62 + idx / 6) % 1;
-      child.position.y = phase * up.height;
-      child.rotation.y = t * 1.65 + idx;
-      const s = 0.72 + Math.sin(phase * Math.PI) * 0.36;
-      child.scale.set(s, 1, s);
-    }
-  });
-
-  const deckMat = selectDeckMaterial(stage, mats);
-  const rimMat = selectRimMaterial(stage, mats);
-  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
-  const r = Math.min(w, d) * 0.5;
-
-  return (
-    <group>
-      <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CylinderCollider args={[h / 2, r]} friction={0.85} restitution={0} />
-        <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
-          <cylinderGeometry args={[r, r * 0.9, 0.38, 20]} />
-        </mesh>
-      </RigidBody>
-
-      {/* Carved hollow A100 stone wind-shrine halo anchoring the updraft column (1.3m open inner walk-in!) */}
-      <UpdraftWindTotemProp position={[x, y, z]} scale={Math.min(1.06, (r * 0.86) / 1.75)} />
-
-      <group position={[colX, y, colZ]}>
-        <mesh position={[0, up.height / 2, 0]}>
-          <cylinderGeometry args={[up.radius * 0.86, up.radius * 0.7, up.height, 14, 1, true]} />
-          <meshBasicMaterial
-            color="#a6fff2"
-            transparent
-            opacity={0.14}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-          />
-        </mesh>
-        <group ref={ringsRef}>
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
-            <mesh key={idx} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[up.radius * 0.64, 0.072, 6, 16]} />
-              <meshStandardMaterial
-                color="#e2fffb"
-                emissive="#72f5e2"
-                emissiveIntensity={1.5}
-                transparent
-                opacity={0.68}
-                depthWrite={false}
-              />
-            </mesh>
-          ))}
-        </group>
-      </group>
-    </group>
-  );
-}
-
 /**
  * Global 2-Draw-Call Instanced Distant Landmarks Renderer (`72m < |dy| <= 185m`):
  * Replaces ~50 individual distant chunk meshes with just TWO InstancedMeshes (1 for islands, 1 for bridges)!
@@ -1533,117 +1438,6 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
         ))}
       </group>
     </RigidBody>
-  );
-}
-
-/**
- * v8 3D Directional Wind Cannon (`directional_wind_cannon.glb`):
- * - Hollow carved cyan stone nozzle ring oriented along exact 3D jet vector (ZERO solid center blocker!)
- * - Animated streaking jet rings show exact diagonal launch trajectory across the cloud sea!
- */
-function WindCannonPlatform({
-  stage,
-  mats,
-  chunkActive,
-}: {
-  stage: LevelStage;
-  mats: MaterialSet;
-  chunkActive: boolean;
-}) {
-  const cannonAsset = useExtractedGLBMesh('/assets/models/directional_wind_cannon.glb', '#6ef7ff', 0.68, undefined, undefined, 'center');
-  const jetRingsRef = useRef<THREE.Group>(null);
-  const [x, y, z] = stage.position;
-  const [w, h, d] = stage.size;
-  const cfg = stage.windCannon!;
-  const r = Math.min(w, d) * 0.5;
-  const isShortcut = stage.branch === 'shortcut';
-
-  const { jetQuat, jetDirVec } = useMemo(() => {
-    const dir = new THREE.Vector3(...cfg.dir).normalize();
-    const q = new THREE.Quaternion().setFromUnitVectors(Z_AXIS, dir);
-    return { jetQuat: q, jetDirVec: dir };
-  }, [cfg.dir]);
-
-  useEffect(() => {
-    courseMechanismsRef.windCannons.set(stage.id, {
-      id: stage.id,
-      origin: new THREE.Vector3(...cfg.origin),
-      dir: jetDirVec.clone(),
-      length: cfg.length,
-      radius: cfg.radius,
-      targetSpeed: cfg.targetSpeed,
-      accel: 64.0,
-    });
-    return () => {
-      courseMechanismsRef.windCannons.delete(stage.id);
-    };
-  }, [stage.id, cfg.origin, jetDirVec, cfg.length, cfg.radius, cfg.targetSpeed]);
-
-  useFrame((state) => {
-    if (!chunkActive || !jetRingsRef.current) return;
-    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
-    const kids = jetRingsRef.current.children;
-    for (let i = 0; i < kids.length; i++) {
-      const phase = (t * 0.95 + i / kids.length) % 1;
-      kids[i].position.z = 0.8 + phase * (cfg.length - 0.8);
-      kids[i].rotation.z = t * 2.2 + i;
-      const sc = 0.72 + Math.sin(phase * Math.PI) * 0.42;
-      kids[i].scale.set(sc, sc, 1);
-    }
-  });
-
-  const deckMat = selectDeckMaterial(stage, mats);
-  const rimMat = selectRimMaterial(stage, mats);
-  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
-
-  const ringScale = useMemo<[number, number, number]>(() => {
-    if (!cannonAsset) return [1.85, 1.85, 1.85];
-    const targetOuter = 2.05;
-    const sc = targetOuter / Math.max(cannonAsset.size.x * 0.5, cannonAsset.size.y * 0.5, 0.1);
-    return [sc, sc, sc];
-  }, [cannonAsset]);
-
-  return (
-    <group>
-      <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CylinderCollider args={[h / 2, r]} friction={0.85} restitution={0} />
-        <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
-          <cylinderGeometry args={[r, r * 0.9, 0.38, 20]} />
-        </mesh>
-      </RigidBody>
-
-      {/* Aimed hollow stone wind-cannon ring + visible 3D jet corridor */}
-      <group position={cfg.origin} quaternion={jetQuat}>
-        {cannonAsset && (
-          <mesh geometry={cannonAsset.geom} material={cannonAsset.mat} scale={ringScale} castShadow receiveShadow />
-        )}
-        <mesh position={[0, 0, cfg.length * 0.5]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[cfg.radius * 0.72, cfg.radius * 0.56, cfg.length, 12, 1, true]} />
-          <meshBasicMaterial
-            color={isShortcut ? '#ffe588' : '#a8f5dc'}
-            transparent
-            opacity={0.11}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-          />
-        </mesh>
-        <group ref={jetRingsRef}>
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
-            <mesh key={idx}>
-              <torusGeometry args={[cfg.radius * 0.56, 0.075, 6, 16]} />
-              <meshStandardMaterial
-                color={isShortcut ? '#fff0b8' : '#e2fff2'}
-                emissive={isShortcut ? '#f2a82e' : '#4ce6b4'}
-                emissiveIntensity={1.65}
-                transparent
-                opacity={0.72}
-                depthWrite={false}
-              />
-            </mesh>
-          ))}
-        </group>
-      </group>
-    </group>
   );
 }
 
@@ -1981,106 +1775,7 @@ function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chu
 }
 
 /**
- * v10 Mechanic #2: Suspended 3-Ring Aerial Boost Tunnel (`串联空中风环加速隧道`)
- * Anchor island + 3 floating carved gilded `v10_sky_boost_ring.glb` halos accelerating travelers along a dragon arc!
- */
-function BoostRingChainPlatform({
-  stage,
-  mats,
-  chunkActive,
-}: {
-  stage: LevelStage;
-  mats: MaterialSet;
-  chunkActive: boolean;
-}) {
-  const ringAsset = useExtractedV10MultiMesh('/assets/models/v10_sky_boost_ring.glb', '#ffe999', 0.56);
-  const ringsGroupRef = useRef<THREE.Group>(null);
-  const [x, y, z] = stage.position;
-  const [w, h, d] = stage.size;
-  const cfg = stage.boostRingChain!;
-  const r = Math.min(w, d) * 0.5;
-
-  const ringQuats = useMemo(
-    () =>
-      cfg.rings.map((ring) => {
-        const dir = new THREE.Vector3(...ring.dir).normalize();
-        return new THREE.Quaternion().setFromUnitVectors(Z_AXIS, dir);
-      }),
-    [cfg.rings]
-  );
-
-  useEffect(() => {
-    const ids: string[] = [];
-    cfg.rings.forEach((ring, idx) => {
-      const rid = `${stage.id}_ring${idx}`;
-      ids.push(rid);
-      courseMechanismsRef.boostRings.set(rid, {
-        id: rid,
-        chainIndex: idx,
-        center: new THREE.Vector3(...ring.center),
-        dir: new THREE.Vector3(...ring.dir).normalize(),
-        radius: ring.radius,
-        launchVel: new THREE.Vector3(...ring.launchVel),
-        lastTriggered: [-10, -10, -10, -10],
-      });
-    });
-    return () => {
-      ids.forEach((id) => courseMechanismsRef.boostRings.delete(id));
-    };
-  }, [stage.id, cfg.rings]);
-
-  useFrame((state) => {
-    if (!chunkActive || !ringsGroupRef.current) return;
-    const t = onlineGame ? gameSeconds() : state.clock.elapsedTime;
-    const kids = ringsGroupRef.current.children;
-    for (let i = 0; i < kids.length; i++) {
-      const sc = 1.0 + Math.sin(t * 2.6 - i * 0.9) * 0.04;
-      kids[i].scale.setScalar(sc);
-    }
-  });
-
-  const deckMat = selectDeckMaterial(stage, mats);
-  const rimMat = selectRimMaterial(stage, mats);
-  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
-
-  return (
-    <group name={`boost-ring-chain-${stage.id}`}>
-      {/* Solid carved entry launch terrace */}
-      <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
-        <CylinderCollider args={[h / 2, r]} friction={0.86} restitution={0} />
-        <mesh position={[0, h / 2 - 0.19, 0]} castShadow receiveShadow material={plateauMats}>
-          <cylinderGeometry args={[r, r * 0.92, 0.38, 22]} />
-        </mesh>
-      </RigidBody>
-
-      {/* 3 Floating Gilded Boost Rings (ZERO solid interior obstruction -> rope & teammates soar right through!) */}
-      <group ref={ringsGroupRef}>
-        {cfg.rings.map((ring, idx) => (
-          <group key={idx} position={ring.center} quaternion={ringQuats[idx]}>
-            {ringAsset &&
-              ringAsset.parts.map((part, pIdx) => (
-                <mesh key={pIdx} geometry={part.geom} material={part.mat} castShadow receiveShadow />
-              ))}
-            <mesh>
-              <torusGeometry args={[1.95, 0.08, 8, 24]} />
-              <meshStandardMaterial
-                color="#fff3c2"
-                emissive="#f5ba38"
-                emissiveIntensity={2.1}
-                transparent
-                opacity={0.78}
-                depthWrite={false}
-              />
-            </mesh>
-          </group>
-        ))}
-      </group>
-    </group>
-  );
-}
-
-/**
- * v10 Mechanic #3: Giant Slow-Swing Pendulum Cradle Platform (`巨型天工摆锤浮台`)
+ * v10 Mechanic: Giant Slow-Swing Pendulum Cradle Platform (`巨型天工摆锤浮台`)
  * Wide 5.2m octagonal stone cradle (`v10_pendulum_cradle.glb`) swinging slowly & predictably while staying level!
  */
 function PendulumSwingPlatform({
@@ -2209,8 +1904,7 @@ function PendulumSwingPlatform({
 }
 
 /**
- * v10 Mechanic #4: Directional Lotus Launch Pad (`定向弹射莲台 / 风压发射台`)
- * Sculpted 8-petal `v10_lotus_launch_pad.glb` + floating luminous parabolic trajectory guide motes!
+ * Directional Lotus Launch Pad (`定向弹射莲台`) — clean sculpted stone lotus catapult, ZERO floating clutter!
  */
 function LotusLaunchPadPlatform({
   stage,
@@ -2223,7 +1917,6 @@ function LotusLaunchPadPlatform({
 }) {
   const lotusModel = useV10PreparedScene('/assets/models/v10_lotus_launch_pad.glb', 'lotus_launch_pad', '#ffe8a3', 0.52);
   const pulseRef = useRef<THREE.Group>(null);
-  const motesRef = useRef<THREE.Group>(null);
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
   const cfg = stage.launchPad!;
@@ -2244,18 +1937,6 @@ function LotusLaunchPadPlatform({
     };
   }, [stage.id, x, y, z, cfg.radius, cfg.launchVel]);
 
-  // Precompute 8 analytical parabolic arc points guiding the player's eye across the cloud valley!
-  const arcPoints = useMemo(() => {
-    const pts: [number, number, number][] = [];
-    const [vx, vy, vz] = cfg.launchVel;
-    const g = PHYSICS.GRAVITY;
-    for (let k = 1; k <= 8; k++) {
-      const t = (k / 9) * cfg.flightTime;
-      pts.push([x + vx * t, y + 0.9 + vy * t + 0.5 * g * t * t, z + vz * t]);
-    }
-    return pts;
-  }, [x, y, z, cfg.launchVel, cfg.flightTime]);
-
   useFrame((state) => {
     if (!chunkActive) return;
     const t = state.clock.elapsedTime;
@@ -2267,13 +1948,6 @@ function LotusLaunchPadPlatform({
         pulseRef.current.scale.set(1 - sp * 0.4, 1 + sp, 1 - sp * 0.4);
       } else {
         pulseRef.current.scale.setScalar(1);
-      }
-    }
-    if (motesRef.current) {
-      const kids = motesRef.current.children;
-      for (let i = 0; i < kids.length; i++) {
-        const sc = 0.72 + 0.35 * Math.sin(t * 4.2 - i * 0.65);
-        kids[i].scale.setScalar(sc);
       }
     }
   });
@@ -2293,23 +1967,6 @@ function LotusLaunchPadPlatform({
 
       <group position={[x, y + 0.04, z]} rotation={[0, yaw, 0]} ref={pulseRef}>
         <primitive object={lotusModel} />
-      </group>
-
-      {/* Floating Jade-Gold Parabolic Trajectory Sightline Motes */}
-      <group ref={motesRef}>
-        {arcPoints.map((pt, idx) => (
-          <mesh key={idx} position={pt}>
-            <octahedronGeometry args={[0.24, 0]} />
-            <meshStandardMaterial
-              color="#d8ffec"
-              emissive="#4ee6b4"
-              emissiveIntensity={1.9}
-              transparent
-              opacity={0.78}
-              depthWrite={false}
-            />
-          </mesh>
-        ))}
       </group>
     </group>
   );
@@ -2606,8 +2263,6 @@ function renderInteractiveStage(stage: LevelStage, mats: MaterialSet, chunkActiv
   switch (stage.type) {
     case 'sky_slide':
       return <BankedSkySlidePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
-    case 'boost_ring_chain':
-      return <BoostRingChainPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'pendulum_platform':
       return <PendulumSwingPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'launch_pad':
@@ -2634,12 +2289,8 @@ function renderInteractiveStage(stage: LevelStage, mats: MaterialSet, chunkActiv
       return <CrosswindPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'crumble':
       return <CrumblePlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
-    case 'updraft':
-      return <UpdraftPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'boost_ramp':
       return <BoostRampPlatform key={stage.id} stage={stage} chunkActive={chunkActive} />;
-    case 'wind_cannon':
-      return <WindCannonPlatform key={stage.id} stage={stage} mats={mats} chunkActive={chunkActive} />;
     case 'broken_bridge':
     case 'narrow_beam':
       return <NonCircularSpanPlatform key={stage.id} stage={stage} />;

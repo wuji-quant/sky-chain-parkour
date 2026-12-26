@@ -42,7 +42,7 @@ export function PreloaderScreen() {
   return (
     <div className={`preloader-screen ${isReady ? 'preloader-screen-hidden' : ''}`}>
       <div className="preloader-card">
-        <div className="preloader-eyebrow">SKY CHAIN PARKOUR · 653M ASCENT</div>
+        <div className="preloader-eyebrow">SKY CHAIN PARKOUR · 656M ASCENT</div>
         <div className="preloader-title">云链浮迹</div>
         <div className="preloader-sub">黄昏云海浮空遗迹 · 多人锁链垂直攀爬</div>
 

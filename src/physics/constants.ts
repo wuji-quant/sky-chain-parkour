@@ -59,7 +59,7 @@ export const PHYSICS = {
   VISIBLE_LANDMARK_WINDOW: 165,
 
   VOID_RESET_Y: -20.0,
-  SUMMIT_ALTITUDE: 653,
+  SUMMIT_ALTITUDE: 656,
 } as const;
 
 export type AltitudeZone =
@@ -107,7 +107,7 @@ export const ZONE_LABELS: Record<AltitudeZone, { zh: string; subtitle: string; c
   },
   celestial: {
     zh: '苍穹金色神殿',
-    subtitle: '550–653m+ · Celestial Golden Temple',
+    subtitle: '550–656m+ · Celestial Golden Temple',
     color: '#ffe585',
   },
 };

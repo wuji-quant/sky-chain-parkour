@@ -7,7 +7,7 @@ import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
 const DRACO_PATH = '/draco/';
 
-// Preload ONLY actively rendered v7 A100 PBR+Draco GLB landmarks (replaced legacy GLBs pruned!)
+// Preload ONLY actively rendered v7 + v8 A100 PBR+Draco GLB landmarks
 useGLTF.preload('/assets/models/floating_island_sculpt_a.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/floating_island_crystal_b.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/carved_stepping_pillar.glb', DRACO_PATH);
@@ -15,6 +15,12 @@ useGLTF.preload('/assets/models/spring_mushroom_hero.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/crumble_rune_slab.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/updraft_wind_totem.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/ancient_sky_torii.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/angled_rune_ramp.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/broken_aqueduct_bridge.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/hanging_timber_beam.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/celestial_gear_ring.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/cliff_cantilever_stairs.glb', DRACO_PATH);
+useGLTF.preload('/assets/models/directional_wind_cannon.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/rim_moss_rock_a.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/rim_moss_rock_b.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/checkpoint_lantern.glb', DRACO_PATH);
@@ -84,7 +90,7 @@ export function useExtractedGLBMesh(
   rimStrength = 0.46,
   roughnessOverride?: number,
   metalnessOverride?: number,
-  alignMode: 'hang-below' | 'sit-on-top' = 'hang-below'
+  alignMode: 'hang-below' | 'sit-on-top' | 'center' = 'hang-below'
 ) {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
@@ -113,8 +119,8 @@ export function useExtractedGLBMesh(
     const size = new THREE.Vector3();
     bb.getCenter(center);
     bb.getSize(size);
-    // Center X/Z at 0 and keep Y aligned cleanly so top sits at 0 (hang-below) or bottom sits at 0 (sit-on-top)
-    const yShift = alignMode === 'sit-on-top' ? -bb.min.y : -bb.max.y;
+    // Center X/Z at 0 and keep Y aligned cleanly: top=0 (hang-below), bottom=0 (sit-on-top), or center=0 (center)
+    const yShift = alignMode === 'sit-on-top' ? -bb.min.y : alignMode === 'center' ? -center.y : -bb.max.y;
     geom.translate(-center.x, yShift, -center.z);
     geom.computeBoundingBox();
 

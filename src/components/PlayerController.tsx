@@ -20,6 +20,12 @@ import {
   simulateRampRunAndJump,
 } from '../physics/slopePhysics';
 import { detectGrabbleLedge, detectRimStepUp, LedgeGrabInfo, probeLedgeShimmy } from '../physics/ledgeDetector';
+import {
+  BoostRampSample,
+  sampleBoostRamp,
+  sampleWindCannon,
+  WindCannonSample,
+} from '../physics/courseMechanisms';
 import { findSafeClearancePosition, hasCapsuleClearance } from '../physics/clearanceCheck';
 import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
@@ -41,6 +47,17 @@ const _right = new THREE.Vector3();
 const _wish = new THREE.Vector3();
 const _windVec = new THREE.Vector3();
 const _safePosTmp = new THREE.Vector3();
+const _boostSample: BoostRampSample = { active: false, speedMult: 1, launchBonusVy: 0, dirX: 0, dirZ: 0 };
+const _cannonSample: WindCannonSample = {
+  active: false,
+  targetVx: 0,
+  targetVy: 0,
+  targetVz: 0,
+  pullX: 0,
+  pullY: 0,
+  pullZ: 0,
+  accel: 64,
+};
 const _partyHandles = new Set<number>();
 const _justJumped: boolean[] = [false, false, false, false];
 const _wantWinchArr: boolean[] = [false, false, false, false];
@@ -1167,21 +1184,25 @@ export function PlayerController() {
       }
 
       const inUp = isInUpdraft(m.pos);
-      m.inUpdraft = inUp;
+      const inCannon = sampleWindCannon(m.pos, _cannonSample);
+      const onBoostRamp = sampleBoostRamp(m.pos, PHYSICS.PLAYER_FOOT_OFFSET, _boostSample);
+      m.inUpdraft = inUp || inCannon;
       const gNorm = groundNormalsRef.current[i];
 
       if (jumpBufRef.current[i] > 0 && coyoteRef.current[i] > 0) {
+        const boostRunSpeed = PHYSICS.RUN_SPEED * speedScale * (onBoostRamp ? _boostSample.speedMult : 1.0);
+        const boostJumpVy = PHYSICS.JUMP_VELOCITY + (onBoostRamp ? _boostSample.launchBonusVy : 0);
         const jv = computeSlopeJumpVelocity(
           m.vel.x,
           m.vel.y,
           m.vel.z,
           _wish.x,
           _wish.z,
-          PHYSICS.RUN_SPEED * speedScale,
+          boostRunSpeed,
           gNorm.x,
           gNorm.y,
           gNorm.z,
-          PHYSICS.JUMP_VELOCITY
+          boostJumpVy
         );
         m.vel.set(jv.x, jv.y, jv.z);
         m.grounded = false;
@@ -1195,13 +1216,16 @@ export function PlayerController() {
         if (i === leadIdx) soundEngine.playJump();
       } else if (jumpCutRef.current[i]) {
         jumpCutRef.current[i] = false;
-        if ((i === leadIdx || i === localP2Idx) && m.vel.y > 4.5 && !inUp) {
+        if ((i === leadIdx || i === localP2Idx) && m.vel.y > 4.5 && !inUp && !inCannon) {
           m.vel.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
         }
       }
 
       const isBracingGround = m.grounded && _wantWinchArr[i] && n > 1;
-      const effectiveSpeed = PHYSICS.RUN_SPEED * speedScale * (isBracingGround ? PHYSICS.BRACED_SPEED_MULT : 1.0);
+      const effectiveSpeed =
+        PHYSICS.RUN_SPEED *
+        speedScale *
+        (isBracingGround ? PHYSICS.BRACED_SPEED_MULT : onBoostRamp ? _boostSample.speedMult : 1.0);
       const hasInput = _wish.lengthSq() > 1e-4 && effectiveSpeed > 0.01;
       const onSlope =
         m.grounded && detachRef.current[i] <= 0 && groundSlopeDegRef.current[i] <= PHYSICS.MAX_CLIMB_SLOPE_DEG;
@@ -1209,7 +1233,11 @@ export function PlayerController() {
       if (onSlope) {
         if (hasInput) {
           const proj = projectVelocityOntoSlope(_wish.x, _wish.z, effectiveSpeed, gNorm.x, gNorm.y, gNorm.z);
-          const rate = isBracingGround ? PHYSICS.BRACED_GROUND_DECEL : PHYSICS.GROUND_ACCEL;
+          const rate = isBracingGround
+            ? PHYSICS.BRACED_GROUND_DECEL
+            : onBoostRamp
+              ? PHYSICS.GROUND_ACCEL * 1.45
+              : PHYSICS.GROUND_ACCEL;
           const maxStep = rate * dt;
           const dvx = proj.vx - m.vel.x;
           const dvy = proj.vy - m.vel.y;
@@ -1235,10 +1263,12 @@ export function PlayerController() {
           }
         }
       } else {
-        // Razor-sharp airborne steering with subtle apex precision boost!
+        // Razor-sharp airborne steering: preserve Boost Ramp / Wind Cannon overspeed while steering smoothly!
         const nearApex = Math.abs(m.vel.y) < PHYSICS.APEX_VY_THRESHOLD;
-        const targetVx = hasInput ? _wish.x * effectiveSpeed : 0;
-        const targetVz = hasInput ? _wish.z * effectiveSpeed : 0;
+        const curAirSpd = Math.hypot(m.vel.x, m.vel.z);
+        const airTargetSpeed = hasInput ? Math.max(effectiveSpeed, Math.min(curAirSpd, PHYSICS.RUN_SPEED * 1.42)) : 0;
+        const targetVx = hasInput ? _wish.x * airTargetSpeed : 0;
+        const targetVz = hasInput ? _wish.z * airTargetSpeed : 0;
         const rate = (hasInput ? PHYSICS.AIR_ACCEL : PHYSICS.AIR_DECEL) * (nearApex ? 1.15 : 1.0);
         const maxStep = rate * dt;
         const dvx = targetVx - m.vel.x;
@@ -1268,7 +1298,17 @@ export function PlayerController() {
             ? keys.has('Enter') || keys.has('ShiftRight') || keys.has('Numpad0')
             : true;
 
-      if (inUp) {
+      if (inCannon) {
+        const desVx = _cannonSample.targetVx + _cannonSample.pullX;
+        const desVy = _cannonSample.targetVy + _cannonSample.pullY;
+        const desVz = _cannonSample.targetVz + _cannonSample.pullZ;
+        const step = Math.min(1, (_cannonSample.accel * dt) / 14);
+        m.vel.x = THREE.MathUtils.lerp(m.vel.x, desVx, step);
+        m.vel.y = THREE.MathUtils.lerp(m.vel.y, desVy, step);
+        m.vel.z = THREE.MathUtils.lerp(m.vel.z, desVz, step);
+        m.grounded = false;
+        detachRef.current[i] = Math.max(detachRef.current[i], 0.12);
+      } else if (inUp) {
         const diff = PHYSICS.UPDRAFT_TARGET_VY - m.vel.y;
         m.vel.y += Math.sign(diff) * Math.min(Math.abs(diff), PHYSICS.UPDRAFT_ACCEL * dt);
       } else if (!m.grounded || detachRef.current[i] > 0) {
@@ -1461,11 +1501,13 @@ export function PlayerController() {
       if (isRemotePeer) {
         b.setLinvel({ x: 0, y: 0, z: 0 }, true);
       } else {
-        // Hard velocity safety clamp prevents any low-FPS/background-tab chain impulse spike
-        m.vel.y = THREE.MathUtils.clamp(m.vel.y, PHYSICS.MAX_FALL_SPEED, PHYSICS.BOUNCE_VELOCITY * 1.06);
+        // Hard velocity safety clamp prevents any low-FPS/background-tab chain impulse spike while allowing 3D Wind Cannons!
+        const maxVyCap = m.inUpdraft ? 24.5 : PHYSICS.BOUNCE_VELOCITY * 1.06;
+        const maxHCap = m.inUpdraft ? 24.5 : 16.5;
+        m.vel.y = THREE.MathUtils.clamp(m.vel.y, PHYSICS.MAX_FALL_SPEED, maxVyCap);
         const hMag = Math.hypot(m.vel.x, m.vel.z);
-        if (hMag > 16.5) {
-          const s = 16.5 / hMag;
+        if (hMag > maxHCap) {
+          const s = maxHCap / hMag;
           m.vel.x *= s;
           m.vel.z *= s;
         }

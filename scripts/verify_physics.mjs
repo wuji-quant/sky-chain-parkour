@@ -6,7 +6,7 @@ import {
 } from '../src/physics/slopePhysics.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 
-console.log('=== Sky Chain Parkour v8 Solo Bunny-Hop, Slope & Cylindrical Mantle Physics Verification ===');
+console.log('=== Sky Chain Parkour v9 Non-Circular Boost-Ramp, Slope, Bunny-Hop & Cylindrical Mantle Physics Verification ===');
 
 const flat = simulateRampRunAndJump(0);
 const slope25 = simulateRampRunAndJump(25);
@@ -24,9 +24,13 @@ for (const r of [flat, slope25, slope35, slope45]) {
 
 const reachFlat = computeBallisticReachAtDy(0, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
 const reachClimb = computeBallisticReachAtDy(2.4, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
+const reachBoost = computeBallisticReachAtDy(2.4, PHYSICS.JUMP_VELOCITY + 2.30, PHYSICS.RUN_SPEED * 1.36, false);
 console.log(
   `Conservative Ballistic Reach (no apex hold): dy=0m -> ${reachFlat.maxHorizDist.toFixed(2)}m (peak ${reachFlat.peakY.toFixed(2)}m) | ` +
     `dy=2.40m -> ${reachClimb.maxHorizDist.toFixed(2)}m (reachable=${reachClimb.reachable})`
+);
+console.log(
+  `Boost Ramp Ballistic Reach (1.36x run +2.30 vy): dy=2.40m -> ${reachBoost.maxHorizDist.toFixed(2)}m (peak ${reachBoost.peakY.toFixed(2)}m, reachable=${reachBoost.reachable})`
 );
 
 // 5-Hop Continuous Bunny-Hop Momentum & Height Consistency Benchmark
@@ -67,6 +71,9 @@ if (slope35.peakClearanceAboveSlope < 1.8) {
 if (!reachClimb.reachable || reachClimb.maxHorizDist < 5.0) {
   failures.push(`Ballistic reach at dy=2.40m insufficient: ${reachClimb.maxHorizDist.toFixed(2)}m`);
 }
+if (!reachBoost.reachable || reachBoost.maxHorizDist < 7.5 || reachBoost.peakY < 4.2) {
+  failures.push(`Boost Ramp launch reach insufficient: dist=${reachBoost.maxHorizDist.toFixed(2)}m, peak=${reachBoost.peakY.toFixed(2)}m`);
+}
 if (bhop.minMomentumRetention < 0.96) {
   failures.push(`Bunny-hop horizontal retention too low: ${(bhop.minMomentumRetention * 100).toFixed(1)}% < 96%`);
 }
@@ -89,5 +96,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `PASS: Slope parity=${(speedParity * 100).toFixed(1)}%, 5-Hop Bunny-Hop retention=${(bhop.minMomentumRetention * 100).toFixed(1)}% (delta=${bhop.peakHeightDelta.toFixed(4)}m), Zero Rim/Mantle dead zone!`
+  `PASS: Slope parity=${(speedParity * 100).toFixed(1)}%, 5-Hop Bunny-Hop retention=${(bhop.minMomentumRetention * 100).toFixed(1)}%, BoostRamp@2.4m=${reachBoost.maxHorizDist.toFixed(2)}m, Zero Rim/Mantle dead zone!`
 );

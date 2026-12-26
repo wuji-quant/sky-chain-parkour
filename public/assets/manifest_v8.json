@@ -1,0 +1,178 @@
+{
+  "version": "8.0.0",
+  "pipeline": "colab-a100-sdxl-hunyuan3d2-octree384-paint-pbr4map-draco-webp",
+  "gpu": "NVIDIA A100-SXM4-40GB",
+  "models": {
+    "angled_rune_ramp": {
+      "url": "/assets/models/angled_rune_ramp.glb",
+      "bytes": 403380,
+      "kb": 393.9,
+      "triangles": 12000,
+      "anchorMode": "hang-below",
+      "orient": "slab_z",
+      "boundsMin": [
+        -0.432,
+        -0.479,
+        -0.5
+      ],
+      "boundsMax": [
+        0.432,
+        -0.002,
+        0.5
+      ],
+      "pbrMaps": [
+        "albedo",
+        "normal",
+        "metallicRoughness",
+        "ao",
+        "emissive"
+      ],
+      "draco": true,
+      "webp": true,
+      "generator": "tencent/Hunyuan3D-2 (octree=384 + Paint + PBR4Bake)",
+      "sha256": "81c6c35c24bbd201"
+    },
+    "broken_aqueduct_bridge": {
+      "url": "/assets/models/broken_aqueduct_bridge.glb",
+      "bytes": 344984,
+      "kb": 336.9,
+      "triangles": 15000,
+      "anchorMode": "hang-below",
+      "orient": "bridge_z",
+      "boundsMin": [
+        -0.106,
+        -0.307,
+        -0.5
+      ],
+      "boundsMax": [
+        0.106,
+        -0.002,
+        0.5
+      ],
+      "pbrMaps": [
+        "albedo",
+        "normal",
+        "metallicRoughness",
+        "ao"
+      ],
+      "draco": true,
+      "webp": true,
+      "generator": "tencent/Hunyuan3D-2 (octree=384 + Paint + PBR4Bake)",
+      "sha256": "d455bd7b33732626"
+    },
+    "hanging_timber_beam": {
+      "url": "/assets/models/hanging_timber_beam.glb",
+      "bytes": 225604,
+      "kb": 220.3,
+      "triangles": 12000,
+      "anchorMode": "hang-below",
+      "orient": "bridge_z",
+      "boundsMin": [
+        -0.27,
+        -0.471,
+        -0.5
+      ],
+      "boundsMax": [
+        0.27,
+        -0.002,
+        0.5
+      ],
+      "pbrMaps": [
+        "albedo",
+        "normal",
+        "metallicRoughness",
+        "ao"
+      ],
+      "draco": true,
+      "webp": true,
+      "generator": "tencent/Hunyuan3D-2 (octree=384 + Paint + PBR4Bake)",
+      "sha256": "abaee7f8a59457e6"
+    },
+    "celestial_gear_ring": {
+      "url": "/assets/models/celestial_gear_ring.glb",
+      "bytes": 466012,
+      "kb": 455.1,
+      "triangles": 16000,
+      "anchorMode": "hang-below",
+      "orient": "flat_ring_y",
+      "boundsMin": [
+        -1.039,
+        -0.342,
+        -1.04
+      ],
+      "boundsMax": [
+        1.039,
+        -0.002,
+        1.04
+      ],
+      "pbrMaps": [
+        "albedo",
+        "normal",
+        "metallicRoughness",
+        "ao",
+        "emissive"
+      ],
+      "draco": true,
+      "webp": true,
+      "generator": "tencent/Hunyuan3D-2 (octree=384 + Paint + PBR4Bake)",
+      "sha256": "f69d17c24911b497"
+    },
+    "cliff_cantilever_stairs": {
+      "url": "/assets/models/cliff_cantilever_stairs.glb",
+      "bytes": 176236,
+      "kb": 172.1,
+      "triangles": 15000,
+      "anchorMode": "hang-below",
+      "orient": "terrace_y",
+      "boundsMin": [
+        -0.5,
+        -1.012,
+        -0.449
+      ],
+      "boundsMax": [
+        0.5,
+        -0.002,
+        0.449
+      ],
+      "pbrMaps": [
+        "albedo",
+        "normal",
+        "metallicRoughness",
+        "ao"
+      ],
+      "draco": true,
+      "webp": true,
+      "generator": "tencent/Hunyuan3D-2 (octree=384 + Paint + PBR4Bake)",
+      "sha256": "bf338fd961c30941"
+    },
+    "directional_wind_cannon": {
+      "url": "/assets/models/directional_wind_cannon.glb",
+      "bytes": 350396,
+      "kb": 342.2,
+      "triangles": 14000,
+      "anchorMode": "center",
+      "orient": "ring_z",
+      "boundsMin": [
+        -0.935,
+        -1.004,
+        -0.279
+      ],
+      "boundsMax": [
+        0.935,
+        1.004,
+        0.279
+      ],
+      "pbrMaps": [
+        "albedo",
+        "normal",
+        "metallicRoughness",
+        "ao",
+        "emissive"
+      ],
+      "draco": true,
+      "webp": true,
+      "generator": "tencent/Hunyuan3D-2 (octree=384 + Paint + PBR4Bake)",
+      "sha256": "470f45f5b4d929df"
+    }
+  }
+}

@@ -39,12 +39,41 @@ if (SHORTCUT_BRANCHES.length < 4) {
   process.exit(1);
 }
 
-// 1. Assert ZERO cluttered ring tunnels, wind cannons, cyan updraft tubes, or legacy bobbing stones anywhere!
-const FORBIDDEN_CLUTTER_TYPES = new Set(['moving', 'boost_ring_chain', 'wind_cannon', 'updraft']);
-const clutterStages = allStages.filter((s) => FORBIDDEN_CLUTTER_TYPES.has(s.type));
-if (clutterStages.length > 0) {
+// 1. Hard-assert ZERO moving/swinging/drifting/flipping/rotating/seesaw/crosswind OR ring/wind-tube stages!
+const FORBIDDEN_TYPES = new Set([
+  'moving',
+  'moving_v',
+  'moving_h',
+  'pendulum',
+  'pendulum_platform',
+  'sky_barge',
+  'flip_bridge',
+  'celestial_gear',
+  'windmill_walk',
+  'seesaw',
+  'crosswind',
+  'boost_ring_chain',
+  'wind_cannon',
+  'updraft',
+]);
+const ALLOWED_STATIC_TYPES = new Set([
+  'static',
+  'pillar',
+  'bridge',
+  'crumble',
+  'bounce',
+  'boost_ramp',
+  'broken_bridge',
+  'narrow_beam',
+  'cantilever_ledge',
+  'sky_slide',
+  'launch_pad',
+  'ruin_gauntlet',
+]);
+const forbiddenStages = allStages.filter((s) => FORBIDDEN_TYPES.has(s.type) || !ALLOWED_STATIC_TYPES.has(s.type));
+if (forbiddenStages.length > 0) {
   console.error(
-    `FAIL: Found ${clutterStages.length} forbidden ring-tunnel/wind-tube/moving clutter stages: ${clutterStages.map((s) => `${s.id}(${s.type})`).join(', ')}`
+    `FAIL: Found ${forbiddenStages.length} forbidden moving/swinging/clutter stages (must be 0): ${forbiddenStages.map((s) => `${s.id}(${s.type})`).join(', ')}`
   );
   process.exit(1);
 }
@@ -74,6 +103,8 @@ if (SUMMIT_ALTITUDE_ACTUAL < 640 || SUMMIT_ALTITUDE_ACTUAL > 920) {
 
 let failures = 0;
 let maxObservedGap = 0;
+let sumObservedGap = 0;
+let countObservedGap = 0;
 let minRegularGap = Infinity;
 let maxObservedRegularDy = 0;
 let worstReachRatio = 0;
@@ -108,51 +139,62 @@ function verifyTransition(cur, next, contextLabel) {
   }
 
   if (cur.type === 'launch_pad' && cur.launchPad) {
-    if (edgeGap > 4.2 || dy > 2.4 || dy < -4.5) {
+    if (edgeGap > 3.2 || dy > 2.0 || dy < -4.5) {
       console.error(
         `FAIL [${contextLabel}]: LaunchPad ${cur.id} -> ${next.id} exit landing off-target: gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m`
       );
       failures++;
     }
+    sumObservedGap += edgeGap;
+    countObservedGap++;
+    if (edgeGap > maxObservedGap) maxObservedGap = edgeGap;
     return;
   }
 
   if (dy < -1.0) {
     plungeCount++;
-    if (dy < -4.8) {
+    if (dy < -4.0) {
       console.error(`FAIL [${contextLabel}]: Dive plunge ${cur.id} -> ${next.id} too deep: dy=${dy.toFixed(2)}m`);
       failures++;
     }
   }
 
-  // STRICT Pure Original Single-Jump Ballistic Check (conservative tap: NO apex hold, NO double jump!)
+  // STRICT Fast-Flow Pure Original Single-Jump Check (conservative tap, NO apex hold, NO double jump, <= 58% reach!)
   let launchVy = PHYSICS.JUMP_VELOCITY;
   let runSpeed = PHYSICS.RUN_SPEED;
-  let chainSafeCap = 4.55;
+  let chainSafeCap = 2.65;
 
   if (cur.type === 'bounce' && cur.bounce) {
     launchVy = cur.bounce.power;
-    chainSafeCap = 4.85;
+    chainSafeCap = 3.1;
   } else if (cur.type === 'sky_slide' && cur.skySlide) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.skySlide.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.skySlide.speedMult;
-    chainSafeCap = 6.8;
+    chainSafeCap = 3.2;
   } else if (cur.type === 'boost_ramp' && cur.boostRamp) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.boostRamp.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.boostRamp.speedMult;
-    chainSafeCap = 6.5;
+    chainSafeCap = 3.2;
   } else if (dy < -1.0) {
-    chainSafeCap = 4.75;
+    chainSafeCap = 2.85;
   }
 
   const singleBallistic = computeBallisticReachAtDy(dy, launchVy, runSpeed, false);
-  const safeMaxHoriz = singleBallistic.maxHorizDist * 0.78;
+  const safeMaxHoriz = singleBallistic.maxHorizDist * 0.58;
   const allowedGap = Math.min(safeMaxHoriz, chainSafeCap);
+
+  // Also ensure slides/ramps remain comfortably single-jumpable even WITHOUT full boost speed (<= 58% unboosted)!
+  const unboostedBallistic =
+    cur.type === 'sky_slide' || cur.type === 'boost_ramp'
+      ? computeBallisticReachAtDy(dy, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false)
+      : null;
 
   if (cur.type !== 'bounce' && cur.type !== 'boost_ramp' && cur.type !== 'sky_slide' && dy > maxObservedRegularDy) {
     maxObservedRegularDy = dy;
   }
   if (edgeGap > maxObservedGap) maxObservedGap = edgeGap;
+  sumObservedGap += edgeGap;
+  countObservedGap++;
   if (
     cur.type !== 'bridge' &&
     next.type !== 'bridge' &&
@@ -174,7 +216,12 @@ function verifyTransition(cur, next, contextLabel) {
     failures++;
   } else if (edgeGap > allowedGap) {
     console.error(
-      `FAIL [${contextLabel}] (Single-Jump): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (pure single-jump max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
+      `FAIL [${contextLabel}] (Single-Jump <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (pure single-jump max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
+    );
+    failures++;
+  } else if (unboostedBallistic && (!unboostedBallistic.reachable || edgeGap > unboostedBallistic.maxHorizDist * 0.58)) {
+    console.error(
+      `FAIL [${contextLabel}] (Unboosted Fallback <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): edgeGap=${edgeGap.toFixed(2)}m > 58% unboosted single-jump ${(unboostedBallistic.maxHorizDist * 0.58).toFixed(2)}m at dy=${dy.toFixed(2)}m`
     );
     failures++;
   }
@@ -232,17 +279,9 @@ for (const s of allStages) {
         ? s.boostRamp.width
         : s.type === 'sky_slide' && s.skySlide
           ? s.skySlide.width
-          : s.type === 'flip_bridge' && s.flipBridge
-            ? Math.min(s.flipBridge.panelWidth, s.flipBridge.panelDepth)
-            : s.type === 'sky_barge' && s.skyBarge
-              ? Math.min(s.skyBarge.deckWidth, s.skyBarge.deckDepth)
-              : s.type === 'pendulum_platform' && s.pendulumPlatform
-                ? s.pendulumPlatform.deckRadius * 2
-                : s.type === 'cantilever_ledge' && s.cantilever
-                  ? s.cantilever.wingWidth
-                  : s.type === 'celestial_gear' && s.celestialGear
-                    ? s.celestialGear.rimWidth
-                    : Math.min(s.size[0], s.size[2]);
+          : s.type === 'cantilever_ledge' && s.cantilever
+            ? s.cantilever.wingWidth
+            : Math.min(s.size[0], s.size[2]);
 
   if (minGrabWallH < 0.7) {
     console.error(`FAIL (Mantle Audit): ${s.id}(${s.type}) wall thickness ${minGrabWallH}m < 0.70m`);
@@ -350,7 +389,7 @@ console.log(
     `maxSpawnLinkDist=${worstSpawnChainDist.toFixed(2)}m`
 );
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
-console.log(`Pure Tactile Mechanics (${coreTypes.size}, ZERO ring tunnels / wind cannons / updraft tubes): ${[...coreTypes].join(', ')}`);
+console.log(`Pure Static Tactile Mechanics (${coreTypes.size}, ZERO moving/swinging/flipping/rotating/clutter): ${[...coreTypes].join(', ')}`);
 console.log(
   `Dragon-Path Diversity: ${dragonTurnCount} sweeping >=60° turns | ${plungeCount} dive-launch plunges | ${SHORTCUT_BRANCHES.length} shortcuts`
 );
@@ -358,7 +397,7 @@ console.log(
   `Core Summit Altitude: ${SUMMIT_ALTITUDE_ACTUAL.toFixed(2)}m (PHYSICS.SUMMIT_ALTITUDE=${PHYSICS.SUMMIT_ALTITUDE}m, stage=${summitStage?.id}) | Endless Top (14 chunks): ${endlessAll[endlessAll.length - 1].position[1].toFixed(1)}m`
 );
 console.log(
-  `Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Single-Jump Usage: ${(worstReachRatio * 100).toFixed(1)}% (limit 78%)`
+  `Fast-Flow Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, avg=${(sumObservedGap / Math.max(1, countObservedGap)).toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Single-Jump Usage: ${(worstReachRatio * 100).toFixed(1)}% (strict limit 58%)`
 );
 
 if (zones.size < 6) {
@@ -381,5 +420,5 @@ if (failures > 0) {
 }
 
 console.log(
-  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT Pure Single-Jump & Zero-Ring-Clutter checks!`
+  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT 100% Static & <=58% Fast-Flow Single-Jump checks!`
 );

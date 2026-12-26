@@ -7,28 +7,23 @@ import { alignObjectToSurface } from '../graphics/alignmentUtils';
 
 const DRACO_PATH = '/draco/';
 
-// Preload v10 Blender 4.2.3 Draco+WebP hard-surface architectural landmarks & mechanics
+// Preload v10 Blender 4.2.3 Draco+WebP hard-surface architectural landmarks & static mechanics
 useGLTF.preload('/assets/models/v10_banked_sky_slide.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v10_pendulum_cradle.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_lotus_launch_pad.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v10_rhythm_flip_slab.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v10_drifting_sky_barge.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_celestial_ruin_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_sky_island_base.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_checkpoint_shrine.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/v10_ivory_pillar.glb', DRACO_PATH);
 
-// Legacy v7/v8 hero models still selectively used on classic landmarks
+// Legacy v7/v8 hero models still selectively used on classic static landmarks
 useGLTF.preload('/assets/models/spring_mushroom_hero.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/crumble_rune_slab.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/ancient_sky_torii.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/broken_aqueduct_bridge.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/hanging_timber_beam.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/celestial_gear_ring.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/cliff_cantilever_stairs.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/aqueduct_arch.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/snow_shrine.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/windmill_tower.glb', DRACO_PATH);
 useGLTF.preload('/assets/models/temple_summit.glb', DRACO_PATH);
 
 const _extractedMeshCache = new Map<

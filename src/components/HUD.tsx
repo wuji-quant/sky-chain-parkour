@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
 import { CHECKPOINT_LIST, LEVEL_STAGES } from '../level/levelData';
 import { QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
+import { bgmEngine } from '../audio/bgmEngine';
 import { soundEngine } from '../audio/soundEngine';
 
 function formatTime(sec: number): string {
@@ -43,6 +44,8 @@ export function HUD() {
   const summitReached = useGameStore((s) => s.summitReached);
   const summitTimeSec = useGameStore((s) => s.summitTimeSec);
   const muted = useGameStore((s) => s.muted);
+  const bgmVolume = useGameStore((s) => s.bgmVolume);
+  const sfxVolume = useGameStore((s) => s.sfxVolume);
   const showHelp = useGameStore((s) => s.showHelp);
   const showPerfOverlay = useGameStore((s) => s.showPerfOverlay);
   const qualityTier = useGameStore((s) => s.qualityTier);
@@ -70,6 +73,8 @@ export function HUD() {
   const triggerReset = useGameStore((s) => s.triggerReset);
   const requestWarp = useGameStore((s) => s.requestWarp);
   const toggleMuted = useGameStore((s) => s.toggleMuted);
+  const setBgmVolume = useGameStore((s) => s.setBgmVolume);
+  const setSfxVolume = useGameStore((s) => s.setSfxVolume);
   const toggleHelp = useGameStore((s) => s.toggleHelp);
   const setPauseMenuOpen = useGameStore((s) => s.setPauseMenuOpen);
   const setMouseSensitivity = useGameStore((s) => s.setMouseSensitivity);
@@ -361,11 +366,14 @@ export function HUD() {
 
         <button
           className="hud-btn"
+          data-testid="hud-mute-btn"
+          aria-pressed={muted}
           onClick={() => {
+            bgmEngine.unlock();
             soundEngine.unlock();
             toggleMuted();
           }}
-          title="按 M 开关音效"
+          title="按 M 开关音乐与音效"
         >
           <span className="hud-kbd">M</span>
           {muted ? '静音' : '音效'}
@@ -479,34 +487,82 @@ export function HUD() {
               </div>
             </div>
 
-            <div className="hud-slider-group">
-              <label>
-                <span>鼠标转向灵敏度</span>
-                <strong>{mouseSensitivity.toFixed(2)}x</strong>
-              </label>
-              <input
-                type="range"
-                min={0.25}
-                max={2.5}
-                step={0.05}
-                value={mouseSensitivity}
-                onChange={(e) => setMouseSensitivity(Number.parseFloat(e.target.value))}
-              />
-            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                columnGap: 16,
+                rowGap: 10,
+                marginBottom: 14,
+              }}
+            >
+              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+                <label>
+                  <span>鼠标转向灵敏度</span>
+                  <strong>{mouseSensitivity.toFixed(2)}x</strong>
+                </label>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={2.5}
+                  step={0.05}
+                  value={mouseSensitivity}
+                  onChange={(e) => setMouseSensitivity(Number.parseFloat(e.target.value))}
+                />
+              </div>
 
-            <div className="hud-slider-group">
-              <label>
-                <span>第三人称镜头视距</span>
-                <strong>{cameraDistance.toFixed(1)}m</strong>
-              </label>
-              <input
-                type="range"
-                min={4.5}
-                max={14.5}
-                step={0.2}
-                value={cameraDistance}
-                onChange={(e) => setCameraDistance(Number.parseFloat(e.target.value))}
-              />
+              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+                <label>
+                  <span>第三人称镜头视距</span>
+                  <strong>{cameraDistance.toFixed(1)}m</strong>
+                </label>
+                <input
+                  type="range"
+                  min={4.5}
+                  max={14.5}
+                  step={0.2}
+                  value={cameraDistance}
+                  onChange={(e) => setCameraDistance(Number.parseFloat(e.target.value))}
+                />
+              </div>
+
+              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+                <label>
+                  <span>背景音乐音量</span>
+                  <strong>{Math.round(bgmVolume * 100)}%</strong>
+                </label>
+                <input
+                  type="range"
+                  data-testid="bgm-volume-slider"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round(bgmVolume * 100)}
+                  onChange={(e) => {
+                    bgmEngine.unlock();
+                    setBgmVolume(Number.parseFloat(e.target.value) / 100);
+                  }}
+                />
+              </div>
+
+              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+                <label>
+                  <span>音效音量</span>
+                  <strong>{Math.round(sfxVolume * 100)}%</strong>
+                </label>
+                <input
+                  type="range"
+                  data-testid="sfx-volume-slider"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round(sfxVolume * 100)}
+                  onChange={(e) => {
+                    soundEngine.unlock();
+                    setSfxVolume(Number.parseFloat(e.target.value) / 100);
+                  }}
+                />
+              </div>
             </div>
 
             <div className="hud-pause-grid">

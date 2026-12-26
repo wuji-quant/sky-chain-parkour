@@ -42,6 +42,7 @@ import {
   PlayerStateSnapshot,
   PullEventPacket,
 } from '../network/syncProtocol';
+import { bgmEngine } from '../audio/bgmEngine';
 import { soundEngine } from '../audio/soundEngine';
 
 const MAX_P = PHYSICS.MAX_PARTY_SIZE;
@@ -182,6 +183,7 @@ declare global {
         capsuleClear: boolean;
         surfaceDeltaY: number | null;
       }[];
+      getAudioState: () => ReturnType<typeof bgmEngine.getState>;
     };
   }
 }
@@ -190,7 +192,6 @@ export function PlayerController() {
   const { rapier, world } = useRapier();
   const partySize = useGameStore((s) => s.partySize);
   const multiplayer = useRef(onlineGame).current;
-  const muted = useGameStore((s) => s.muted);
 
   const bodyRefs = useRef<(RapierRigidBody | null)[]>([null, null, null, null]);
   const aiControllers = useMemo(() => multiplayer
@@ -268,10 +269,6 @@ export function PlayerController() {
     for (const cr of runtimeRef.crumblePlatforms.values()) cr.requestedAt = undefined;
     clearInput();
   }
-
-  useEffect(() => {
-    soundEngine.setMuted(muted);
-  }, [muted]);
 
   useEffect(() => {
     if (!onlineGame) return;
@@ -479,10 +476,13 @@ export function PlayerController() {
   };
 
   useEffect(() => {
-    const unlockAudio = () => soundEngine.unlock();
+    const unlockAudio = () => {
+      soundEngine.unlock();
+      bgmEngine.unlock();
+    };
 
     const onMouseDown = (e: MouseEvent) => {
-      soundEngine.unlock();
+      unlockAudio();
       if (useGameStore.getState().pauseMenuOpen || (onlineGame && !gameRunning())) return;
       if (e.button === 2) rmbHeldRef.current = true;
     };
@@ -492,7 +492,7 @@ export function PlayerController() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      soundEngine.unlock();
+      unlockAudio();
       const code = e.code;
 
       // F3: Toggle Live Performance Monitor Overlay!
@@ -545,7 +545,6 @@ export function PlayerController() {
         if (code === 'BracketLeft' || code === 'Minus') s.removePartyMember();
         if (code === 'KeyR') s.triggerReset(e.shiftKey);
         if (code === 'KeyH') s.toggleHelp();
-        if (code === 'KeyM') s.toggleMuted();
 
         if (!onlineGame && code.startsWith('Digit') && s.casualCheckpoints) {
           const digit = Number.parseInt(code.slice(5), 10);
@@ -709,6 +708,7 @@ export function PlayerController() {
         }
         return out;
       },
+      getAudioState: () => bgmEngine.getState(),
     };
     return () => {
       delete window.__SKYCHAIN__;

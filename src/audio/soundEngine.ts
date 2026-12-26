@@ -17,6 +17,7 @@ class ProceduralSoundEngine {
   private updraftFilter: BiquadFilterNode | null = null;
 
   private muted = false;
+  private volume = 0.85;
   private unlocked = false;
   private lastChainSoundTime = 0;
   private lastStepTime = 0;
@@ -24,7 +25,7 @@ class ProceduralSoundEngine {
   unlock(): void {
     if (this.unlocked && this.ctx) {
       if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        this.ctx.resume().catch(() => {});
       }
       return;
     }
@@ -37,7 +38,7 @@ class ProceduralSoundEngine {
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.72;
+      master.gain.value = this.muted ? 0 : 0.72 * this.volume;
       master.connect(ctx.destination);
       this.masterGain = master;
 
@@ -109,16 +110,49 @@ class ProceduralSoundEngine {
       this.updraftGain = upGain;
 
       this.unlocked = true;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
     } catch {
       // Ignore audio init issues in headless contexts
     }
   }
 
+  setVolume(vol: number): void {
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(vol) ? vol : 0.85));
+    this.volume = clamped;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.72 * clamped, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  getVolume(): number {
+    return this.volume;
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.72 * this.volume, this.ctx.currentTime, 0.05);
     }
+  }
+
+  setSuspended(suspended: boolean): void {
+    if (!this.ctx || !this.unlocked) return;
+    if (suspended) {
+      if (this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    } else if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  silenceAmbience(): void {
+    if (!this.ctx || !this.windGain || !this.updraftGain) return;
+    const now = this.ctx.currentTime;
+    this.windGain.gain.setTargetAtTime(0, now, 0.12);
+    this.updraftGain.gain.setTargetAtTime(0, now, 0.12);
   }
 
   updateAmbience(altitude: number, speed: number, inUpdraft: boolean): void {

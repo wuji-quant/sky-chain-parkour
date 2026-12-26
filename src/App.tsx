@@ -14,6 +14,76 @@ import { PreloaderScreen } from './components/PreloaderScreen';
 import { HUD } from './components/HUD';
 import { clearPartyForMenu, runtimeRef, useGameStore } from './store/gameStore';
 import { GameMenu, MatchOverlay, type LocalPlay } from './components/GameMenu';
+import { bgmEngine } from './audio/bgmEngine';
+import { soundEngine } from './audio/soundEngine';
+
+function AudioSync({ inGame }: { inGame: boolean }) {
+  const endlessMode = useGameStore((s) => s.endlessMode);
+  const muted = useGameStore((s) => s.muted);
+  const bgmVolume = useGameStore((s) => s.bgmVolume);
+  const sfxVolume = useGameStore((s) => s.sfxVolume);
+
+  useEffect(() => {
+    bgmEngine.init();
+    const state = useGameStore.getState();
+    soundEngine.setVolume(state.sfxVolume);
+    soundEngine.setMuted(state.muted);
+    bgmEngine.setMuted(state.muted);
+    bgmEngine.setBgmVolume(state.bgmVolume);
+    bgmEngine.setSfxVolume(state.sfxVolume);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          (target.tagName === 'INPUT' &&
+            !['range', 'checkbox', 'radio', 'button', 'submit'].includes(
+              (target as HTMLInputElement).type.toLowerCase()
+            )))
+      ) {
+        return;
+      }
+      bgmEngine.unlock();
+      useGameStore.getState().toggleMuted();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    soundEngine.setMuted(muted);
+    bgmEngine.setMuted(muted);
+  }, [muted]);
+
+  useEffect(() => {
+    bgmEngine.setBgmVolume(bgmVolume);
+  }, [bgmVolume]);
+
+  useEffect(() => {
+    soundEngine.setVolume(sfxVolume);
+    bgmEngine.setSfxVolume(sfxVolume);
+  }, [sfxVolume]);
+
+  useEffect(() => {
+    if (!inGame) {
+      soundEngine.silenceAmbience();
+    }
+    const pushScene = () => {
+      bgmEngine.syncScene(inGame, inGame ? runtimeRef.altitude : 0, endlessMode);
+    };
+    pushScene();
+    const id = window.setInterval(pushScene, 250);
+    return () => window.clearInterval(id);
+  }, [inGame, endlessMode]);
+
+  return null;
+}
 
 function IntroCamera() {
   useFrame(({ camera, clock }) => {
@@ -61,6 +131,8 @@ export default function App() {
   const qualityTier = useGameStore((s) => s.qualityTier);
   const dpr: [number, number] = [1, qualityTier === 'low' ? 1 : qualityTier === 'ultra' ? 1.5 : 1.35];
   const start = (mode: LocalPlay) => {
+    bgmEngine.unlock();
+    soundEngine.unlock();
     const state = useGameStore.getState();
     state.setPartySize(mode === 'solo' ? 1 : 2);
     useGameStore.setState({ controlMode: mode === 'local' ? 'local' : 'ai' });
@@ -112,6 +184,7 @@ export default function App() {
   }, [playing, session]);
   return (
     <div className="app-shell">
+      <AudioSync inGame={playing} />
       <Canvas
         shadows="soft"
         dpr={dpr}

@@ -21,6 +21,8 @@ export type QualityTier = 'low' | 'high' | 'ultra';
 const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v3';
 const SENSITIVITY_KEY = 'skychain_mouse_sens_v2';
 const QUALITY_KEY = 'skychain_quality_v6';
+const BGM_VOLUME_KEY = 'skychain_bgm_vol';
+const SFX_VOLUME_KEY = 'skychain_sfx_vol';
 
 function loadNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -188,6 +190,8 @@ const initialSize = initialSession?.members.length || 2;
 const initialLead = initialSession?.slot ?? 0;
 const initialBestAlt = typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 9999) : 0;
 const initialQuality = typeof window !== 'undefined' ? loadQualityTier() : 'high';
+const initialBgmVolume = typeof window !== 'undefined' ? loadNumber(BGM_VOLUME_KEY, 0.65, 0, 1) : 0.65;
+const initialSfxVolume = typeof window !== 'undefined' ? loadNumber(SFX_VOLUME_KEY, 0.85, 0, 1) : 0.85;
 
 /**
  * High-frequency mutable runtime state updated inside R3F's 60Hz loop.
@@ -269,6 +273,8 @@ export interface GameState {
   summitReached: boolean;
   summitTimeSec: number | null;
   muted: boolean;
+  bgmVolume: number;
+  sfxVolume: number;
   showHelp: boolean;
   showPerfOverlay: boolean;
   qualityTier: QualityTier;
@@ -323,6 +329,8 @@ export interface GameState {
   consumeWarp: () => void;
   markSummit: () => void;
   toggleMuted: () => void;
+  setBgmVolume: (vol: number) => void;
+  setSfxVolume: (vol: number) => void;
   toggleHelp: () => void;
   setPointerLocked: (locked: boolean) => void;
   setPauseMenuOpen: (open: boolean) => void;
@@ -355,6 +363,8 @@ export const useGameStore = create<GameState>((set, get) => ({
   summitReached: false,
   summitTimeSec: null,
   muted: false,
+  bgmVolume: initialBgmVolume,
+  sfxVolume: initialSfxVolume,
   showHelp: false,
   showPerfOverlay: false,
   qualityTier: initialQuality,
@@ -705,6 +715,16 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   toggleMuted: () => set((s) => ({ muted: !s.muted })),
+  setBgmVolume: (vol) => {
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(vol) ? vol : 0.65));
+    saveNumber(BGM_VOLUME_KEY, clamped);
+    set({ bgmVolume: clamped });
+  },
+  setSfxVolume: (vol) => {
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(vol) ? vol : 0.85));
+    saveNumber(SFX_VOLUME_KEY, clamped);
+    set({ sfxVolume: clamped });
+  },
   toggleHelp: () => set((s) => ({ showHelp: !s.showHelp })),
 
   setPointerLocked: (locked) =>

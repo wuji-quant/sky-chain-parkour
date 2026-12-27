@@ -6,25 +6,13 @@ import { applyGhibliRimShader, type GhibliRimOptions } from '../graphics/ghibliM
 
 const DRACO_PATH = '/draco/';
 
-// Preload ALL 18 Pure Handcrafted bpy + Cycles GPU Baked v11 Draco+WebP GLBs (ZERO AI Models!)
-useGLTF.preload('/assets/models/v11_sky_island_base.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_stone_arch_bridge.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_carved_stone_beam.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_cantilever_stone_stairs.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_rune_boost_ramp.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_carved_pillar.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_crumble_rune_slab.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_lotus_bounce_dais.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_checkpoint_shrine.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_sky_torii_arch.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_aqueduct_arch.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_alpine_shrine_arch.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_celestial_ruin_arch.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_summit_sky_temple.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_sky_tree_jade.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_sky_tree_ginkgo.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_sky_tree_alpine.glb', DRACO_PATH);
-useGLTF.preload('/assets/models/v11_sky_bush.glb', DRACO_PATH);
+declare const __SCENIC_REVISIONS__: Record<string, string>;
+const revisions = __SCENIC_REVISIONS__;
+const scenicUrl = (path: string) => revisions[path] ? `${path}?v=${revisions[path]}` : path;
+
+for (const path of Object.keys(revisions)) {
+  if (path.endsWith('.glb')) useGLTF.preload(scenicUrl(path), DRACO_PATH);
+}
 
 export interface ExtractedV11Mesh {
   geom: THREE.BufferGeometry;
@@ -97,7 +85,7 @@ export function useExtractedV11Mesh(
 ): ExtractedV11Mesh | null {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
-  const { scene } = useGLTF(url, DRACO_PATH);
+  const { scene } = useGLTF(scenicUrl(url), DRACO_PATH);
 
   const optsKey = `${extraOpts.edgeHighlight ?? 'd'}|${extraOpts.windSwayAmp ?? 0}|${extraOpts.foliageSss ?? 0}|${extraOpts.foliageSssColor ?? ''}`;
 
@@ -158,7 +146,7 @@ export function useV11PreparedScene(
 ): THREE.Object3D {
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
-  const { scene } = useGLTF(url, DRACO_PATH);
+  const { scene } = useGLTF(scenicUrl(url), DRACO_PATH);
 
   return useMemo(() => {
     const clone = scene.clone(true);
@@ -235,40 +223,40 @@ export function useScenicMaterialSet() {
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
 
   const t = useTexture({
-    grassA: '/assets/textures/v11_jade_meadow_albedo.webp',
-    grassN: '/assets/textures/v11_jade_meadow_normal.webp',
-    grassR: '/assets/textures/v11_jade_meadow_roughness.webp',
-    grassO: '/assets/textures/v11_jade_meadow_ao.webp',
+    grassA: scenicUrl('/assets/textures/v11_jade_meadow_albedo.webp'),
+    grassN: scenicUrl('/assets/textures/v11_jade_meadow_normal.webp'),
+    grassR: scenicUrl('/assets/textures/v11_jade_meadow_roughness.webp'),
+    grassO: scenicUrl('/assets/textures/v11_jade_meadow_ao.webp'),
 
-    ivoryA: '/assets/textures/v11_ivory_stone_albedo.webp',
-    ivoryN: '/assets/textures/v11_ivory_stone_normal.webp',
-    ivoryR: '/assets/textures/v11_ivory_stone_roughness.webp',
-    ivoryO: '/assets/textures/v11_ivory_stone_ao.webp',
+    ivoryA: scenicUrl('/assets/textures/v11_ivory_stone_albedo.webp'),
+    ivoryN: scenicUrl('/assets/textures/v11_ivory_stone_normal.webp'),
+    ivoryR: scenicUrl('/assets/textures/v11_ivory_stone_roughness.webp'),
+    ivoryO: scenicUrl('/assets/textures/v11_ivory_stone_ao.webp'),
 
-    autumnA: '/assets/textures/v11_autumn_gold_stone_albedo.webp',
-    autumnN: '/assets/textures/v11_autumn_gold_stone_normal.webp',
-    autumnR: '/assets/textures/v11_autumn_gold_stone_roughness.webp',
-    autumnO: '/assets/textures/v11_autumn_gold_stone_ao.webp',
+    autumnA: scenicUrl('/assets/textures/v11_autumn_gold_stone_albedo.webp'),
+    autumnN: scenicUrl('/assets/textures/v11_autumn_gold_stone_normal.webp'),
+    autumnR: scenicUrl('/assets/textures/v11_autumn_gold_stone_roughness.webp'),
+    autumnO: scenicUrl('/assets/textures/v11_autumn_gold_stone_ao.webp'),
 
-    alpineA: '/assets/textures/v11_alpine_ivory_albedo.webp',
-    alpineN: '/assets/textures/v11_alpine_ivory_normal.webp',
-    alpineR: '/assets/textures/v11_alpine_ivory_roughness.webp',
-    alpineO: '/assets/textures/v11_alpine_ivory_ao.webp',
+    alpineA: scenicUrl('/assets/textures/v11_alpine_ivory_albedo.webp'),
+    alpineN: scenicUrl('/assets/textures/v11_alpine_ivory_normal.webp'),
+    alpineR: scenicUrl('/assets/textures/v11_alpine_ivory_roughness.webp'),
+    alpineO: scenicUrl('/assets/textures/v11_alpine_ivory_ao.webp'),
 
-    bronzeA: '/assets/textures/v11_gilded_bronze_albedo.webp',
-    bronzeN: '/assets/textures/v11_gilded_bronze_normal.webp',
-    bronzeR: '/assets/textures/v11_gilded_bronze_roughness.webp',
-    bronzeO: '/assets/textures/v11_gilded_bronze_ao.webp',
+    bronzeA: scenicUrl('/assets/textures/v11_gilded_bronze_albedo.webp'),
+    bronzeN: scenicUrl('/assets/textures/v11_gilded_bronze_normal.webp'),
+    bronzeR: scenicUrl('/assets/textures/v11_gilded_bronze_roughness.webp'),
+    bronzeO: scenicUrl('/assets/textures/v11_gilded_bronze_ao.webp'),
 
-    woodA: '/assets/textures/v11_aged_cedar_albedo.webp',
-    woodN: '/assets/textures/v11_aged_cedar_normal.webp',
-    woodR: '/assets/textures/v11_aged_cedar_roughness.webp',
-    woodO: '/assets/textures/v11_aged_cedar_ao.webp',
+    woodA: scenicUrl('/assets/textures/v11_aged_cedar_albedo.webp'),
+    woodN: scenicUrl('/assets/textures/v11_aged_cedar_normal.webp'),
+    woodR: scenicUrl('/assets/textures/v11_aged_cedar_roughness.webp'),
+    woodO: scenicUrl('/assets/textures/v11_aged_cedar_ao.webp'),
 
-    templeA: '/assets/textures/v11_celestial_marble_albedo.webp',
-    templeN: '/assets/textures/v11_celestial_marble_normal.webp',
-    templeR: '/assets/textures/v11_celestial_marble_roughness.webp',
-    templeO: '/assets/textures/v11_celestial_marble_ao.webp',
+    templeA: scenicUrl('/assets/textures/v11_celestial_marble_albedo.webp'),
+    templeN: scenicUrl('/assets/textures/v11_celestial_marble_normal.webp'),
+    templeR: scenicUrl('/assets/textures/v11_celestial_marble_roughness.webp'),
+    templeO: scenicUrl('/assets/textures/v11_celestial_marble_ao.webp'),
   });
 
   return useMemo(() => {

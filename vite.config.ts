@@ -1,8 +1,16 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import manifest from './public/assets/manifest_v11.json';
+
+// Static assets have immutable one-year cache headers. Only rebaked assets
+// need a fresh URL, including for returning players with an older deck mesh.
+const scenicRevisions = Object.fromEntries(
+  [...Object.values(manifest.models), ...manifest.textures].map(({file, sha256}) => [file, sha256.slice(0, 12)])
+);
 
 export default defineConfig({
   plugins: [react()],
+  define: { __SCENIC_REVISIONS__: JSON.stringify(scenicRevisions) },
   server: {
     port: 5173,
     strictPort: false,

@@ -323,7 +323,10 @@ function rejectWsUpgrade(code: number, errorCode: string, message: string): Resp
   const client = pair[0];
   const server = pair[1];
   server.accept();
-  sendJson(server, { type: 'error', code: errorCode, message });
+  sendJson(server, {
+    type: 'error', code: errorCode, message,
+    ...(errorCode === 'room_full' ? { maxPlayers: MAX_ROOM_PLAYERS } : {}),
+  });
   try {
     server.close(code, errorCode);
   } catch {

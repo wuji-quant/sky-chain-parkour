@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useTexture } from '@react-three/drei';
 import { EffectComposer, Bloom, N8AO } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { runtimeRef, useGameStore } from '../store/gameStore';
@@ -9,11 +8,11 @@ import { v10AtmosphereShaderUniforms } from '../graphics/ghibliMaterials';
 import { EpicVistas } from './EpicVistas';
 
 // ============================================================================
-// v10 Unified Zelda Sky-Island × Ghibli Altitude Palette
-// 0m–220m:   Azure Sky-Island Morning (crystal cerulean sky + warm sunlit ivory clouds)
-// 220m–440m: Golden Celestial Ridge (cobalt zenith + warm honey-gold horizon)
-// 440m–650m: Luminous Alpine Twilight (serene indigo-azure + soft warm apricot horizon)
-// 650m–1500m+: Starlight Celestial Sea (deep sapphire star-dome + warm gilded horizon)
+// v11 Unified Zelda: Tears of the Kingdom × Ghibli Altitude Atmosphere Palette
+// 0m–230m:   Crystal Sky-Island Morning (cerulean zenith + sunlit pearlescent horizon)
+// 230m–455m: Golden Celestial Ridge (cobalt zenith + honey-amber clouds)
+// 455m–660m: Serene Alpine Twilight (indigo-azure zenith + warm apricot-ivory horizon)
+// 660m–1500m+: Starlight Celestial Sea (deep sapphire star-dome + warm gilded horizon)
 // ============================================================================
 interface AltKeyframe {
   alt: number;
@@ -40,125 +39,125 @@ interface AltKeyframe {
 const ALT_KEYFRAMES: AltKeyframe[] = [
   {
     alt: 0,
-    skyZenith: '#1e68c8',
-    skyMid: '#55aae8',
-    skyHorizon: '#cfe6f5',
-    skyNadir: '#a4c8e4',
-    fog: '#c6dfee',
-    fogDensity: 0.0019,
-    sun: '#fff2d2',
+    skyZenith: '#1a64c8',
+    skyMid: '#56ade8',
+    skyHorizon: '#d8ebf4',
+    skyNadir: '#a8cbe6',
+    fog: '#cde3f0',
+    fogDensity: 0.00185,
+    sun: '#fff2d4',
     sunIntensity: 2.55,
     sunElevDeg: 38,
     sunAzimDeg: 36,
-    hemiSky: '#9ed4ff',
-    hemiGround: '#82947e',
-    hemiIntensity: 1.06,
-    shadowTint: '#486fa8',
-    cloudLit: '#fffbf2',
-    cloudShade: '#bcd4e8',
+    hemiSky: '#a2d6ff',
+    hemiGround: '#899682',
+    hemiIntensity: 1.08,
+    shadowTint: '#4b72ad',
+    cloudLit: '#fffdf6',
+    cloudShade: '#b8d3ea',
     starOpacity: 0.0,
     godRayOpacity: 0.14,
   },
   {
     alt: 230,
-    skyZenith: '#1f56ad',
-    skyMid: '#5c9ad8',
-    skyHorizon: '#ead4b0',
-    skyNadir: '#b8c8dc',
-    fog: '#d4d6d6',
-    fogDensity: 0.00185,
-    sun: '#ffe5b0',
+    skyZenith: '#1d54aa',
+    skyMid: '#5e9bd8',
+    skyHorizon: '#eed4ae',
+    skyNadir: '#bccad8',
+    fog: '#dcd6cb',
+    fogDensity: 0.00178,
+    sun: '#ffe6b3',
     sunIntensity: 2.65,
-    sunElevDeg: 32,
+    sunElevDeg: 31,
     sunAzimDeg: 42,
-    hemiSky: '#a8cdf5',
-    hemiGround: '#8c846e',
-    hemiIntensity: 1.04,
-    shadowTint: '#4d68a4',
-    cloudLit: '#fff6e0',
-    cloudShade: '#bcc4d8',
+    hemiSky: '#acd0f5',
+    hemiGround: '#918770',
+    hemiIntensity: 1.06,
+    shadowTint: '#4f6aa6',
+    cloudLit: '#fff7e4',
+    cloudShade: '#bcc4da',
     starOpacity: 0.04,
     godRayOpacity: 0.16,
   },
   {
     alt: 455,
-    skyZenith: '#1a3b7a',
-    skyMid: '#4f7ec0',
-    skyHorizon: '#d8cde0',
-    skyNadir: '#9ab2d2',
-    fog: '#c2d0e2',
-    fogDensity: 0.0017,
-    sun: '#fff0d4',
-    sunIntensity: 2.6,
-    sunElevDeg: 28,
+    skyZenith: '#183a7a',
+    skyMid: '#4d7cc0',
+    skyHorizon: '#e0cfc2',
+    skyNadir: '#9ab0cf',
+    fog: '#cad0dc',
+    fogDensity: 0.00162,
+    sun: '#ffefd0',
+    sunIntensity: 2.62,
+    sunElevDeg: 27,
     sunAzimDeg: 48,
-    hemiSky: '#b0cef5',
-    hemiGround: '#7a8a9e',
+    hemiSky: '#b2d0f6',
+    hemiGround: '#828b9c',
     hemiIntensity: 1.08,
-    shadowTint: '#4869a6',
-    cloudLit: '#f8f6f0',
-    cloudShade: '#9eb2ce',
-    starOpacity: 0.24,
+    shadowTint: '#496aa8',
+    cloudLit: '#faf6ee',
+    cloudShade: '#9fb2cf',
+    starOpacity: 0.26,
     godRayOpacity: 0.14,
   },
   {
     alt: 660,
-    skyZenith: '#12285c',
-    skyMid: '#375c9c',
-    skyHorizon: '#deb982',
-    skyNadir: '#6c82ac',
-    fog: '#b2bcd2',
-    fogDensity: 0.0015,
-    sun: '#ffe8ae',
+    skyZenith: '#10265a',
+    skyMid: '#345a9a',
+    skyHorizon: '#e2ba84',
+    skyNadir: '#6a80aa',
+    fog: '#b6bed2',
+    fogDensity: 0.00145,
+    sun: '#ffe7ac',
     sunIntensity: 2.75,
-    sunElevDeg: 24,
+    sunElevDeg: 23,
     sunAzimDeg: 54,
-    hemiSky: '#bcd0fa',
-    hemiGround: '#887e6c',
-    hemiIntensity: 1.06,
-    shadowTint: '#405694',
-    cloudLit: '#fff2cf',
-    cloudShade: '#8c9ac0',
-    starOpacity: 0.65,
-    godRayOpacity: 0.18,
+    hemiSky: '#bdd2fa',
+    hemiGround: '#8b806e',
+    hemiIntensity: 1.08,
+    shadowTint: '#405796',
+    cloudLit: '#fff3d2',
+    cloudShade: '#8a98c0',
+    starOpacity: 0.68,
+    godRayOpacity: 0.17,
   },
   {
     alt: 1350,
-    skyZenith: '#0a1638',
-    skyMid: '#213f7a',
-    skyHorizon: '#d2a46a',
+    skyZenith: '#091536',
+    skyMid: '#1f3d78',
+    skyHorizon: '#d6a66c',
     skyNadir: '#4a608e',
-    fog: '#8e9ebc',
-    fogDensity: 0.00135,
-    sun: '#ffebb8',
-    sunIntensity: 2.7,
-    sunElevDeg: 22,
+    fog: '#92a0be',
+    fogDensity: 0.00132,
+    sun: '#ffecb8',
+    sunIntensity: 2.72,
+    sunElevDeg: 21,
     sunAzimDeg: 58,
-    hemiSky: '#acc4f8',
-    hemiGround: '#707688',
-    hemiIntensity: 1.05,
-    shadowTint: '#364b88',
-    cloudLit: '#ffefd0',
+    hemiSky: '#aec6f8',
+    hemiGround: '#747a8c',
+    hemiIntensity: 1.06,
+    shadowTint: '#384d8a',
+    cloudLit: '#fff0d2',
     cloudShade: '#7282ac',
     starOpacity: 0.98,
-    godRayOpacity: 0.17,
+    godRayOpacity: 0.16,
   },
 ];
 
 // Shared live atmosphere uniforms consumed by LushGrassSea, ProceduralSkyDome, VolumetricClouds & Shaders
 export const sharedAtmosphereUniforms = {
-  uFogColor: { value: new THREE.Color('#d8e3e6') },
-  uFogDensity: { value: 0.0021 },
-  uSunColor: { value: new THREE.Color('#fff2d2') },
-  uHemiSky: { value: new THREE.Color('#a8d8ff') },
-  uHemiGnd: { value: new THREE.Color('#829078') },
+  uFogColor: { value: new THREE.Color('#cde3f0') },
+  uFogDensity: { value: 0.00185 },
+  uSunColor: { value: new THREE.Color('#fff2d4') },
+  uHemiSky: { value: new THREE.Color('#a2d6ff') },
+  uHemiGnd: { value: new THREE.Color('#899682') },
   uSunDir: { value: new THREE.Vector3(0.55, 0.58, -0.60).normalize() },
-  uSkyZenith: { value: new THREE.Color('#256bc0') },
-  uSkyMid: { value: new THREE.Color('#68b2e8') },
-  uSkyHorizon: { value: new THREE.Color('#efe1c4') },
-  uSkyNadir: { value: new THREE.Color('#d9ccb2') },
-  uCloudLit: { value: new THREE.Color('#fff9ec') },
-  uCloudShade: { value: new THREE.Color('#c6d6e6') },
+  uSkyZenith: { value: new THREE.Color('#1a64c8') },
+  uSkyMid: { value: new THREE.Color('#56ade8') },
+  uSkyHorizon: { value: new THREE.Color('#d8ebf4') },
+  uSkyNadir: { value: new THREE.Color('#a8cbe6') },
+  uCloudLit: { value: new THREE.Color('#fffdf6') },
+  uCloudShade: { value: new THREE.Color('#b8d3ea') },
   uStarOpacity: { value: 0.0 },
   uTime: { value: 0.0 },
 };
@@ -172,11 +171,10 @@ function lerpHexInto(target: THREE.Color, hexA: string, hexB: string, t: number)
 }
 
 /**
- * Real-Time Procedural Atmospheric Scattering Sky Dome (Zelda: TotK × Ghibli):
- * - Zero static clashing skybox textures!
- * - Smoothly transitions from crystal azure morning (0m) → golden celestial ridge (230m)
- *   → serene alpine twilight (455m) → sapphire starlight sea (660m–1500m+).
- * - Renders analytical Rayleigh/Mie solar glow, drifting upper cirrus bands, and crisp starfield.
+ * Pure Procedural Atmospheric Scattering Sky Dome (Zelda: TotK × Ghibli):
+ * - Zero static skybox textures!
+ * - Smooth Rayleigh/Mie sky gradient, sunlit upper cirrus wisps, aerial horizon blend,
+ *   and crisp twinkling starfield + celestial shimmer at high altitudes.
  */
 function ProceduralSkyDome() {
   const meshRef = useRef<THREE.Mesh>(null);
@@ -247,44 +245,44 @@ function ProceduralSkyDome() {
           vec3 dir = normalize(vWorldDir);
           float h = dir.y;
 
-          // Smooth multi-stop Rayleigh atmospheric gradient (brings vibrant azure sky cleanly into view!)
+          // Smooth multi-stop Rayleigh atmospheric gradient
           vec3 upper = mix(uHorizon, uMid, smoothstep(-0.04, 0.18, h));
           upper = mix(upper, uZenith, smoothstep(0.16, 0.72, max(0.0, h)));
-          vec3 lower = mix(uHorizon, uNadir, smoothstep(0.0, 0.32, max(0.0, -h)));
+          vec3 lower = mix(uHorizon, uNadir, smoothstep(0.0, 0.34, max(0.0, -h)));
           vec3 col = h >= 0.0 ? upper : lower;
 
-          // Seamless horizon mist band matching scene fog
-          float horizonBand = exp(-abs(h) * 11.0);
-          col = mix(col, mix(uHorizon, uFogColor, 0.55), horizonBand * 0.45);
+          // Seamless aerial-perspective horizon veil matched 1:1 with scene fog
+          float horizonBand = exp(-abs(h) * 10.5);
+          col = mix(col, mix(uHorizon, uFogColor, 0.62), horizonBand * 0.52);
 
           // Analytical Mie forward-scattering solar glow & crisp radiant sun disc
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float mieHalo = pow(sunDot, 7.0) * 0.34 + pow(sunDot, 42.0) * 0.42;
+          float mieHalo = pow(sunDot, 6.5) * 0.30 + pow(sunDot, 38.0) * 0.38;
           float sunDisc = smoothstep(0.9978, 0.9993, sunDot);
-          col += uSunColor * (mieHalo + sunDisc * 1.45);
+          col += uSunColor * (mieHalo + sunDisc * 1.40);
 
           // Painterly high-altitude Ghibli cirrus wisps (strictly above horizon)
           if (h > 0.03) {
-            vec2 skyUv = dir.xz / (h + 0.24) * 1.15 + vec2(uTime * 0.0055, -uTime * 0.0028);
-            float c1 = fbm(skyUv * 1.4);
-            float c2 = fbm(skyUv * 2.9 - vec2(uTime * 0.008, 0.0));
+            vec2 skyUv = dir.xz / (h + 0.24) * 1.15 + vec2(uTime * 0.0052, -uTime * 0.0026);
+            float c1 = fbm(skyUv * 1.35);
+            float c2 = fbm(skyUv * 2.85 - vec2(uTime * 0.0075, 0.0));
             float cloudMask = smoothstep(0.54, 0.80, c1 * 0.68 + c2 * 0.32) * smoothstep(0.03, 0.22, h) * smoothstep(0.92, 0.38, h);
-            vec3 cloudCol = mix(uHorizon * 1.04, uSunColor * 1.08, pow(sunDot, 2.5) * 0.65 + 0.25);
-            col = mix(col, cloudCol, cloudMask * 0.42);
+            vec3 cloudCol = mix(uHorizon * 1.03, uSunColor * 1.06, pow(sunDot, 2.5) * 0.65 + 0.25);
+            col = mix(col, cloudCol, cloudMask * 0.40);
           }
 
-          // Luminous starfield & celestial shimmer at high altitudes (450m -> 1500m+)
+          // Crisp starfield & celestial radiance at high altitudes (450m -> 1500m+)
           if (uStarOpacity > 0.01 && h > 0.08) {
-            vec2 starUv = dir.xz / (h + 0.45) * 92.0;
+            vec2 starUv = dir.xz / (h + 0.45) * 94.0;
             vec2 cell = floor(starUv);
             vec2 local = fract(starUv) - 0.5;
             float rnd = hash21(cell);
-            if (rnd > 0.972) {
+            if (rnd > 0.970) {
               float dist = length(local);
-              float twinkle = 0.68 + 0.32 * sin(uTime * 2.4 + rnd * 120.0);
+              float twinkle = 0.66 + 0.34 * sin(uTime * 2.4 + rnd * 120.0);
               float star = smoothstep(0.24, 0.02, dist) * twinkle * smoothstep(0.08, 0.36, h);
               vec3 starTint = mix(vec3(0.85, 0.92, 1.0), vec3(1.0, 0.92, 0.72), fract(rnd * 17.3));
-              col += starTint * star * uStarOpacity * 1.15;
+              col += starTint * star * uStarOpacity * 1.18;
             }
           }
 
@@ -304,14 +302,14 @@ function ProceduralSkyDome() {
 
   return (
     <mesh ref={meshRef} material={skyMat} renderOrder={-100} frustumCulled={false} name="procedural-sky-dome">
-      <sphereGeometry args={[1050, 32, 20]} />
+      <sphereGeometry args={[1080, 32, 20]} />
     </mesh>
   );
 }
 
 /**
- * Generates a clean, artifact-free procedural PMREM Environment Map (warm ivory sky + sunlit top + azure bounce)
- * so metallic gilded bronze reflects harmonious sky light instead of the old clashing pink-purple HDRI!
+ * Clean Procedural PMREM Environment Map so brushed gilded bronze & honed ivory stone reflect
+ * cohesive sunlit azure sky & warm horizon bounce (ZERO clashing HDRI reflections).
  */
 function ProceduralSkyIBL() {
   const { gl, scene } = useThree();
@@ -334,12 +332,12 @@ function ProceduralSkyIBL() {
         varying vec3 vDir;
         void main() {
           float y = vDir.y;
-          vec3 zenith = vec3(0.28, 0.56, 0.90);
-          vec3 horizon = vec3(0.95, 0.89, 0.77);
-          vec3 ground = vec3(0.46, 0.50, 0.44);
+          vec3 zenith = vec3(0.26, 0.56, 0.90);
+          vec3 horizon = vec3(0.95, 0.90, 0.80);
+          vec3 ground = vec3(0.48, 0.52, 0.46);
           vec3 c = y >= 0.0 ? mix(horizon, zenith, smoothstep(0.0, 0.72, y)) : mix(horizon, ground, smoothstep(0.0, 0.65, -y));
           float sun = pow(max(dot(normalize(vDir), normalize(vec3(0.55, 0.58, -0.60))), 0.0), 14.0);
-          c += vec3(1.0, 0.92, 0.72) * sun * 0.85;
+          c += vec3(1.0, 0.92, 0.72) * sun * 0.82;
           gl_FragColor = vec4(c, 1.0);
         }
       `,
@@ -349,7 +347,7 @@ function ProceduralSkyIBL() {
     const envRT = pmrem.fromScene(envScene, 0.04);
     scene.environment = envRT.texture;
     if ('environmentIntensity' in scene) {
-      (scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity = 0.68;
+      (scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity = 0.72;
     }
 
     return () => {
@@ -365,34 +363,24 @@ function ProceduralSkyIBL() {
 }
 
 /**
- * Multi-Layer Volumetric Billowing Cloud Sea (280 GPU-Instanced soft clouds across 3 altitude strata):
- * - Dynamically tinted every frame by `sharedAtmosphereUniforms.uCloudLit` & `uCloudShade` so clouds
- *   always belong 100% to the current altitude's sky palette!
+ * Pure Procedural Volumetric Ghibli Cumulus Cloud Sea (ONE InstancedMesh Draw Call, ZERO AI Textures!):
+ * - Renders 260 billowing multi-lobe volumetric painterly clouds across 3 altitude strata.
+ * - Dynamically shaded by live `uCloudLit`, `uCloudShade`, `uSunDir`, and distance aerial fog
+ *   so every cloud crown glows warm cream-gold while undersides hold luminous sky-blue volume!
  */
 function VolumetricCloudSea() {
   const qualityTier = useGameStore((s) => s.qualityTier);
-  const c1 = useTexture('/assets/textures/cloud_puff_1.webp');
-  const c2 = useTexture('/assets/textures/cloud_puff_2.webp');
-  const c3 = useTexture('/assets/textures/cloud_puff_3.webp');
+  const meshRef = useRef<THREE.InstancedMesh>(null);
 
-  const mats = useMemo(() => {
-    return [c1, c2, c3].map((tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      return new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        opacity: 0.78,
-        depthWrite: false,
-        color: '#fff9ec',
-        side: THREE.DoubleSide,
-      });
-    });
-  }, [c1, c2, c3]);
+  const { geom, mat, clouds } = useMemo(() => {
+    let s = 8821;
+    const rand = () => {
+      s = (s * 9301 + 49297) % 233280;
+      return s / 233280;
+    };
 
-  useEffect(() => () => mats.forEach((m) => m.dispose()), [mats]);
-
-  const clouds = useMemo(() => {
-    const groups: {
+    const total = 260;
+    const list: {
       baseX: number;
       baseY: number;
       baseZ: number;
@@ -400,120 +388,211 @@ function VolumetricCloudSea() {
       scaleY: number;
       speed: number;
       phase: number;
-      layer: number;
-    }[][] = [[], [], []];
+      seed: number;
+      layerBias: number;
+    }[] = [];
 
-    let s = 8821;
-    const rand = () => {
-      s = (s * 9301 + 49297) % 233280;
-      return s / 233280;
-    };
+    const seedsArr = new Float32Array(total * 2);
 
-    const total = 240;
     for (let i = 0; i < total; i++) {
-      const layer = i % 3;
       const ang = rand() * Math.PI * 2;
-      // 3 sweeping strata: deep cloud sea floor (-35..10m), mid horizon ring (120..520m), and high mythic wisps (550..1520m)
-      const isFloor = i < 110;
-      const isMid = i >= 110 && i < 185;
-      const rad = isFloor ? 48 + rand() * 340 : isMid ? 95 + rand() * 320 : 105 + rand() * 340;
+      const isFloor = i < 120;
+      const isMid = i >= 120 && i < 195;
+      const rad = isFloor ? 45 + rand() * 360 : isMid ? 98 + rand() * 340 : 108 + rand() * 350;
       const baseY = isFloor
-        ? -38 + rand() * 44
+        ? -40 + rand() * 44
         : isMid
-          ? 70 + rand() * 480
-          : 540 + rand() * 980;
-      const sc = (isFloor ? 64 : 52) + rand() * 92;
-      groups[layer].push({
+          ? 70 + rand() * 490
+          : 550 + rand() * 980;
+      const sc = (isFloor ? 68 : 54) + rand() * 98;
+      const seed = rand() * 100.0;
+      const layerBias = isFloor ? 0.22 : isMid ? 0.12 : 0.04;
+      seedsArr[i * 2] = seed;
+      seedsArr[i * 2 + 1] = layerBias;
+      list.push({
         baseX: Math.cos(ang) * rad,
         baseY,
         baseZ: Math.sin(ang) * rad,
-        scaleX: sc * (1.28 + rand() * 0.52),
-        scaleY: sc * (0.58 + rand() * 0.28),
-        speed: 0.28 + rand() * 0.55,
+        scaleX: sc * (1.35 + rand() * 0.55),
+        scaleY: sc * (0.56 + rand() * 0.26),
+        speed: 0.25 + rand() * 0.52,
         phase: rand() * Math.PI * 2,
-        layer,
+        seed,
+        layerBias,
       });
     }
-    return groups;
+
+    const basePlane = new THREE.PlaneGeometry(1, 1);
+    const instGeom = new THREE.InstancedBufferGeometry();
+    instGeom.index = basePlane.index;
+    instGeom.attributes.position = basePlane.attributes.position;
+    instGeom.attributes.uv = basePlane.attributes.uv;
+    instGeom.setAttribute('aCloudMeta', new THREE.InstancedBufferAttribute(seedsArr, 2));
+    basePlane.dispose();
+
+    const cloudMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uCloudLit: sharedAtmosphereUniforms.uCloudLit,
+        uCloudShade: sharedAtmosphereUniforms.uCloudShade,
+        uSunColor: sharedAtmosphereUniforms.uSunColor,
+        uSunDir: sharedAtmosphereUniforms.uSunDir,
+        uFogColor: sharedAtmosphereUniforms.uFogColor,
+        uFogDensity: sharedAtmosphereUniforms.uFogDensity,
+      },
+      vertexShader: `
+        attribute vec2 aCloudMeta;
+        varying vec2 vUv;
+        varying vec2 vMeta;
+        varying float vFogDepth;
+        varying vec3 vWorldDir;
+        void main() {
+          vUv = uv;
+          vMeta = aCloudMeta;
+          vec4 wp = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            wp = instanceMatrix * wp;
+          #endif
+          wp = modelMatrix * wp;
+          vWorldDir = normalize(wp.xyz - cameraPosition);
+          vec4 mv = viewMatrix * wp;
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uCloudLit;
+        uniform vec3 uCloudShade;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+
+        varying vec2 vUv;
+        varying vec2 vMeta;
+        varying float vFogDepth;
+        varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float s = 0.0;
+          float a = 0.55;
+          for (int i = 0; i < 4; i++) {
+            s += a * vnoise(p);
+            p = p * 2.05 + vec2(13.7, 29.1);
+            a *= 0.48;
+          }
+          return s;
+        }
+
+        void main() {
+          vec2 p = vUv * 2.0 - 1.0;
+          // Multi-lobe Ghibli cumulus silhouette (flat soft cloud base + 3 billowing domed tops)
+          float baseEll = length(vec2(p.x * 0.96, (p.y + 0.16) * 1.48));
+          float domeC   = length(vec2((p.x - 0.02) * 1.25, (p.y - 0.18) * 1.42));
+          float domeL   = length(vec2((p.x + 0.42) * 1.55, (p.y - 0.04) * 1.58));
+          float domeR   = length(vec2((p.x - 0.44) * 1.62, (p.y - 0.08) * 1.60));
+          float sdf = min(min(baseEll, domeC), min(domeL, domeR));
+
+          float wisp = fbm(vUv * 4.2 + vec2(vMeta.x, vMeta.x * 0.73));
+          float density = smoothstep(0.98, 0.36, sdf + (wisp - 0.48) * 0.36);
+          // Flat calm underside fade
+          density *= smoothstep(-0.88, -0.35, p.y);
+          if (density < 0.015) discard;
+
+          // Painterly top-lit cumulus volume shading + sun silver-lining rim!
+          float topLit = smoothstep(-0.42, 0.58, p.y + (wisp - 0.5) * 0.28);
+          float sunForward = pow(max(dot(normalize(vWorldDir), normalize(uSunDir)), 0.0), 4.0);
+          vec3 col = mix(uCloudShade, uCloudLit, clamp(topLit - vMeta.y * 0.45, 0.0, 1.0));
+          float rimGlow = smoothstep(0.12, 0.55, density) * smoothstep(0.95, 0.35, density) * topLit;
+          col += uSunColor * (rimGlow * 0.18 + sunForward * 0.22);
+
+          // Gentle distance fade into horizon aerial perspective
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth * 0.52);
+          col = mix(col, uFogColor, clamp(fogFactor * 0.72, 0.0, 0.82));
+          float alpha = density * 0.78 * (1.0 - fogFactor * 0.35);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    return { geom: instGeom, mat: cloudMat, clouds: list };
   }, []);
 
-  const refs = [
-    useRef<THREE.InstancedMesh>(null),
-    useRef<THREE.InstancedMesh>(null),
-    useRef<THREE.InstancedMesh>(null),
-  ];
-  const planeGeom = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
-  useEffect(() => () => planeGeom.dispose(), [planeGeom]);
+  useEffect(() => {
+    return () => {
+      geom.dispose();
+      mat.dispose();
+    };
+  }, [geom, mat]);
 
   const dummy = useMemo(() => new THREE.Object3D(), []);
-  const tmpTint = useMemo(() => new THREE.Color(), []);
 
   useFrame((state) => {
+    const inst = meshRef.current;
+    if (!inst) return;
     const t = state.clock.elapsedTime;
     const camPos = state.camera.position;
     const camQuat = state.camera.quaternion;
     const ratio = qualityTier === 'low' ? 0.5 : 1.0;
+    const count = Math.floor(clouds.length * ratio);
+    inst.count = count;
 
-    for (let gIdx = 0; gIdx < 3; gIdx++) {
-      const mat = mats[gIdx];
-      tmpTint.copy(sharedAtmosphereUniforms.uCloudLit.value).lerp(
-        sharedAtmosphereUniforms.uCloudShade.value,
-        gIdx * 0.18
-      );
-      mat.color.copy(tmpTint);
-
-      const inst = refs[gIdx].current;
-      if (!inst) continue;
-      const items = clouds[gIdx];
-      const count = Math.floor(items.length * ratio);
-      inst.count = count;
-
-      for (let i = 0; i < count; i++) {
-        const c = items[i];
-        // Gentle drifting motion + soft vertical parallax follow for extreme endless heights
-        const driftX = c.baseX + Math.sin(t * 0.045 * c.speed + c.phase) * 18;
-        const driftZ = c.baseZ + Math.cos(t * 0.038 * c.speed + c.phase) * 18;
-        const bobY = c.baseY + Math.sin(t * 0.16 + c.phase) * 2.0;
-
-        // Keep cloud sea below feet even at 1500m endless altitude
-        const floorFollow = c.baseY < 10 ? Math.max(0, camPos.y - 160) * 0.85 : 0;
-        dummy.position.set(driftX, bobY + floorFollow, driftZ);
-        dummy.quaternion.copy(camQuat);
-        dummy.scale.set(c.scaleX, c.scaleY, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-      }
-      inst.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < count; i++) {
+      const c = clouds[i];
+      const driftX = c.baseX + Math.sin(t * 0.042 * c.speed + c.phase) * 18;
+      const driftZ = c.baseZ + Math.cos(t * 0.036 * c.speed + c.phase) * 18;
+      const bobY = c.baseY + Math.sin(t * 0.15 + c.phase) * 1.8;
+      const floorFollow = c.baseY < 10 ? Math.max(0, camPos.y - 160) * 0.85 : 0;
+      dummy.position.set(driftX, bobY + floorFollow, driftZ);
+      dummy.quaternion.copy(camQuat);
+      dummy.scale.set(c.scaleX, c.scaleY, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
     }
+    inst.instanceMatrix.needsUpdate = true;
   });
 
   return (
-    <group name="volumetric-cloud-sea">
-      {mats.map((mat, idx) => (
-        <instancedMesh
-          key={idx}
-          ref={refs[idx]}
-          args={[planeGeom, mat, clouds[idx].length]}
-          frustumCulled={false}
-        />
-      ))}
-    </group>
+    <instancedMesh
+      ref={meshRef}
+      args={[geom, mat, clouds.length]}
+      frustumCulled={false}
+      name="volumetric-cloud-sea"
+    />
   );
 }
 
 /**
- * Subtle Volumetric Sun God-Ray Light Shafts piercing diagonally through the sky islands!
+ * Sun-Aligned Volumetric God-Ray Light Shafts piercing diagonally through the sky islands!
  */
 function CelestialGodRays({ opacityRef }: { opacityRef: React.MutableRefObject<number> }) {
   const groupRef = useRef<THREE.Group>(null);
-  const matRef = useRef<THREE.ShaderMaterial>(null);
+  const upVec = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const targetQuat = useMemo(() => new THREE.Quaternion(), []);
 
   const shafts = useMemo(
     () => [
-      { pos: [-46, 32, -52] as [number, number, number], rTop: 6, rBot: 26, h: 175 },
-      { pos: [54, 48, -38] as [number, number, number], rTop: 8, rBot: 30, h: 190 },
-      { pos: [-22, 60, 48] as [number, number, number], rTop: 5, rBot: 22, h: 165 },
-      { pos: [28, 25, 58] as [number, number, number], rTop: 7, rBot: 26, h: 170 },
+      { pos: [-48, 32, -52] as [number, number, number], rTop: 6, rBot: 26, h: 175 },
+      { pos: [56, 48, -38] as [number, number, number], rTop: 8, rBot: 30, h: 190 },
+      { pos: [-24, 60, 48] as [number, number, number], rTop: 5, rBot: 22, h: 165 },
+      { pos: [30, 25, 58] as [number, number, number], rTop: 7, rBot: 26, h: 170 },
     ],
     []
   );
@@ -548,7 +627,7 @@ function CelestialGodRays({ opacityRef }: { opacityRef: React.MutableRefObject<n
           varying vec3 vNormalV;
           varying vec3 vViewDir;
           void main() {
-            float edgeFade = pow(abs(dot(vNormalV, vViewDir)), 1.65);
+            float edgeFade = pow(abs(dot(vNormalV, vViewDir)), 1.75);
             float verticalFade = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.25, vUv.y);
             float alpha = edgeFade * verticalFade * uOpacity;
             gl_FragColor = vec4(uColor, alpha);
@@ -563,14 +642,16 @@ function CelestialGodRays({ opacityRef }: { opacityRef: React.MutableRefObject<n
   useFrame(() => {
     if (groupRef.current) {
       groupRef.current.position.y = runtimeRef.focusAltitudeY;
+      targetQuat.setFromUnitVectors(upVec, sharedAtmosphereUniforms.uSunDir.value);
+      groupRef.current.quaternion.copy(targetQuat);
     }
     shaderMat.uniforms.uOpacity.value = opacityRef.current;
   });
 
   return (
-    <group ref={groupRef} rotation={[0.32, 0.2, -0.36]} name="celestial-god-rays">
+    <group ref={groupRef} name="celestial-god-rays">
       {shafts.map((s, idx) => (
-        <mesh key={idx} position={s.pos} material={shaderMat} ref={idx === 0 ? (matRef as never) : undefined}>
+        <mesh key={idx} position={s.pos} material={shaderMat}>
           <cylinderGeometry args={[s.rTop, s.rBot, s.h, 12, 1, true]} />
         </mesh>
       ))}
@@ -579,7 +660,7 @@ function CelestialGodRays({ opacityRef }: { opacityRef: React.MutableRefObject<n
 }
 
 /**
- * Floating Celestial Gold Dust & Cloud Wisps drifting gently around the traveler!
+ * Floating Celestial Gold Dust Motes drifting gently around the traveler!
  */
 function FloatingGoldDust() {
   const qualityTier = useGameStore((s) => s.qualityTier);
@@ -587,11 +668,11 @@ function FloatingGoldDust() {
   const count = 90;
 
   const { geom, mat, seeds } = useMemo(() => {
-    const g = new THREE.OctahedronGeometry(0.065, 0);
+    const g = new THREE.OctahedronGeometry(0.06, 0);
     const m = new THREE.MeshBasicMaterial({
       color: '#ffefba',
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.68,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -662,12 +743,12 @@ export function PlayerContactShadows() {
     c.height = 64;
     const ctx = c.getContext('2d')!;
     const grad = ctx.createRadialGradient(32, 32, 5, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(18, 26, 46, 0.62)');
-    grad.addColorStop(0.55, 'rgba(18, 26, 46, 0.24)');
-    grad.addColorStop(1, 'rgba(18, 26, 46, 0.0)');
+    grad.addColorStop(0, 'rgba(20, 30, 54, 0.58)');
+    grad.addColorStop(0.55, 'rgba(20, 30, 54, 0.22)');
+    grad.addColorStop(1, 'rgba(20, 30, 54, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
-    const g = new THREE.PlaneGeometry(1.15, 1.15);
+    const g = new THREE.PlaneGeometry(1.18, 1.18);
     g.rotateX(-Math.PI / 2);
     const m = new THREE.MeshBasicMaterial({
       map: new THREE.CanvasTexture(c),
@@ -697,7 +778,7 @@ export function PlayerContactShadows() {
       const m = runtimeRef.party[i];
       mesh.visible = m.grounded || m.ledgeState === 'mantle';
       if (mesh.visible) {
-        mesh.position.set(m.pos.x, m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET + 0.03, m.pos.z);
+        mesh.position.set(m.pos.x, m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET + 0.025, m.pos.z);
       }
     }
   });
@@ -752,7 +833,6 @@ export function AtmosphereController() {
     const alt = Math.max(0, runtimeRef.focusAltitudeY);
     sharedAtmosphereUniforms.uTime.value = state.clock.elapsedTime;
 
-    // Locate surrounding altitude keyframes
     let k0 = ALT_KEYFRAMES[0];
     let k1 = ALT_KEYFRAMES[ALT_KEYFRAMES.length - 1];
     let t = 0;
@@ -769,7 +849,6 @@ export function AtmosphereController() {
       t = 0;
     }
 
-    // Smoothstep interpolation across altitude eras
     const u = t * t * (3 - 2 * t);
 
     lerpHexInto(sharedAtmosphereUniforms.uSkyZenith.value, k0.skyZenith, k1.skyZenith, u);
@@ -797,14 +876,12 @@ export function AtmosphereController() {
     ).normalize();
     sharedAtmosphereUniforms.uSunDir.value.copy(sunDirTmp);
 
-    // Sync unified Toon-PBR shader uniforms
     v10AtmosphereShaderUniforms.uV10SunDir.value.copy(sunDirTmp);
     v10AtmosphereShaderUniforms.uV10SunColor.value.copy(sharedAtmosphereUniforms.uSunColor.value);
     lerpHexInto(v10AtmosphereShaderUniforms.uV10ShadowTint.value, k0.shadowTint, k1.shadowTint, u);
     v10AtmosphereShaderUniforms.uV10SkyHorizon.value.copy(sharedAtmosphereUniforms.uSkyHorizon.value);
     v10AtmosphereShaderUniforms.uV10RimTint.value.copy(sharedAtmosphereUniforms.uSunColor.value);
 
-    // Keep Three.js background color matched to fog color for seamless fallback
     if (scene.background instanceof THREE.Color) {
       scene.background.copy(sharedAtmosphereUniforms.uFogColor.value);
     }
@@ -845,7 +922,7 @@ export function AtmosphereController() {
 
   return (
     <>
-      <fogExp2 ref={fogRef} attach="fog" args={['#d8e3e6', 0.0021]} />
+      <fogExp2 ref={fogRef} attach="fog" args={['#cde3f0', 0.00185]} />
       <ProceduralSkyDome />
       <ProceduralSkyIBL />
       <ShaderWarmupTrigger />
@@ -856,7 +933,7 @@ export function AtmosphereController() {
         castShadow
         position={[45, 58, -50]}
         intensity={2.55}
-        color="#fff2d2"
+        color="#fff2d4"
         shadow-mapSize={[shadowMapSize, shadowMapSize]}
         shadow-camera-near={5}
         shadow-camera-far={190}
@@ -868,31 +945,31 @@ export function AtmosphereController() {
         shadow-normalBias={0.04}
       />
 
-      {/* Cool Sky-Sea Bounce Rim Fill (opposite sun -> eliminates flat shadow faces!) */}
+      {/* Cool Sky-Sea Bounce Rim Fill (opposite sun -> luminous translucent shadows!) */}
       <directionalLight
         ref={bounceLightRef}
         position={[-40, -18, 46]}
-        intensity={0.62}
-        color="#a8d8ff"
+        intensity={0.65}
+        color="#a2d6ff"
       />
 
       {/* Unified Sky-to-Cloud Bounce Hemisphere */}
-      <hemisphereLight ref={hemiLightRef} args={['#a8d8ff', '#829078', 1.05]} />
+      <hemisphereLight ref={hemiLightRef} args={['#a2d6ff', '#899682', 1.08]} />
 
       <VolumetricCloudSea />
       <CelestialGodRays opacityRef={godRayOpacityRef} />
       <FloatingGoldDust />
       <EpicVistas />
 
-      {/* Selective High-Threshold Bloom (only luminous runes, sun halo & boost rings glow — zero screen haze!) */}
+      {/* Restrained High-Threshold Selective Bloom (only luminous runes, sun halo & summit temple glow!) */}
       {qualityTier === 'ultra' ? (
         <EffectComposer multisampling={0}>
-          <N8AO aoRadius={1.35} intensity={1.35} distanceFalloff={0.8} halfRes />
-          <Bloom mipmapBlur luminanceThreshold={1.12} intensity={0.38} radius={0.62} />
+          <N8AO aoRadius={1.3} intensity={1.25} distanceFalloff={0.8} halfRes />
+          <Bloom mipmapBlur luminanceThreshold={1.18} intensity={0.32} radius={0.56} />
         </EffectComposer>
       ) : qualityTier === 'high' ? (
         <EffectComposer multisampling={0}>
-          <Bloom mipmapBlur luminanceThreshold={1.15} intensity={0.34} radius={0.58} />
+          <Bloom mipmapBlur luminanceThreshold={1.20} intensity={0.28} radius={0.54} />
         </EffectComposer>
       ) : null}
     </>

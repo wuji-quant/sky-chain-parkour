@@ -42,9 +42,9 @@ export function PreloaderScreen() {
   return (
     <div className={`preloader-screen ${isReady ? 'preloader-screen-hidden' : ''}`}>
       <div className="preloader-card">
-        <div className="preloader-eyebrow">SKY CHAIN PARKOUR · V10 CELESTIAL EDITION</div>
+        <div className="preloader-eyebrow">SKY CHAIN PARKOUR · V11 ARCHITECTURAL EDITION</div>
         <div className="preloader-title">云链浮迹</div>
-        <div className="preloader-sub">天工浮岛 · 游龙踏云跑酷 · 多人锁链协同攀登</div>
+        <div className="preloader-sub">天工石构浮岛 · 游龙踏云跑酷 · 多人锁链协同攀登</div>
 
         <div className="preloader-track">
           <div className="preloader-fill" style={{ width: `${displayPct}%` }} />

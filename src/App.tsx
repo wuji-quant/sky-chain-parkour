@@ -192,8 +192,8 @@ export default function App() {
         gl={{
           antialias: qualityTier !== 'low',
           powerPreference: 'high-performance',
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.02,
+          toneMapping: THREE.AgXToneMapping,
+          toneMappingExposure: 1.04,
         }}
       >
         <color attach="background" args={['#d8e3e6']} />

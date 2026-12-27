@@ -16,10 +16,9 @@ import {
   RuinArchProp,
   SnowShrineProp,
   SummitTempleAltarProp,
-  useExtractedGLBMesh,
-  useExtractedV10MultiMesh,
+  useExtractedV11Mesh,
   useScenicMaterialSet,
-  useV10PreparedScene,
+  useV11PreparedScene,
 } from '../components/ScenicModules';
 import { ChunkFoliageEcosystem, FoliageWindTicker } from '../components/FoliageEcosystem';
 
@@ -123,66 +122,21 @@ function useObstacleRegistration(id: string, x: number, y: number, z: number, ra
 }
 
 /**
- * v10 Crisp Multi-Material Blender 4.2.3 Instanced Island Foundations & Carved Ivory Pillars:
- * Replaces legacy melted-clay AI undersides with beveled Zonai/Eastern terraced ivory-and-bronze
- * architecture (`v10_sky_island_base.glb` & `v10_ivory_pillar.glb`) in minimal InstancedMesh draw calls!
+ * v11 Single-Draw-Call Pure bpy + Cycles GPU Baked Instanced Understructures:
+ * Renders floating island bases, carved stepping pillars, twin-arch stone viaduct bridges
+ * (including 31.3m S13), and carved stone beams in 1 InstancedMesh draw call per type!
+ * Every walkable top surface is hard-verified flush at local Y=0.000m (<= 0.005m error).
  */
-function MultiPartInstancedGroup({
-  parts,
-  items,
-  castShadow = false,
-}: {
-  parts: { geom: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[];
-  items: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number }[];
-  castShadow?: boolean;
-}) {
-  const refs = useRef<(THREE.InstancedMesh | null)[]>([]);
-
-  useEffect(() => {
-    if (items.length === 0) return;
-    for (let p = 0; p < parts.length; p++) {
-      const mesh = refs.current[p];
-      if (!mesh) continue;
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i];
-        _dummy.position.set(it.x, it.y, it.z);
-        _dummy.rotation.set(0, it.ry, 0);
-        _dummy.scale.set(it.sx, it.sy, it.sz);
-        _dummy.updateMatrix();
-        mesh.setMatrixAt(i, _dummy.matrix);
-      }
-      mesh.count = items.length;
-      mesh.instanceMatrix.needsUpdate = true;
-    }
-  }, [parts, items]);
-
-  if (items.length === 0) return null;
-  return (
-    <>
-      {parts.map((part, pIdx) => (
-        <instancedMesh
-          key={pIdx}
-          ref={(el) => {
-            refs.current[pIdx] = el;
-          }}
-          args={[part.geom, part.mat, items.length]}
-          castShadow={castShadow}
-          receiveShadow
-          frustumCulled={false}
-        />
-      ))}
-    </>
-  );
-}
-
 function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
-  const v10IslandBase = useExtractedV10MultiMesh('/assets/models/v10_sky_island_base.glb', '#ffebc2', 0.42);
-  const v10Pillar = useExtractedV10MultiMesh('/assets/models/v10_ivory_pillar.glb', '#ffebc2', 0.44);
-  const brokenBridgeMesh = useExtractedGLBMesh('/assets/models/broken_aqueduct_bridge.glb', '#ffebc2', 0.44);
-  const timberBeamMesh = useExtractedGLBMesh('/assets/models/hanging_timber_beam.glb', '#ffdfa0', 0.42);
+  const islandBase = useExtractedV11Mesh('/assets/models/v11_sky_island_base.glb', '#ffedc4', 0.40);
+  const pillarMesh = useExtractedV11Mesh('/assets/models/v11_carved_pillar.glb', '#ffedc4', 0.42);
+  const archBridgeMesh = useExtractedV11Mesh('/assets/models/v11_stone_arch_bridge.glb', '#ffedc4', 0.42);
+  const stoneBeamMesh = useExtractedV11Mesh('/assets/models/v11_carved_stone_beam.glb', '#ffe2a6', 0.40);
 
-  const brokenBridgeRef = useRef<THREE.InstancedMesh>(null);
-  const timberBeamRef = useRef<THREE.InstancedMesh>(null);
+  const islandRef = useRef<THREE.InstancedMesh>(null);
+  const pillarRef = useRef<THREE.InstancedMesh>(null);
+  const archBridgeRef = useRef<THREE.InstancedMesh>(null);
+  const stoneBeamRef = useRef<THREE.InstancedMesh>(null);
 
   const buckets = useMemo(() => {
     interface UnderItem {
@@ -207,32 +161,40 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
         (s.type === 'static' ||
           s.type === 'bounce' ||
           s.type === 'ruin_gauntlet') &&
-        v10IslandBase
+        islandBase
       ) {
-        const sx = (w * 1.03) / Math.max(v10IslandBase.size.x, 0.1);
-        const szScale = (d * 1.03) / Math.max(v10IslandBase.size.z, 0.1);
-        const targetH = Math.max(h * 1.25, Math.min(w, d) * 0.72);
-        const sy = targetH / Math.max(v10IslandBase.size.y, 0.1);
-        islands.push({ x, y: y - 0.34, z, sx, sy, sz: szScale, ry: s.type === 'ruin_gauntlet' ? (s.rotationY ?? 0) : yawJitter });
-      } else if (s.type === 'pillar' && v10Pillar) {
-        const sx = (w * 1.02) / Math.max(v10Pillar.size.x, 0.1);
-        const szScale = (d * 1.02) / Math.max(v10Pillar.size.z, 0.1);
-        const sy = Math.max(h * 0.85, w * 1.6) / Math.max(v10Pillar.size.y, 0.1);
+        const sx = (w * 1.02) / Math.max(islandBase.size.x, 0.1);
+        const szScale = (d * 1.02) / Math.max(islandBase.size.z, 0.1);
+        const targetH = Math.max(h * 1.22, Math.min(w, d) * 0.70);
+        const sy = targetH / Math.max(islandBase.size.y, 0.1);
+        islands.push({
+          x,
+          y: y - 0.34,
+          z,
+          sx,
+          sy,
+          sz: szScale,
+          ry: s.type === 'ruin_gauntlet' ? (s.rotationY ?? 0) : yawJitter,
+        });
+      } else if (s.type === 'pillar' && pillarMesh) {
+        const sx = (w * 1.0) / Math.max(pillarMesh.size.x, 0.1);
+        const szScale = (d * 1.0) / Math.max(pillarMesh.size.z, 0.1);
+        const sy = Math.max(h * 0.85, w * 1.55) / Math.max(pillarMesh.size.y, 0.1);
         pillars.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
-      } else if (s.type === 'broken_bridge' && brokenBridgeMesh) {
-        const sx = (w * 1.03) / Math.max(brokenBridgeMesh.size.x, 0.1);
-        const sy = Math.max(h * 1.65, w * 0.92) / Math.max(brokenBridgeMesh.size.y, 0.1);
-        const szScale = (d * 1.01) / Math.max(brokenBridgeMesh.size.z, 0.1);
+      } else if (s.type === 'broken_bridge' && archBridgeMesh) {
+        const sx = w / Math.max(archBridgeMesh.size.x, 0.1);
+        const sy = Math.max(h * 1.55, w * 0.74) / Math.max(archBridgeMesh.size.y, 0.1);
+        const szScale = d / Math.max(archBridgeMesh.size.z, 0.1);
         brokenBridges.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
-      } else if (s.type === 'narrow_beam' && timberBeamMesh) {
-        const sx = (w * 1.02) / Math.max(timberBeamMesh.size.x, 0.1);
-        const sy = Math.max(h * 1.12, 0.96) / Math.max(timberBeamMesh.size.y, 0.1);
-        const szScale = (d * 1.01) / Math.max(timberBeamMesh.size.z, 0.1);
+      } else if (s.type === 'narrow_beam' && stoneBeamMesh) {
+        const sx = w / Math.max(stoneBeamMesh.size.x, 0.1);
+        const sy = Math.max(h * 1.05, 0.96) / Math.max(stoneBeamMesh.size.y, 0.1);
+        const szScale = d / Math.max(stoneBeamMesh.size.z, 0.1);
         timberBeams.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
       }
     }
     return { islands, pillars, brokenBridges, timberBeams };
-  }, [stages, v10IslandBase, v10Pillar, brokenBridgeMesh, timberBeamMesh]);
+  }, [stages, islandBase, pillarMesh, archBridgeMesh, stoneBeamMesh]);
 
   useEffect(() => {
     const fill = (
@@ -251,27 +213,44 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       mesh.count = items.length;
       mesh.instanceMatrix.needsUpdate = true;
     };
-    fill(brokenBridgeRef.current, buckets.brokenBridges);
-    fill(timberBeamRef.current, buckets.timberBeams);
+    fill(islandRef.current, buckets.islands);
+    fill(pillarRef.current, buckets.pillars);
+    fill(archBridgeRef.current, buckets.brokenBridges);
+    fill(stoneBeamRef.current, buckets.timberBeams);
   }, [buckets]);
 
   return (
     <group name="chunk-instanced-understructures">
-      {v10IslandBase && <MultiPartInstancedGroup parts={v10IslandBase.parts} items={buckets.islands} />}
-      {v10Pillar && <MultiPartInstancedGroup parts={v10Pillar.parts} items={buckets.pillars} castShadow />}
-      {brokenBridgeMesh && buckets.brokenBridges.length > 0 && (
+      {islandBase && buckets.islands.length > 0 && (
         <instancedMesh
-          ref={brokenBridgeRef}
-          args={[brokenBridgeMesh.geom, brokenBridgeMesh.mat, buckets.brokenBridges.length]}
+          ref={islandRef}
+          args={[islandBase.geom, islandBase.mat, buckets.islands.length]}
+          receiveShadow
+          frustumCulled={false}
+        />
+      )}
+      {pillarMesh && buckets.pillars.length > 0 && (
+        <instancedMesh
+          ref={pillarRef}
+          args={[pillarMesh.geom, pillarMesh.mat, buckets.pillars.length]}
           castShadow
           receiveShadow
           frustumCulled={false}
         />
       )}
-      {timberBeamMesh && buckets.timberBeams.length > 0 && (
+      {archBridgeMesh && buckets.brokenBridges.length > 0 && (
         <instancedMesh
-          ref={timberBeamRef}
-          args={[timberBeamMesh.geom, timberBeamMesh.mat, buckets.timberBeams.length]}
+          ref={archBridgeRef}
+          args={[archBridgeMesh.geom, archBridgeMesh.mat, buckets.brokenBridges.length]}
+          castShadow
+          receiveShadow
+          frustumCulled={false}
+        />
+      )}
+      {stoneBeamMesh && buckets.timberBeams.length > 0 && (
+        <instancedMesh
+          ref={stoneBeamRef}
+          args={[stoneBeamMesh.geom, stoneBeamMesh.mat, buckets.timberBeams.length]}
           castShadow
           receiveShadow
           frustumCulled={false}
@@ -308,7 +287,7 @@ function StaticPlatform({
   const archX = x;
   const archZ = z - d * 0.24;
   const archScale = stage.propTag === 'ruin_gate' ? 0.94 : 0.80;
-  // Exact measured pillar span from ancient_sky_torii.glb manifest (left x=-1.745, right x=+1.831, r=0.62)
+  // Exact measured pillar span matching v11_sky_torii_arch.glb & spawnSafety.ts (left x=-1.75, right x=+1.83)
   const pillarLeftX = hasRuinArch ? -1.75 * archScale : -2.05 * archScale;
   const pillarRightX = hasRuinArch ? 1.83 * archScale : 2.05 * archScale;
   const pillarColRadius = hasRuinArch ? 0.56 * archScale : 0.54;
@@ -368,26 +347,15 @@ function StaticPlatform({
             {[-1, 1].map((side) => (
               <mesh
                 key={side}
-                position={[side * (cylRadius * 0.88), 0.08, 0]}
-                castShadow
+                position={[side * (cylRadius * 0.88), -0.02, 0]}
                 receiveShadow
-                material={mats.aqueductStone}
+                material={mats.goldAccent}
               >
-                {/* Low decorative carved aqueduct curb (no blocking wall collider -> 360° silky mantling!) */}
-                <boxGeometry args={[0.24, 0.16, cylRadius * 0.82]} />
+                {/* Flush inlaid bronze trim strips on aqueduct terraces (zero raised lip!) */}
+                <boxGeometry args={[0.14, 0.04, cylRadius * 0.78]} />
               </mesh>
             ))}
           </group>
-        )}
-
-        {stage.zone === 'snowpeak' && !stage.isSummit && (
-          <mesh
-            position={[0, h / 2 + 0.015, 0]}
-            receiveShadow
-            material={mats.snowTop}
-          >
-            <cylinderGeometry args={[cylRadius * 0.82, cylRadius * 0.95, 0.08, 16]} />
-          </mesh>
         )}
       </RigidBody>
 
@@ -695,7 +663,7 @@ function CrumblePlatform({
   const bodyRef = useRef<RapierRigidBody>(null);
   const meshGroupRef = useRef<THREE.Group>(null);
   const warnRingMatRef = useRef<THREE.MeshStandardMaterial>(null);
-  const slabAsset = useExtractedGLBMesh('/assets/models/crumble_rune_slab.glb', '#ffa047', 0.62);
+  const slabAsset = useExtractedV11Mesh('/assets/models/v11_crumble_rune_slab.glb', '#ffbb66', 0.50);
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
   const dropOffsetRef = useRef(0);
@@ -812,7 +780,7 @@ function CrumblePlatform({
   return (
     <group>
       <RigidBody ref={bodyRef} type="kinematicPosition" ccd position={[x, y - h / 2, z]} colliders={false}>
-        {/* Exact circular CylinderCollider matching the flat-top A100 crumble_rune_slab.glb perimeter & >=1.1m thickness! */}
+        {/* Exact circular CylinderCollider matching flat-top v11_crumble_rune_slab.glb perimeter & >=1.1m thickness! */}
         <CylinderCollider args={[Math.max(0.55, h / 2), r]} friction={0.86} restitution={0} />
       </RigidBody>
 
@@ -955,7 +923,7 @@ function DistantLandmarksInstanced({
  * - Animated cyan-gold speed chevrons + directional BoostRampVolume registration.
  */
 function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
-  const slideAsset = useExtractedV10MultiMesh('/assets/models/v10_banked_sky_slide.glb', '#ffe9a8', 0.52);
+  const slideAsset = useExtractedV11Mesh('/assets/models/v11_rune_boost_ramp.glb', '#ffe9a8', 0.46);
   const chevronsRef = useRef<THREE.Group>(null);
   const cfg = stage.boostRamp!;
   const placed = useMemo(() => computeFlushBridgePlacement(cfg.start, cfg.end, 0.06), [cfg.start, cfg.end]);
@@ -997,7 +965,7 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
   });
 
   const modelScale = useMemo<[number, number, number]>(() => {
-    if (!slideAsset) return [cfg.width / 3.8, 1, placed.slopeLen / 3.6];
+    if (!slideAsset) return [cfg.width / 3.9, 1, placed.slopeLen / 3.6];
     return [
       cfg.width / Math.max(slideAsset.size.x, 0.1),
       1.0,
@@ -1014,11 +982,13 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
         restitution={0}
       />
       {slideAsset && (
-        <group scale={modelScale} rotation={[0, Math.PI, 0]}>
-          {slideAsset.parts.map((part, idx) => (
-            <mesh key={idx} geometry={part.geom} material={part.mat} castShadow receiveShadow />
-          ))}
-        </group>
+        <mesh
+          geometry={slideAsset.geom}
+          material={slideAsset.mat}
+          scale={modelScale}
+          castShadow
+          receiveShadow
+        />
       )}
       <group ref={chevronsRef} position={[0, 0.055, 0]}>
         {[0, 1, 2].map((idx) => (
@@ -1057,12 +1027,12 @@ function NonCircularSpanPlatform({ stage }: { stage: LevelStage }) {
 }
 
 /**
- * v8 90-Degree L-Shaped Cantilever Stone Corner Terrace (`cliff_cantilever_stairs.glb`):
+ * v11 90-Degree L-Shaped Cantilever Stone Corner Terrace (`v11_cantilever_stone_stairs.glb`):
  * - Exact 2-wing composite L-shaped CuboidColliders (ZERO invisible corner in empty quadrant!)
  * - Clear glowing corner chevron guide indicates the ±90° turn direction!
  */
 function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
-  const terraceAsset = useExtractedGLBMesh('/assets/models/cliff_cantilever_stairs.glb', '#ffd694', 0.5);
+  const terraceAsset = useExtractedV11Mesh('/assets/models/v11_cantilever_stone_stairs.glb', '#ffe2a6', 0.44);
   const [cx, cy, cz] = stage.position;
   const h = stage.size[1];
   const cfg = stage.cantilever!;
@@ -1131,10 +1101,10 @@ function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
 
 /**
  * v10 Mechanic #1: Banked Curved Sky-Slide (`弧形倾斜云道 / 竞速滑道`)
- * 6 seamlessly overlapping carved ivory-and-bronze banked curved segments (`v10_banked_sky_slide.glb`)!
+ * 6 seamlessly overlapping carved ivory-and-bronze banked curved segments (`v11_rune_boost_ramp.glb`)!
  */
 function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
-  const slideAsset = useExtractedV10MultiMesh('/assets/models/v10_banked_sky_slide.glb', '#ffebc2', 0.48);
+  const slideAsset = useExtractedV11Mesh('/assets/models/v11_rune_boost_ramp.glb', '#ffedc4', 0.44);
   const cfg = stage.skySlide!;
   const chevronsRef = useRef<THREE.Group>(null);
 
@@ -1193,41 +1163,34 @@ function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chu
     ];
   }, [slideAsset, cfg.width]);
 
-  const partRefs = useRef<(THREE.InstancedMesh | null)[]>([]);
+  const instRef = useRef<THREE.InstancedMesh>(null);
   useEffect(() => {
-    if (!slideAsset) return;
-    for (let p = 0; p < slideAsset.parts.length; p++) {
-      const mesh = partRefs.current[p];
-      if (!mesh) continue;
-      for (let i = 0; i < cfg.segments.length; i++) {
-        const seg = cfg.segments[i];
-        _dummy.position.set(seg.center[0], seg.center[1], seg.center[2]);
-        _dummy.quaternion.copy(segmentQuats[i].q);
-        _dummy.scale.set(segScale[0], segScale[1], segScale[2]);
-        _dummy.updateMatrix();
-        mesh.setMatrixAt(i, _dummy.matrix);
-      }
-      mesh.count = cfg.segments.length;
-      mesh.instanceMatrix.needsUpdate = true;
+    const mesh = instRef.current;
+    if (!slideAsset || !mesh) return;
+    for (let i = 0; i < cfg.segments.length; i++) {
+      const seg = cfg.segments[i];
+      _dummy.position.set(seg.center[0], seg.center[1], seg.center[2]);
+      _dummy.quaternion.copy(segmentQuats[i].q);
+      _dummy.scale.set(segScale[0], segScale[1], segScale[2]);
+      _dummy.updateMatrix();
+      mesh.setMatrixAt(i, _dummy.matrix);
     }
+    mesh.count = cfg.segments.length;
+    mesh.instanceMatrix.needsUpdate = true;
   }, [slideAsset, cfg.segments, segmentQuats, segScale]);
 
   return (
     <group name={`sky-slide-${stage.id}`}>
-      {/* Single instanced multi-part visual pass for all 6 curved banked segments (4 draw calls total!) */}
-      {slideAsset &&
-        slideAsset.parts.map((part, pIdx) => (
-          <instancedMesh
-            key={pIdx}
-            ref={(el) => {
-              partRefs.current[pIdx] = el;
-            }}
-            args={[part.geom, part.mat, cfg.segments.length]}
-            castShadow
-            receiveShadow
-            frustumCulled={false}
-          />
-        ))}
+      {/* Single instanced visual pass for all curved banked segments (1 draw call total!) */}
+      {slideAsset && (
+        <instancedMesh
+          ref={instRef}
+          args={[slideAsset.geom, slideAsset.mat, cfg.segments.length]}
+          castShadow
+          receiveShadow
+          frustumCulled={false}
+        />
+      )}
       {cfg.segments.map((seg, idx) => (
         <RigidBody
           key={idx}
@@ -1270,7 +1233,7 @@ function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chu
 
 /**
  * v10 Mechanic #7: Multi-Route Celestial Ruin Gauntlet (`多路径立体古殿复合段`)
- * Wide sanctuary terrace crowned by sculpted Blender `v10_celestial_ruin_arch.glb`:
+ * Wide sanctuary terrace crowned by sculpted pure-bpy `v11_celestial_ruin_arch.glb`:
  * - Center 3.8m walk-through arch
  * - Outer-eave stepped mantle climb ledges (`Y = +1.15m` step -> `Y = +2.65m` eave -> `Y = +4.90m` high roof beam!)
  */
@@ -1281,7 +1244,7 @@ function RuinGauntletPlatform({
   stage: LevelStage;
   mats: MaterialSet;
 }) {
-  const archModel = useV10PreparedScene('/assets/models/v10_celestial_ruin_arch.glb', 'celestial_ruin_arch', '#ffebc2', 0.46);
+  const archModel = useV11PreparedScene('/assets/models/v11_celestial_ruin_arch.glb', 'celestial_ruin_arch', '#ffedc4', 0.44);
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
   const cfg = stage.ruinGauntlet!;
@@ -1300,7 +1263,7 @@ function RuinGauntletPlatform({
         <boxGeometry args={[w + 0.16, 0.12, d + 0.16]} />
       </mesh>
 
-      {/* Monumental Blender 4.2.3 Celestial Ruin Gatehouse (`v10_celestial_ruin_arch.glb`) */}
+      {/* Monumental pure-bpy Cycles-baked Celestial Ruin Gatehouse (`v11_celestial_ruin_arch.glb`) */}
       <primitive object={archModel} />
 
       {/* Exact 1:1 Archway Colliders matched to manifest_v10.json (pillarOffsetX=±2.45, eaveTopY=2.65, highBeamTopY=4.90) */}
@@ -1401,13 +1364,13 @@ export function LevelBuilder() {
       {/* 2-Draw-Call Global Distant Spire Silhouettes */}
       <DistantLandmarksInstanced chunks={chunks} activeChunkIdx={activeChunkIdx} />
 
-      {/* Always-visible 663m Distant Celestial Light Spire */}
-      <mesh position={[summitPos[0], summitPos[1] + 55, summitPos[2]]}>
-        <cylinderGeometry args={[0.7, 2.2, 110, 12, 1, true]} />
+      {/* Always-visible 672m Distant Celestial Light Spire rising cleanly from the Summit Temple crown */}
+      <mesh position={[summitPos[0], summitPos[1] + 64, summitPos[2] - 3.4]}>
+        <cylinderGeometry args={[0.65, 1.85, 110, 12, 1, true]} />
         <meshBasicMaterial
           color="#ffe388"
           transparent
-          opacity={0.14}
+          opacity={0.12}
           side={THREE.DoubleSide}
           depthWrite={false}
         />

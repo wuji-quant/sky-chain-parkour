@@ -24,11 +24,11 @@ export default defineConfig({
           if (id.includes('@dimforge/rapier3d-compat') || id.includes('@react-three/rapier')) {
             return 'vendor-rapier';
           }
-          if (id.includes('postprocessing') || id.includes('@react-three/postprocessing') || id.includes('n8ao')) {
-            return 'vendor-postfx';
-          }
-          if (id.includes('@react-three/drei') || id.includes('@react-three/fiber')) {
+          if (id.includes('@react-three/drei') || id.includes('@react-three/fiber') || id.includes('@react-three/postprocessing')) {
             return 'vendor-r3f';
+          }
+          if (id.includes('postprocessing') || id.includes('n8ao')) {
+            return 'vendor-postfx';
           }
           if (id.includes('node_modules/three')) {
             return 'vendor-three';

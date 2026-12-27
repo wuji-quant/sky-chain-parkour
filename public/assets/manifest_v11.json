@@ -1,0 +1,663 @@
+{
+  "version": "v11",
+  "generator": "Pure Handcrafted bpy Architectural Hard-Surface + Blender 4.2.3 Cycles CUDA (NVIDIA GeForce RTX 4060 Laptop GPU) GPU Ray-Traced Baking + gltf-transform Draco/WebP (ZERO AI Models/Textures)",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "cyclesBackend": "CUDA",
+  "palette": {
+    "ivoryStone": "#DDD1BA",
+    "ivoryHighlight": "#F1E8D5",
+    "gildedBronze": "#C49E52",
+    "oxidizedPatina": "#6B7C65",
+    "jadeFoliage": "#74A65E",
+    "ginkgoGold": "#E0AE44",
+    "alpineIvory": "#DDE1E4"
+  },
+  "textures": [
+    {
+      "file": "/assets/textures/v11_aged_cedar_albedo.webp",
+      "bytes": 9430,
+      "sha256": "9f857dcb0737ce4c0b040a555020be0b82a3e6293db8008c9e524eb55c7b86db"
+    },
+    {
+      "file": "/assets/textures/v11_aged_cedar_ao.webp",
+      "bytes": 10544,
+      "sha256": "595b767a738de654c353cad0b3a16acd4336d4343dfdfb4ca643a0fb014c7ad0"
+    },
+    {
+      "file": "/assets/textures/v11_aged_cedar_normal.webp",
+      "bytes": 19254,
+      "sha256": "256ebb59c008be1d4f10b090d8f9248cdc761f9c272e716797a8a80b4db43010"
+    },
+    {
+      "file": "/assets/textures/v11_aged_cedar_roughness.webp",
+      "bytes": 5584,
+      "sha256": "12463571ecee4a0271702fa41639c99c939af9c9b7d85a0d60bc74ad1a10aa4e"
+    },
+    {
+      "file": "/assets/textures/v11_alpine_ivory_albedo.webp",
+      "bytes": 5966,
+      "sha256": "a92fc4f5dce42d4e49886a891e7863ba004f05c4462f97bad647985b1520fe1a"
+    },
+    {
+      "file": "/assets/textures/v11_alpine_ivory_ao.webp",
+      "bytes": 5588,
+      "sha256": "5d4bf326c05526b8077c8fc1ab2c88114ad7994ea869bd4d662db65febeda48e"
+    },
+    {
+      "file": "/assets/textures/v11_alpine_ivory_normal.webp",
+      "bytes": 8292,
+      "sha256": "6eaa5e697bb3598b27af2d9af3dbb373e75a21619ff20788ed0e2b3082e45268"
+    },
+    {
+      "file": "/assets/textures/v11_alpine_ivory_roughness.webp",
+      "bytes": 3530,
+      "sha256": "4bb814a3c6f037a4a5d2a80846c4eef97b5f8ae9361128d038b22cb7ee780d1a"
+    },
+    {
+      "file": "/assets/textures/v11_autumn_gold_stone_albedo.webp",
+      "bytes": 9220,
+      "sha256": "9efdd9b8c7e385f6cee330628853f0a0f9f84306aec827e0f1f75c8f670169d2"
+    },
+    {
+      "file": "/assets/textures/v11_autumn_gold_stone_ao.webp",
+      "bytes": 7628,
+      "sha256": "b95b1677778de3733a7ac162706d459c366d66056204a4161958249ac6c4dbae"
+    },
+    {
+      "file": "/assets/textures/v11_autumn_gold_stone_normal.webp",
+      "bytes": 11386,
+      "sha256": "4b6b05ec0fcf76744ae4ca71b1bc1e3479f8c3b909f17de26b0b208be67b0d79"
+    },
+    {
+      "file": "/assets/textures/v11_autumn_gold_stone_roughness.webp",
+      "bytes": 3838,
+      "sha256": "e0a4b06af58a4be29456fa04d606f5feba9c8b3901662247a1e3e75f4bccfb85"
+    },
+    {
+      "file": "/assets/textures/v11_celestial_marble_albedo.webp",
+      "bytes": 29418,
+      "sha256": "8692d4ec28c4f357e9a247662e39782b6c15edd4a6805cc6621ae5a3b6e478c8"
+    },
+    {
+      "file": "/assets/textures/v11_celestial_marble_ao.webp",
+      "bytes": 4266,
+      "sha256": "e936c853c21244810b6adf3f557c2777ed5abe23356af24302794eb16cfea891"
+    },
+    {
+      "file": "/assets/textures/v11_celestial_marble_normal.webp",
+      "bytes": 6460,
+      "sha256": "f78dea19376b71f45b07b9c7ff994171cc66c8c9df77ccca5ed9ae4b060a312d"
+    },
+    {
+      "file": "/assets/textures/v11_celestial_marble_roughness.webp",
+      "bytes": 7002,
+      "sha256": "6d1e07d667c691600f2adbf96e7b1d15d6e477e6c2ea5823647289f22a87d80e"
+    },
+    {
+      "file": "/assets/textures/v11_gilded_bronze_albedo.webp",
+      "bytes": 18652,
+      "sha256": "df6ff44d6e3e6085ca116d29591fad37e1f2aae1f89881fb648bd69cec8b3868"
+    },
+    {
+      "file": "/assets/textures/v11_gilded_bronze_ao.webp",
+      "bytes": 10548,
+      "sha256": "a543106c262cc144b4823481fc7781ff01a86da5ca073473f5f2df079f90fc5d"
+    },
+    {
+      "file": "/assets/textures/v11_gilded_bronze_normal.webp",
+      "bytes": 15036,
+      "sha256": "3c78457ceb76fb80ae420dcc6602dff91526b31251f313fb34931e556ee32dc4"
+    },
+    {
+      "file": "/assets/textures/v11_gilded_bronze_roughness.webp",
+      "bytes": 13546,
+      "sha256": "1f19b2df41946250f1553b1f81f3363d5e1a659521303dea0eac6e1720b03bb0"
+    },
+    {
+      "file": "/assets/textures/v11_ivory_stone_albedo.webp",
+      "bytes": 7248,
+      "sha256": "3501fac1ce43bf8eee4825107372d07ab84d052c1aab4635254c2b91c2a99e50"
+    },
+    {
+      "file": "/assets/textures/v11_ivory_stone_ao.webp",
+      "bytes": 7704,
+      "sha256": "7e554452b984ed384b1ce6607946e0d9c650bb59b2c3e6eaa9508b3895aba603"
+    },
+    {
+      "file": "/assets/textures/v11_ivory_stone_normal.webp",
+      "bytes": 12104,
+      "sha256": "506f991ef10b2cfcdc51b223f8b084b3b0828c763f58b646b31bcf0348759568"
+    },
+    {
+      "file": "/assets/textures/v11_ivory_stone_roughness.webp",
+      "bytes": 6670,
+      "sha256": "b1ae48b9a3248d916898f7aeec3ea6fcf7305d8aefb4c1384115f9464775b0de"
+    },
+    {
+      "file": "/assets/textures/v11_jade_meadow_albedo.webp",
+      "bytes": 7658,
+      "sha256": "1c91dc484c48a4222d7d2145aec73261cef8d05df5853d10c82c0fae93e8cf56"
+    },
+    {
+      "file": "/assets/textures/v11_jade_meadow_ao.webp",
+      "bytes": 20318,
+      "sha256": "1ab5df105816d5633450fea0a6610a3af52fb41e70b6e4ff39b627c2a03980c6"
+    },
+    {
+      "file": "/assets/textures/v11_jade_meadow_normal.webp",
+      "bytes": 37966,
+      "sha256": "10168d64ea038c83377ee0a60e30a79e0fb7229bd9ef48d165eba7bf54e57154"
+    },
+    {
+      "file": "/assets/textures/v11_jade_meadow_roughness.webp",
+      "bytes": 7422,
+      "sha256": "0ca4a449c9e2e93830f558ba9ee2f6ba166890f9f7acdc4a514c914881b12f4f"
+    }
+  ],
+  "models": {
+    "v11_sky_island_base": {
+      "file": "/assets/models/v11_sky_island_base.glb",
+      "bytes": 201308,
+      "tris": 2760,
+      "texSize": 1024,
+      "anchorMode": "hang-below",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -0.9955,
+          -1.62,
+          -0.9955
+        ],
+        "max": [
+          0.9955,
+          0,
+          0.9955
+        ],
+        "size": [
+          1.9911,
+          1.62,
+          1.9911
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "9245d098fc273cda91627dc5cca99bf89ed96cbed9cb38a107a5fb8507af4956"
+    },
+    "v11_stone_arch_bridge": {
+      "file": "/assets/models/v11_stone_arch_bridge.glb",
+      "bytes": 239288,
+      "tris": 7992,
+      "texSize": 1024,
+      "anchorMode": "hang-below",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -1.45,
+          -2.15,
+          -4.13
+        ],
+        "max": [
+          1.45,
+          0,
+          4.13
+        ],
+        "size": [
+          2.9,
+          2.15,
+          8.26
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "f16a0083318035cb9baa8d676f3599774e1c3e0ecd5a1b7a7b44824805094e47"
+    },
+    "v11_carved_stone_beam": {
+      "file": "/assets/models/v11_carved_stone_beam.glb",
+      "bytes": 36588,
+      "tris": 1188,
+      "texSize": 512,
+      "anchorMode": "hang-below",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -0.85,
+          -0.99,
+          -3.6
+        ],
+        "max": [
+          0.85,
+          0,
+          3.6
+        ],
+        "size": [
+          1.7,
+          0.99,
+          7.2
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "de0595f9fec015aed086aefd748db3b4a37c238d4999f9063e2d8fe91dcfa67f"
+    },
+    "v11_cantilever_stone_stairs": {
+      "file": "/assets/models/v11_cantilever_stone_stairs.glb",
+      "bytes": 37600,
+      "tris": 1512,
+      "texSize": 512,
+      "anchorMode": "hang-below",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -1.25,
+          -1.49,
+          -2.4
+        ],
+        "max": [
+          1.25,
+          0,
+          2.4
+        ],
+        "size": [
+          2.5,
+          1.49,
+          4.8
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "a91a427ee8a32db4a4d99b87a4aa22470c06687a02d415379075dae920e9e0c5"
+    },
+    "v11_rune_boost_ramp": {
+      "file": "/assets/models/v11_rune_boost_ramp.glb",
+      "bytes": 119392,
+      "tris": 1836,
+      "texSize": 1024,
+      "anchorMode": "hang-below",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -1.95,
+          -0.81,
+          -1.8
+        ],
+        "max": [
+          1.95,
+          0,
+          1.8
+        ],
+        "size": [
+          3.9,
+          0.81,
+          3.6
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "3c06309f692d5f1fbef471edd6db6acf6f8ec6f5654febc81e219684838b7d16"
+    },
+    "v11_carved_pillar": {
+      "file": "/assets/models/v11_carved_pillar.glb",
+      "bytes": 140472,
+      "tris": 1482,
+      "texSize": 1024,
+      "anchorMode": "hang-below",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -0.9948,
+          -3.6,
+          -0.9948
+        ],
+        "max": [
+          0.9948,
+          0,
+          0.9948
+        ],
+        "size": [
+          1.9895,
+          3.6,
+          1.9895
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "87f59f906a430204980213429020a423bf2228bbabab0c5466c498d0036295fd"
+    },
+    "v11_crumble_rune_slab": {
+      "file": "/assets/models/v11_crumble_rune_slab.glb",
+      "bytes": 60648,
+      "tris": 1546,
+      "texSize": 512,
+      "anchorMode": "hang-below",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -1.015,
+          -1.05,
+          -1.015
+        ],
+        "max": [
+          1.015,
+          0,
+          1.015
+        ],
+        "size": [
+          2.03,
+          1.05,
+          2.03
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "c1390b0853adfe3deae6a59d9e96c49bd4431733afb98cc159a44f0a2ceadb5a"
+    },
+    "v11_lotus_bounce_dais": {
+      "file": "/assets/models/v11_lotus_bounce_dais.glb",
+      "bytes": 284460,
+      "tris": 3720,
+      "texSize": 1024,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -1.6,
+          0,
+          -1.6
+        ],
+        "max": [
+          1.6,
+          0.9616,
+          1.6
+        ],
+        "size": [
+          3.2,
+          0.9616,
+          3.2
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "c428a3c5f51ab4f7320d76a08b95874e841157b18c2546e024753ffa6921b6b9"
+    },
+    "v11_checkpoint_shrine": {
+      "file": "/assets/models/v11_checkpoint_shrine.glb",
+      "bytes": 83320,
+      "tris": 2732,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -0.9628,
+          0,
+          -0.874
+        ],
+        "max": [
+          0.9628,
+          3.318,
+          0.874
+        ],
+        "size": [
+          1.9256,
+          3.318,
+          1.748
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "9fc2e5771e232d698b2a023b6a618e280b7fbe6854eb1243d30397dfb33ab0a7"
+    },
+    "v11_sky_torii_arch": {
+      "file": "/assets/models/v11_sky_torii_arch.glb",
+      "bytes": 181340,
+      "tris": 2376,
+      "texSize": 1024,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -3.0844,
+          0,
+          -0.59
+        ],
+        "max": [
+          3.0844,
+          5.356,
+          0.59
+        ],
+        "size": [
+          6.1688,
+          5.356,
+          1.18
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "8248968b2a6c18b0f443ecb6db00fc85121926e7ba4a721f92c60e1dc21053eb"
+    },
+    "v11_aqueduct_arch": {
+      "file": "/assets/models/v11_aqueduct_arch.glb",
+      "bytes": 51444,
+      "tris": 2484,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -2.875,
+          0,
+          -0.58
+        ],
+        "max": [
+          2.875,
+          4.83,
+          0.58
+        ],
+        "size": [
+          5.75,
+          4.83,
+          1.16
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "23ba40108f562faa01421eff902cb326ef5b1c5885f5ec1a84c1b8254b7de5cd"
+    },
+    "v11_alpine_shrine_arch": {
+      "file": "/assets/models/v11_alpine_shrine_arch.glb",
+      "bytes": 55032,
+      "tris": 1856,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -3.1324,
+          0,
+          -0.71
+        ],
+        "max": [
+          3.1324,
+          5.555,
+          0.71
+        ],
+        "size": [
+          6.2648,
+          5.555,
+          1.42
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "e05922d0f8f225b28a2641eb282001e8c27c071ccd252800ee1769cb0e01cca1"
+    },
+    "v11_celestial_ruin_arch": {
+      "file": "/assets/models/v11_celestial_ruin_arch.glb",
+      "bytes": 152760,
+      "tris": 2808,
+      "texSize": 1024,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -4.28,
+          0,
+          -0.96
+        ],
+        "max": [
+          4.28,
+          4.9,
+          0.96
+        ],
+        "size": [
+          8.56,
+          4.9,
+          1.92
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "b75d4ea7449ce5736c8f8024b77b48a280d4db438093dffa80ce1a95ed0bc6a1"
+    },
+    "v11_summit_sky_temple": {
+      "file": "/assets/models/v11_summit_sky_temple.glb",
+      "bytes": 220072,
+      "tris": 8196,
+      "texSize": 1024,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": true,
+      "bbox": {
+        "min": [
+          -4.45,
+          0,
+          -2.425
+        ],
+        "max": [
+          4.45,
+          10.54,
+          2.425
+        ],
+        "size": [
+          8.9,
+          10.54,
+          4.85
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "6e5affb8110e8a7e5ac9fd62aa6b5ff599583242f016dfd14ac1c42122b9dd25"
+    },
+    "v11_sky_tree_jade": {
+      "file": "/assets/models/v11_sky_tree_jade.glb",
+      "bytes": 97900,
+      "tris": 1212,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -2.3868,
+          0,
+          -1.7988
+        ],
+        "max": [
+          2.387,
+          5.2796,
+          2.0066
+        ],
+        "size": [
+          4.7738,
+          5.2796,
+          3.8054
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "c18ab6a4ca55eb3a4e09ae9ff7a25ae058105125b3cc1802e4247dc0ce3454b1"
+    },
+    "v11_sky_tree_ginkgo": {
+      "file": "/assets/models/v11_sky_tree_ginkgo.glb",
+      "bytes": 96912,
+      "tris": 1212,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -2.6119,
+          0,
+          -1.8635
+        ],
+        "max": [
+          2.5977,
+          4.9882,
+          1.6801
+        ],
+        "size": [
+          5.2096,
+          4.9882,
+          3.5436
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "c399a8d9cc9e6cb18660033c07f56965bab1fc2250dd8e9b140d2043decb419c"
+    },
+    "v11_sky_tree_alpine": {
+      "file": "/assets/models/v11_sky_tree_alpine.glb",
+      "bytes": 87864,
+      "tris": 956,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -2.0274,
+          0,
+          -1.5802
+        ],
+        "max": [
+          2.2708,
+          5.515,
+          1.5294
+        ],
+        "size": [
+          4.2982,
+          5.515,
+          3.1096
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "3caab77aab5732508fb93d94747972ccd920fd074438ff997d90f118d4a19340"
+    },
+    "v11_sky_bush": {
+      "file": "/assets/models/v11_sky_bush.glb",
+      "bytes": 70512,
+      "tris": 560,
+      "texSize": 512,
+      "anchorMode": "sit-on-top",
+      "hasEmissive": false,
+      "bbox": {
+        "min": [
+          -0.7775,
+          0,
+          -0.7653
+        ],
+        "max": [
+          0.8704,
+          0.834,
+          0.7928
+        ],
+        "size": [
+          1.648,
+          0.834,
+          1.5581
+        ]
+      },
+      "draco": true,
+      "webp": true,
+      "sha256": "d43ef35d6d926cbeced1a6f835d7e996531e8e507f3692f4b23c2fee1adb094f"
+    }
+  }
+}

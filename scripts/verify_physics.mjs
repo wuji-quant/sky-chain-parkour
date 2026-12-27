@@ -38,9 +38,10 @@ console.log(
   `Boost Ramp Single-Jump Reach (1.36x run +2.30 vy): dy=2.40m -> ${reachBoost.maxHorizDist.toFixed(2)}m (peak ${reachBoost.peakY.toFixed(2)}m, reachable=${reachBoost.reachable})`
 );
 console.log(
-  `Single-Jump Air Steering Authority (AIR_ACCEL=${PHYSICS.AIR_ACCEL}, AIR_TURN_ACCEL=${PHYSICS.AIR_TURN_ACCEL}): ` +
+  `Single-Jump Air Steering Authority (AIR_ACCEL=${PHYSICS.AIR_ACCEL}, AIR_TURN_ACCEL=${PHYSICS.AIR_TURN_ACCEL}, AIR_DECEL=${PHYSICS.AIR_DECEL}, GROUND_DECEL=${PHYSICS.GROUND_DECEL}): ` +
     `90° carve -> lateral=${airTurn90.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn90.finalAlignedSpeed.toFixed(2)} m/s | ` +
-    `135° whip -> lateral=${airTurn135.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn135.finalAlignedSpeed.toFixed(2)} m/s`
+    `135° whip -> lateral=${airTurn135.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn135.finalAlignedSpeed.toFixed(2)} m/s | ` +
+    `groundStopDist=${((PHYSICS.RUN_SPEED * PHYSICS.RUN_SPEED) / (2 * PHYSICS.GROUND_DECEL)).toFixed(2)}m`
 );
 
 // 5-Hop Continuous Bunny-Hop Momentum & Height Consistency Benchmark
@@ -87,11 +88,15 @@ if (!reachBoost.reachable || reachBoost.maxHorizDist < 7.5 || reachBoost.peakY <
 if ('DOUBLE_JUMP_VELOCITY' in PHYSICS) {
   failures.push('DOUBLE_JUMP_VELOCITY must be removed (pure single jump enforced)!');
 }
-if (airTurn90.lateralDisplacement < 5.2 || airTurn90.finalAlignedSpeed < PHYSICS.RUN_SPEED * 0.98) {
+if (airTurn90.lateralDisplacement < 5.6 || airTurn90.finalAlignedSpeed < PHYSICS.RUN_SPEED * 0.98) {
   failures.push(`Single-jump 90° lateral air steering too weak: lat=${airTurn90.lateralDisplacement.toFixed(2)}m, spd=${airTurn90.finalAlignedSpeed.toFixed(2)}`);
 }
-if (airTurn135.lateralDisplacement < 3.4 || airTurn135.finalAlignedSpeed < PHYSICS.RUN_SPEED * 0.95) {
+if (airTurn135.lateralDisplacement < 4.0 || airTurn135.finalAlignedSpeed < PHYSICS.RUN_SPEED * 0.95) {
   failures.push(`Single-jump 135° air whip too weak: lat=${airTurn135.lateralDisplacement.toFixed(2)}m, spd=${airTurn135.finalAlignedSpeed.toFixed(2)}`);
+}
+const groundStopDist = (PHYSICS.RUN_SPEED * PHYSICS.RUN_SPEED) / (2 * PHYSICS.GROUND_DECEL);
+if (groundStopDist > 0.52) {
+  failures.push(`Compact-pad landing brake too slippery: stopDist=${groundStopDist.toFixed(2)}m > 0.52m`);
 }
 if (bhop.minMomentumRetention < 0.96) {
   failures.push(`Bunny-hop horizontal retention too low: ${(bhop.minMomentumRetention * 100).toFixed(1)}% < 96%`);

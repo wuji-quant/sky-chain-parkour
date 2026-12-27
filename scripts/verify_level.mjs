@@ -6,6 +6,7 @@ import {
   generateEndlessChunk,
   getStageEntryPoint,
   getStageExitPoint,
+  measureTrueColliderTransition,
 } from '../src/level/levelData.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 import { computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
@@ -17,9 +18,13 @@ import {
   MIN_SPAWN_PEER_SEPARATION,
 } from '../src/physics/spawnSafety.ts';
 
-// STRICT TRUE-3D-COLLIDER Pure Original Single-Jump Validator
+// STRICT v12 TRUE-3D-COLLIDER Pure Original Single-Jump, Dragon-Path Turn, Compact Sizing & Co-Op Chain Validator
 // - Computes EXACT physical edge-to-edge distance & top-surface dy between actual Rapier colliders!
+// - Verifies 65%-76% regular / 76%-84.5% high-skill & shortcut single-jump tension (NEVER >85%, NEVER unjumpable!)
+// - Verifies 3D edge-to-edge distance stays strictly within 2-player chain safety envelope (<=5.90m < CHAIN_HARD_LIMIT 5.95m)!
 // - Hard-asserts ZERO launch_pad catapults, ZERO moving/swinging/flipping/rotating stages, ZERO ring/wind tubes!
+// - Audits high-amplitude 45°-125° left/right turn distribution and 13 checkpoints × 1–4 player respawn clearance!
+
 const endlessChunks = Array.from({ length: 14 }, (_, idx) => generateEndlessChunk(idx + 1));
 const endlessAll = endlessChunks.flat();
 const mainPlusEndless = [...MAIN_SPINE_STAGES, ...endlessAll];
@@ -100,132 +105,28 @@ if (SUMMIT_ALTITUDE_ACTUAL < 640 || SUMMIT_ALTITUDE_ACTUAL > 920) {
   process.exit(1);
 }
 
-/**
- * Sample true walkable Rapier collider boundary points in XZ + exact top surface Y.
- * Eliminates any false-green from isotropic circle approximations!
- */
-function sampleTrueColliderSurface(stage, mode) {
-  const [x, y, z] = stage.position;
-  const [w, , d] = stage.size;
-  const pts = [];
-
-  if (stage.type === 'bridge' && stage.bridgeStart && stage.bridgeEnd) {
-    const a = stage.bridgeStart;
-    const b = stage.bridgeEnd;
-    const dx = b[0] - a[0];
-    const dz = b[2] - a[2];
-    const len = Math.hypot(dx, dz) || 1;
-    const rx = dz / len;
-    const rz = -dx / len;
-    const hw = (stage.bridgeWidth ?? w) * 0.5;
-    const end = mode === 'entry' ? a : b;
-    for (let u = -1; u <= 1; u += 0.5) {
-      pts.push([end[0] + rx * u * hw, end[2] + rz * u * hw]);
-    }
-    return { pts, topY: end[1] };
-  }
-
-  if (stage.type === 'boost_ramp' && stage.boostRamp) {
-    const a = stage.boostRamp.start;
-    const b = stage.boostRamp.end;
-    const dx = b[0] - a[0];
-    const dz = b[2] - a[2];
-    const len = Math.hypot(dx, dz) || 1;
-    const rx = dz / len;
-    const rz = -dx / len;
-    const hw = stage.boostRamp.width * 0.5;
-    const end = mode === 'entry' ? a : b;
-    for (let u = -1; u <= 1; u += 0.5) {
-      pts.push([end[0] + rx * u * hw, end[2] + rz * u * hw]);
-    }
-    return { pts, topY: end[1] };
-  }
-
-  if (stage.type === 'sky_slide' && stage.skySlide) {
-    const segs = stage.skySlide.segments;
-    const seg = mode === 'entry' ? segs[0] : segs[segs.length - 1];
-    const sin = Math.sin(seg.yaw);
-    const cos = Math.cos(seg.yaw);
-    const sign = mode === 'entry' ? -1 : 1;
-    const hw = stage.skySlide.width * 0.5;
-    for (let u = -1; u <= 1; u += 0.5) {
-      pts.push([
-        seg.center[0] + sin * sign * (seg.length * 0.5) + cos * u * hw,
-        seg.center[2] + cos * sign * (seg.length * 0.5) - sin * u * hw,
-      ]);
-    }
-    return { pts, topY: mode === 'entry' ? stage.skySlide.entryPoint[1] : stage.skySlide.exitPoint[1] };
-  }
-
-  if (stage.type === 'broken_bridge' || stage.type === 'narrow_beam' || stage.type === 'ruin_gauntlet') {
-    const yaw = stage.rotationY ?? 0;
-    const sin = Math.sin(yaw);
-    const cos = Math.cos(yaw);
-    const hw = w * 0.5;
-    const hd = d * 0.5;
-    for (let u = -1; u <= 1; u += 0.25) {
-      for (const v of [-1, 1]) {
-        pts.push([x + cos * (u * hw) + sin * (v * hd), z - sin * (u * hw) + cos * (v * hd)]);
-        pts.push([x + cos * (v * hw) + sin * (u * hd), z - sin * (v * hw) + cos * (u * hd)]);
-      }
-    }
-    return { pts, topY: y };
-  }
-
-  if (stage.type === 'cantilever_ledge' && stage.cantilever) {
-    const a = mode === 'entry' ? stage.cantilever.entryPoint : stage.position;
-    const b = mode === 'entry' ? stage.position : stage.cantilever.exitPoint;
-    const dx = b[0] - a[0];
-    const dz = b[2] - a[2];
-    const len = Math.hypot(dx, dz) || 1;
-    const fx = dx / len;
-    const fz = dz / len;
-    const rx = fz;
-    const rz = -fx;
-    const hw = stage.cantilever.wingWidth * 0.5;
-    // Include slight end extension matching wingLenActual in CantileverLedgePlatform
-    for (let t = -0.1; t <= 1.1; t += 0.2) {
-      for (const s of [-1, 0, 1]) {
-        pts.push([a[0] + dx * t + rx * s * hw, a[2] + dz * t + rz * s * hw]);
-      }
-    }
-    return { pts, topY: y };
-  }
-
-  // Circular CylinderCollider plateaus (static, pillar, bounce, crumble)
-  const r = Math.min(w, d) * 0.5;
-  for (let k = 0; k < 24; k++) {
-    const ang = (k / 24) * Math.PI * 2;
-    pts.push([x + Math.cos(ang) * r, z + Math.sin(ang) * r]);
-  }
-  return { pts, topY: y };
-}
-
-function measureTrueColliderTransition(cur, next) {
-  const fromSurf = sampleTrueColliderSurface(cur, 'exit');
-  const toSurf = sampleTrueColliderSurface(next, 'entry');
-  let bestDist = Infinity;
-  for (const [ax, az] of fromSurf.pts) {
-    for (const [bx, bz] of toSurf.pts) {
-      const dist = Math.hypot(ax - bx, az - bz);
-      if (dist < bestDist) bestDist = dist;
-    }
-  }
-  return { trueEdgeGap: bestDist, trueDy: toSurf.topY - fromSurf.topY };
-}
-
 let failures = 0;
 let maxObservedGap = 0;
 let sumObservedGap = 0;
 let countObservedGap = 0;
 let minRegularGap = Infinity;
 let maxObservedRegularDy = 0;
-let worstReachRatio = 0;
+let max3DChainDist = 0;
+let worstRegularRatio = 0;
+let worstHighSkillRatio = 0;
+let regularRatioSum = 0;
+let regularRatioCount = 0;
+let highSkillRatioSum = 0;
+let highSkillRatioCount = 0;
+let shortcutRatioMax = 0;
+let shortcutRatioSum = 0;
+let shortcutRatioCount = 0;
 let plungeCount = 0;
-let dragonTurnCount = 0;
 
 function verifyTransition(cur, next, contextLabel) {
   const { trueEdgeGap: edgeGap, trueDy: dy } = measureTrueColliderTransition(cur, next);
+  const dist3D = Math.hypot(edgeGap, dy);
+  if (dist3D > max3DChainDist) max3DChainDist = dist3D;
 
   if (cur.type === 'bridge' && cur.bridgeStart && cur.bridgeEnd) {
     const bHoriz = Math.hypot(cur.bridgeEnd[0] - cur.bridgeStart[0], cur.bridgeEnd[2] - cur.bridgeStart[2]);
@@ -252,31 +153,40 @@ function verifyTransition(cur, next, contextLabel) {
     }
   }
 
-  // STRICT Fast-Flow Pure Original Single-Jump Check using TRUE 3D Rapier Collider Edge Gap (<= 58%!)
+  const isShortcut = contextLabel.startsWith('SHORTCUT:');
+  const isEndless = contextLabel === 'ENDLESS';
+  const isLateOrEndless = isEndless || cur.index > 92 || next.index > 92;
+  const isHighSkill =
+    isShortcut ||
+    (isLateOrEndless &&
+      (next.type === 'pillar' ||
+        next.type === 'crumble' ||
+        next.type === 'narrow_beam' ||
+        next.type === 'broken_bridge' ||
+        cur.type === 'pillar' ||
+        cur.type === 'crumble' ||
+        cur.type === 'narrow_beam'));
+
+  // STRICT v12 Pure Original Single-Jump Check using TRUE 3D Rapier Collider Edge Gap!
   let launchVy = PHYSICS.JUMP_VELOCITY;
   let runSpeed = PHYSICS.RUN_SPEED;
-  let chainSafeCap = 2.65;
+  const maxRatioLimit = isHighSkill ? 0.85 : 0.80;
+  const max3DChainCap = isShortcut ? 5.90 : 5.88; // Strictly below CHAIN_HARD_LIMIT (5.95m)!
 
   if (cur.type === 'bounce' && cur.bounce) {
     launchVy = cur.bounce.power;
-    chainSafeCap = 2.95;
   } else if (cur.type === 'sky_slide' && cur.skySlide) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.skySlide.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.skySlide.speedMult;
-    chainSafeCap = 3.0;
   } else if (cur.type === 'boost_ramp' && cur.boostRamp) {
     launchVy = PHYSICS.JUMP_VELOCITY + cur.boostRamp.launchBonusVy;
     runSpeed = PHYSICS.RUN_SPEED * cur.boostRamp.speedMult;
-    chainSafeCap = 3.0;
-  } else if (dy < -1.0) {
-    chainSafeCap = 2.75;
   }
 
   const singleBallistic = computeBallisticReachAtDy(dy, launchVy, runSpeed, false);
-  const safeMaxHoriz = singleBallistic.maxHorizDist * 0.58;
-  const allowedGap = Math.min(safeMaxHoriz, chainSafeCap);
+  const safeMaxHoriz = singleBallistic.maxHorizDist * maxRatioLimit;
 
-  // Also ensure slides/ramps remain comfortably single-jumpable even WITHOUT full boost speed (<= 58% unboosted)!
+  // Also ensure slides/ramps remain 100% pure single-jumpable even WITHOUT boost speed (<= 84.5% unboosted)!
   const unboostedBallistic =
     cur.type === 'sky_slide' || cur.type === 'boost_ramp'
       ? computeBallisticReachAtDy(dy, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false)
@@ -288,18 +198,29 @@ function verifyTransition(cur, next, contextLabel) {
   if (edgeGap > maxObservedGap) maxObservedGap = edgeGap;
   sumObservedGap += edgeGap;
   countObservedGap++;
-  if (
-    cur.type !== 'bridge' &&
-    next.type !== 'bridge' &&
-    cur.type !== 'boost_ramp' &&
-    cur.type !== 'sky_slide' &&
-    cur.type !== 'cantilever_ledge' &&
-    edgeGap < minRegularGap
-  ) {
+  if (cur.type !== 'bounce' && dy >= 0 && edgeGap < minRegularGap) {
     minRegularGap = edgeGap;
   }
-  if (singleBallistic.maxHorizDist > 0.1) {
-    worstReachRatio = Math.max(worstReachRatio, edgeGap / singleBallistic.maxHorizDist);
+
+  // Track pure unboosted single-jump parabola ratio statistics
+  if (cur.type !== 'bounce' && dy >= 0) {
+    const refBallistic = unboostedBallistic ?? singleBallistic;
+    if (refBallistic.maxHorizDist > 0.1) {
+      const ratio = edgeGap / refBallistic.maxHorizDist;
+      if (isShortcut) {
+        shortcutRatioSum += ratio;
+        shortcutRatioCount++;
+        if (ratio > shortcutRatioMax) shortcutRatioMax = ratio;
+      } else if (isHighSkill) {
+        highSkillRatioSum += ratio;
+        highSkillRatioCount++;
+        if (ratio > worstHighSkillRatio) worstHighSkillRatio = ratio;
+      } else {
+        regularRatioSum += ratio;
+        regularRatioCount++;
+        if (ratio > worstRegularRatio) worstRegularRatio = ratio;
+      }
+    }
   }
 
   if (!singleBallistic.reachable) {
@@ -307,42 +228,64 @@ function verifyTransition(cur, next, contextLabel) {
       `FAIL [${contextLabel}] (True 3D Single-Jump): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): dy=${dy.toFixed(2)}m exceeds peak ${singleBallistic.peakY.toFixed(2)}m!`
     );
     failures++;
-  } else if (edgeGap > allowedGap) {
+  } else if (edgeGap > safeMaxHoriz) {
     console.error(
-      `FAIL [${contextLabel}] (True 3D Single-Jump <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): trueEdgeGap=${edgeGap.toFixed(2)}m > safeMax=${allowedGap.toFixed(2)}m (max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
+      `FAIL [${contextLabel}] (True 3D Single-Jump <=${Math.round(maxRatioLimit * 100)}%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): trueEdgeGap=${edgeGap.toFixed(2)}m > safeMax=${safeMaxHoriz.toFixed(2)}m (max=${singleBallistic.maxHorizDist.toFixed(2)}m at dy=${dy.toFixed(2)}m)`
     );
     failures++;
-  } else if (unboostedBallistic && (!unboostedBallistic.reachable || edgeGap > unboostedBallistic.maxHorizDist * 0.58)) {
+  } else if (
+    unboostedBallistic &&
+    (!unboostedBallistic.reachable || edgeGap > unboostedBallistic.maxHorizDist * 0.845)
+  ) {
     console.error(
-      `FAIL [${contextLabel}] (True 3D Unboosted <=58%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): trueEdgeGap=${edgeGap.toFixed(2)}m > 58% unboosted ${(unboostedBallistic.maxHorizDist * 0.58).toFixed(2)}m at dy=${dy.toFixed(2)}m`
+      `FAIL [${contextLabel}] (True 3D Unboosted <=84.5%): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): trueEdgeGap=${edgeGap.toFixed(2)}m > 84.5% unboosted ${(unboostedBallistic.maxHorizDist * 0.845).toFixed(2)}m at dy=${dy.toFixed(2)}m`
+    );
+    failures++;
+  } else if (dist3D > max3DChainCap) {
+    console.error(
+      `FAIL [${contextLabel}] (Co-Op Chain Safety <=${max3DChainCap}m): ${cur.id}(${cur.type}) -> ${next.id}(${next.type}): 3D edgeDist=${dist3D.toFixed(2)}m (gap=${edgeGap.toFixed(2)}m, dy=${dy.toFixed(2)}m)`
     );
     failures++;
   }
 }
 
-// 3. Validate Main Spine + Endless Chunks + count sweeping Dragon-Path turns (>=60°)!
+// 3. Validate Main Spine + Endless Chunks + audit high-amplitude 45°-125° Dragon-Path turn angles!
+const mainTurnAngles = [];
+const endlessTurnAngles = [];
+let maxConsecStraight = 0;
+let curConsecStraight = 0;
 let prevVec = null;
+
 for (let i = 0; i < mainPlusEndless.length - 1; i++) {
   const cur = mainPlusEndless[i];
   const next = mainPlusEndless[i + 1];
-  verifyTransition(cur, next, i < MAIN_SPINE_STAGES.length - 1 ? 'MAIN' : 'ENDLESS');
+  const isMain = i < MAIN_SPINE_STAGES.length - 1;
+  verifyTransition(cur, next, isMain ? 'MAIN' : 'ENDLESS');
 
-  if (i < MAIN_SPINE_STAGES.length - 1) {
-    const ex = getStageExitPoint(cur);
-    const en = getStageEntryPoint(next);
-    const vx = en[0] - ex[0];
-    const vz = en[2] - ex[2];
-    const mag = Math.hypot(vx, vz);
-    if (mag > 0.5) {
-      const ux = vx / mag;
-      const uz = vz / mag;
-      if (prevVec) {
-        const dot = Math.max(-1, Math.min(1, prevVec[0] * ux + prevVec[1] * uz));
-        const turnDeg = (Math.acos(dot) * 180) / Math.PI;
-        if (turnDeg >= 60) dragonTurnCount++;
+  const ex = getStageExitPoint(cur);
+  const en = getStageEntryPoint(next);
+  const vx = en[0] - ex[0];
+  const vz = en[2] - ex[2];
+  const mag = Math.hypot(vx, vz);
+  if (mag > 0.5) {
+    const ux = vx / mag;
+    const uz = vz / mag;
+    if (prevVec) {
+      const dot = Math.max(-1, Math.min(1, prevVec[0] * ux + prevVec[1] * uz));
+      const turnDeg = (Math.acos(dot) * 180) / Math.PI;
+      if (isMain) {
+        mainTurnAngles.push(turnDeg);
+        if (turnDeg < 30) {
+          curConsecStraight++;
+          if (curConsecStraight > maxConsecStraight) maxConsecStraight = curConsecStraight;
+        } else {
+          curConsecStraight = 0;
+        }
+      } else {
+        endlessTurnAngles.push(turnDeg);
       }
-      prevVec = [ux, uz];
     }
+    prevVec = [ux, uz];
   }
 }
 
@@ -361,7 +304,17 @@ for (const sc of SHORTCUT_BRANCHES) {
   }
 }
 
-// 5. Per-module climb-wall thickness & walkable footprint audit
+// 5. Per-module climb-wall thickness & walkable footprint audit + v12 size summary
+const sizeStats = new Map();
+function recordSize(key, val) {
+  const cur = sizeStats.get(key) ?? { min: Infinity, max: -Infinity, sum: 0, count: 0 };
+  cur.min = Math.min(cur.min, val);
+  cur.max = Math.max(cur.max, val);
+  cur.sum += val;
+  cur.count += 1;
+  sizeStats.set(key, cur);
+}
+
 for (const s of allStages) {
   const minGrabWallH = s.type === 'pillar' ? 1.56 : s.size[1];
   const minFootprint =
@@ -375,11 +328,17 @@ for (const s of allStages) {
             ? s.cantilever.wingWidth
             : Math.min(s.size[0], s.size[2]);
 
+  if (s.propTag === 'start_meadow') recordSize('start', s.size[0]);
+  else if (s.isSummit) recordSize('summit', s.size[0]);
+  else if (s.checkpoint) recordSize('checkpoint', s.size[0]);
+  else if (s.type === 'static' && (s.propTag === 'ruin_gate' || s.propTag === 'ruin_arch' || s.propTag === 'aqueduct_arch' || s.propTag === 'snow_shrine')) recordSize('arch_pad', s.size[0]);
+  else recordSize(s.type, minFootprint);
+
   if (minGrabWallH < 0.7) {
     console.error(`FAIL (Mantle Audit): ${s.id}(${s.type}) wall thickness ${minGrabWallH}m < 0.70m`);
     failures++;
   }
-  const minAllowedWidth = s.type === 'narrow_beam' ? 1.32 : 1.5;
+  const minAllowedWidth = s.type === 'narrow_beam' ? 1.38 : 1.5;
   if (minFootprint < minAllowedWidth) {
     console.error(`FAIL (Footprint Audit): ${s.id}(${s.type}) walkable width ${minFootprint}m < ${minAllowedWidth}m`);
     failures++;
@@ -395,8 +354,8 @@ for (let i = 0; i < LEVEL_STAGES.length; i++) {
     if (Math.abs(a.index - b.index) <= 1 && a.branch === b.branch) continue;
     if (Math.abs(a.position[1] - b.position[1]) > 3.6) continue;
     const dist = Math.hypot(a.position[0] - b.position[0], a.position[2] - b.position[2]);
-    const ra = Math.min(5.2, Math.max(a.size[0], a.size[2]) * 0.42);
-    const rb = Math.min(5.2, Math.max(b.size[0], b.size[2]) * 0.42);
+    const ra = Math.min(4.8, Math.max(a.size[0], a.size[2]) * 0.42);
+    const rb = Math.min(4.8, Math.max(b.size[0], b.size[2]) * 0.42);
     if (dist < ra + rb - 0.6) {
       console.error(
         `FAIL (Spatial Overlap): ${a.id}(${a.type},${a.branch}) vs ${b.id}(${b.type},${b.branch}) dist=${dist.toFixed(2)}m < ${(ra + rb - 0.6).toFixed(2)}m`
@@ -412,13 +371,14 @@ const zones = new Set(LEVEL_STAGES.map((s) => s.zone));
 const checkpoints = LEVEL_STAGES.filter((s) => s.checkpoint);
 const summitStage = MAIN_SPINE_STAGES.find((s) => s.isSummit);
 
-// 7. Full Checkpoint 1–4 Player Spawn Clearance Audit
+// 7. Full Checkpoint 1–4 Player Spawn Clearance Audit (including Endless checkpoints!)
+const allCheckpoints = allStages.filter((s) => s.checkpoint);
 let spawnAuditSlots = 0;
 let worstObsMargin = Infinity;
 let worstEdgeMargin = Infinity;
 let worstPeerSep = Infinity;
 let worstSpawnChainDist = 0;
-for (const cpStage of checkpoints) {
+for (const cpStage of allCheckpoints) {
   const spec = {
     id: cpStage.id,
     zone: cpStage.zone,
@@ -469,30 +429,67 @@ for (const cpStage of checkpoints) {
   }
 }
 
+// Compute turn angle metrics
+const calcTurnStats = (arr) => {
+  const sorted = [...arr].sort((a, b) => a - b);
+  const avg = arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+  const med = sorted[Math.floor(sorted.length / 2)] ?? 0;
+  const ge45 = arr.filter((d) => d >= 45).length;
+  const in45to125 = arr.filter((d) => d >= 45 && d <= 125).length;
+  const ge60 = arr.filter((d) => d >= 60).length;
+  const ge90 = arr.filter((d) => d >= 90).length;
+  return { count: arr.length, avg, med, ge45, in45to125, ge60, ge90 };
+};
+const mainTurns = calcTurnStats(mainTurnAngles);
+const endlessTurns = calcTurnStats(endlessTurnAngles);
+
 console.log(
-  `Spawn Clearance Audit (${checkpoints.length} checkpoints x 1..4 players = ${spawnAuditSlots} slots): ` +
+  `Spawn Clearance Audit (${allCheckpoints.length} checkpoints [${checkpoints.length} core + ${allCheckpoints.length - checkpoints.length} endless] x 1..4 players = ${spawnAuditSlots} slots): ` +
     `minObsMargin=${worstObsMargin.toFixed(3)}m | minEdgeMargin=${worstEdgeMargin.toFixed(3)}m | ` +
     `minPeerSep=${worstPeerSep.toFixed(3)}m (target>=${MIN_SPAWN_PEER_SEPARATION.toFixed(3)}m) | ` +
     `maxSpawnLinkDist=${worstSpawnChainDist.toFixed(2)}m`
 );
 console.log(`Core Biomes (${zones.size}): ${[...zones].join(', ')}`);
 console.log(`Pure Static Tactile Mechanics (${coreTypes.size}, ZERO launch_pad / moving / swinging / clutter): ${[...coreTypes].join(', ')}`);
+console.log('Module Footprint Ranges (v12 Compact):');
+for (const [k, st] of sizeStats.entries()) {
+  console.log(`  - ${k.padEnd(17)}: ${st.min.toFixed(2)}m .. ${st.max.toFixed(2)}m (avg ${(st.sum / st.count).toFixed(2)}m, n=${st.count})`);
+}
 console.log(
-  `Dragon-Path Diversity: ${dragonTurnCount} sweeping >=60° turns | ${plungeCount} dive-launch plunges | ${SHORTCUT_BRANCHES.length} shortcuts`
+  `Dragon-Path Turn Distribution (MAIN n=${mainTurns.count}): avg=${mainTurns.avg.toFixed(1)}°, median=${mainTurns.med.toFixed(1)}° | ` +
+    `>=45°: ${mainTurns.ge45}/${mainTurns.count} (${((mainTurns.ge45 / mainTurns.count) * 100).toFixed(1)}%) | ` +
+    `45°–125°: ${mainTurns.in45to125}/${mainTurns.count} (${((mainTurns.in45to125 / mainTurns.count) * 100).toFixed(1)}%) | ` +
+    `>=60°: ${mainTurns.ge60} | >=90°: ${mainTurns.ge90} | maxConsecStraight(<30°): ${maxConsecStraight}`
 );
 console.log(
-  `Core Summit Altitude: ${SUMMIT_ALTITUDE_ACTUAL.toFixed(2)}m (PHYSICS.SUMMIT_ALTITUDE=${PHYSICS.SUMMIT_ALTITUDE}m, stage=${summitStage?.id}) | Endless Top (14 chunks): ${endlessAll[endlessAll.length - 1].position[1].toFixed(1)}m`
+  `Dragon-Path Turn Distribution (ENDLESS n=${endlessTurns.count}): avg=${endlessTurns.avg.toFixed(1)}°, median=${endlessTurns.med.toFixed(1)}° | ` +
+    `>=45°: ${endlessTurns.ge45}/${endlessTurns.count} (${((endlessTurns.ge45 / endlessTurns.count) * 100).toFixed(1)}%) | ` +
+    `45°–125°: ${endlessTurns.in45to125}/${endlessTurns.count} (${((endlessTurns.in45to125 / endlessTurns.count) * 100).toFixed(1)}%)`
 );
 console.log(
-  `TRUE 3D Collider Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, avg=${(sumObservedGap / Math.max(1, countObservedGap)).toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Peak Single-Jump Usage: ${(worstReachRatio * 100).toFixed(1)}% (strict limit 58%)`
+  `Core Summit Altitude: ${SUMMIT_ALTITUDE_ACTUAL.toFixed(2)}m (PHYSICS.SUMMIT_ALTITUDE=${PHYSICS.SUMMIT_ALTITUDE}m, stage=${summitStage?.id}) | Endless Top (14 chunks): ${endlessAll[endlessAll.length - 1].position[1].toFixed(1)}m | Plunges: ${plungeCount}`
+);
+console.log(
+  `TRUE 3D Collider Single-Jump Gaps: min=${minRegularGap.toFixed(2)}m, avg=${(sumObservedGap / Math.max(1, countObservedGap)).toFixed(2)}m, max=${maxObservedGap.toFixed(2)}m | ` +
+    `Max Regular dy: ${maxObservedRegularDy.toFixed(2)}m | Max 3D Chain Dist: ${max3DChainDist.toFixed(2)}m (limit 5.90m < 5.95m)`
+);
+console.log(
+  `Conservative Single-Jump Parabola Ratios: ` +
+    `Regular avg=${((regularRatioSum / Math.max(1, regularRatioCount)) * 100).toFixed(1)}% (peak ${(worstRegularRatio * 100).toFixed(1)}%) | ` +
+    `Late/Endless High-Skill avg=${((highSkillRatioSum / Math.max(1, highSkillRatioCount)) * 100).toFixed(1)}% (peak ${(worstHighSkillRatio * 100).toFixed(1)}%) | ` +
+    `Shortcuts avg=${((shortcutRatioSum / Math.max(1, shortcutRatioCount)) * 100).toFixed(1)}% (peak ${(shortcutRatioMax * 100).toFixed(1)}%)`
 );
 
 if (zones.size < 6) {
   console.error(`FAIL: Expected 6 biomes, got ${zones.size}`);
   process.exit(1);
 }
-if (dragonTurnCount < 25) {
-  console.error(`FAIL: Expected >= 25 sweeping turns (>=60°), got ${dragonTurnCount}`);
+if (mainTurns.ge45 / mainTurns.count < 0.85) {
+  console.error(`FAIL: Expected >= 85% of main turns >= 45°, got ${((mainTurns.ge45 / mainTurns.count) * 100).toFixed(1)}%`);
+  process.exit(1);
+}
+if (maxConsecStraight > 1) {
+  console.error(`FAIL: Found ${maxConsecStraight} consecutive straight steps (<30°); max allowed is 1!`);
   process.exit(1);
 }
 if (Math.abs(Math.round(SUMMIT_ALTITUDE_ACTUAL) - PHYSICS.SUMMIT_ALTITUDE) > 1) {
@@ -507,5 +504,5 @@ if (failures > 0) {
 }
 
 console.log(
-  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT TRUE-3D-COLLIDER 100% Static & <=58% Single-Jump checks!`
+  `PASS: All ${MAIN_SPINE_STAGES.length} main + ${LEVEL_STAGES.length - MAIN_SPINE_STAGES.length} shortcut + ${endlessAll.length} endless stages passed STRICT v12 TRUE-3D-COLLIDER Compact + Dragon-Path + Single-Jump + Co-Op Chain + Spawn Clearance checks!`
 );

@@ -494,14 +494,15 @@ export function ChunkFoliageEcosystem({
 
       // 5. Instanced Airy Ghibli Alpha-Card Trees (with automatic smooth trunk colliders!) & Fluffy Bushes
       if (isStart) {
+        const sRatio = w / 8.8;
         heroTrees.push(
-          { key: `${s.id}_t0`, variant: 'pine', position: [x - 2.85, y, z - 1.95], scale: 0.88, rotationY: 0.6, frosted: false },
-          { key: `${s.id}_t1`, variant: 'sakura', position: [x + 2.8, y, z - 1.7], scale: 0.84, rotationY: 2.3, frosted: false }
+          { key: `${s.id}_t0`, variant: 'pine', position: [x - 2.85 * sRatio, y, z - 1.95 * sRatio], scale: 0.88, rotationY: 0.6, frosted: false },
+          { key: `${s.id}_t1`, variant: 'sakura', position: [x + 2.8 * sRatio, y, z - 1.7 * sRatio], scale: 0.84, rotationY: 2.3, frosted: false }
         );
         heroBushes.push(
-          { key: `${s.id}_b0`, position: [x - 2.4, y, z - 2.65], scale: 0.78, rotationY: 0.5 },
-          { key: `${s.id}_b1`, position: [x + 2.65, y, z + 1.55], scale: 0.84, rotationY: 1.9 },
-          { key: `${s.id}_b2`, position: [x + 2.3, y, z - 2.55], scale: 0.72, rotationY: 3.6 }
+          { key: `${s.id}_b0`, position: [x - 2.4 * sRatio, y, z - 2.65 * sRatio], scale: 0.78 * sRatio, rotationY: 0.5 },
+          { key: `${s.id}_b1`, position: [x + 2.65 * sRatio, y, z + 1.55 * sRatio], scale: 0.84 * sRatio, rotationY: 1.9 },
+          { key: `${s.id}_b2`, position: [x + 2.3 * sRatio, y, z - 2.55 * sRatio], scale: 0.72 * sRatio, rotationY: 3.6 }
         );
       } else if (
         !isPillar &&

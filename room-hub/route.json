@@ -20,116 +20,116 @@
       "x": 0,
       "y": 0,
       "z": 0,
-      "width": 8.8,
-      "depth": 8.8
+      "width": 7.7,
+      "depth": 7.7
     },
     {
       "id": "cp_tundra_mid",
       "stageId": "S12",
-      "x": 43.04,
-      "y": 29.85,
-      "z": -26.24,
-      "width": 6.6,
-      "depth": 6.6
+      "x": 21.02,
+      "y": 30.47,
+      "z": -9.23,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_aqueduct_start",
       "stageId": "S27",
-      "x": 30.86,
-      "y": 105,
-      "z": -59,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -17.33,
+      "y": 99.21,
+      "z": -30.75,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_aqueduct_mid",
       "stageId": "S39",
-      "x": 46.54,
-      "y": 145.05,
-      "z": -34.57,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -44.66,
+      "y": 141.95,
+      "z": 10.56,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_windmill_start",
       "stageId": "S56",
-      "x": -32.41,
-      "y": 224.7,
-      "z": -15.77,
-      "width": 6.6,
-      "depth": 6.6
+      "x": 39.68,
+      "y": 218.86,
+      "z": -30.13,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_windmill_mid",
       "stageId": "S66",
-      "x": -2.49,
-      "y": 253.7,
-      "z": -64.7,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -46.49,
+      "y": 251.32,
+      "z": -43.91,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_pillars_start",
       "stageId": "S82",
-      "x": 9.61,
-      "y": 333.85,
-      "z": 39.94,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -45.83,
+      "y": 327.95,
+      "z": -14.64,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_pillars_mid",
       "stageId": "S93",
-      "x": -38.77,
-      "y": 361,
-      "z": 65.2,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -59.16,
+      "y": 360.99,
+      "z": 47.45,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_snowpeak_start",
       "stageId": "S111",
-      "x": 13.17,
-      "y": 451.95,
-      "z": -51.83,
-      "width": 6.6,
-      "depth": 6.6
+      "x": 36.76,
+      "y": 449.62,
+      "z": 26.49,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_snowpeak_mid",
       "stageId": "S122",
-      "x": 50.48,
-      "y": 477.35,
-      "z": -9.76,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -3.73,
+      "y": 482.14,
+      "z": -21.89,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_celestial_start",
       "stageId": "S138",
-      "x": 27.64,
-      "y": 562.2,
-      "z": -64.21,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -35.54,
+      "y": 563.76,
+      "z": 25.66,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "cp_celestial_mid",
       "stageId": "S148",
-      "x": -27.01,
-      "y": 588.15,
-      "z": -55.58,
-      "width": 6.6,
-      "depth": 6.6
+      "x": -15.96,
+      "y": 595.79,
+      "z": 48.05,
+      "width": 5.8,
+      "depth": 5.8
     },
     {
       "id": "summit",
       "stageId": "S165",
-      "x": -20.45,
-      "y": 671.5,
-      "z": 49.74,
-      "width": 11.8,
-      "depth": 11.8
+      "x": 27.93,
+      "y": 679.41,
+      "z": -1.07,
+      "width": 10.4,
+      "depth": 10.4
     }
   ]
 }

@@ -163,9 +163,9 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
           s.type === 'ruin_gauntlet') &&
         islandBase
       ) {
-        const sx = (w * 1.02) / Math.max(islandBase.size.x, 0.1);
-        const szScale = (d * 1.02) / Math.max(islandBase.size.z, 0.1);
-        const targetH = Math.max(h * 1.22, Math.min(w, d) * 0.70);
+        const sx = (w * 1.0) / Math.max(islandBase.size.x, 0.1);
+        const szScale = (d * 1.0) / Math.max(islandBase.size.z, 0.1);
+        const targetH = Math.max(h * 1.18, Math.min(w, d) * 0.68);
         const sy = targetH / Math.max(islandBase.size.y, 0.1);
         islands.push({
           x,
@@ -286,13 +286,17 @@ function StaticPlatform({
   const hasAnyArch = hasRuinArch || hasAqueductArch || hasSnowShrine;
   const archX = x;
   const archZ = z - d * 0.24;
-  const archScale = stage.propTag === 'ruin_gate' ? 0.94 : 0.80;
+  const baseArchScale = stage.propTag === 'ruin_gate' ? 0.94 : 0.80;
+  const archScale = Math.round(baseArchScale * Math.min(1, w / 6.2) * 100) / 100;
   // Exact measured pillar span matching v11_sky_torii_arch.glb & spawnSafety.ts (left x=-1.75, right x=+1.83)
   const pillarLeftX = hasRuinArch ? -1.75 * archScale : -2.05 * archScale;
   const pillarRightX = hasRuinArch ? 1.83 * archScale : 2.05 * archScale;
-  const pillarColRadius = hasRuinArch ? 0.56 * archScale : 0.54;
-  useObstacleRegistration(`${stage.id}_archL`, archX + pillarLeftX, y + 1.6, archZ, pillarColRadius + 0.08, chunkActive && hasAnyArch && w >= 5.2);
-  useObstacleRegistration(`${stage.id}_archR`, archX + pillarRightX, y + 1.6, archZ, pillarColRadius + 0.08, chunkActive && hasAnyArch && w >= 5.2);
+  const pillarColRadius = hasRuinArch ? 0.56 * archScale : 0.54 * Math.min(1, w / 6.2);
+  useObstacleRegistration(`${stage.id}_archL`, archX + pillarLeftX, y + 1.6, archZ, pillarColRadius + 0.08, chunkActive && hasAnyArch && w >= 4.4);
+  useObstacleRegistration(`${stage.id}_archR`, archX + pillarRightX, y + 1.6, archZ, pillarColRadius + 0.08, chunkActive && hasAnyArch && w >= 4.4);
+
+  const summitScale = stage.isSummit ? Math.min(1, w / 11.8) : 1;
+  const summitOffZ = -3.4 * summitScale;
 
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
@@ -360,7 +364,7 @@ function StaticPlatform({
       </RigidBody>
 
       {/* Biome-Dedicated Monument Landmarks with full Twin Pillar + Overhead Lintel smooth colliders */}
-      {hasAnyArch && w >= 5.2 && (
+      {hasAnyArch && w >= 4.4 && (
         <group>
           {hasAqueductArch ? (
             <AqueductArchProp position={[archX, y, archZ]} rotationY={0} scale={archScale * 0.92} />
@@ -378,7 +382,7 @@ function StaticPlatform({
         </group>
       )}
 
-      {stage.propTag === 'temple_sanctuary' && w >= 5.6 && (
+      {stage.propTag === 'temple_sanctuary' && w >= 5.2 && (
         <group position={[x, y, z]}>
           {[-1, 1].map((side) => (
             <group key={side} position={[side * (w * 0.36), 0, -d * 0.3]}>
@@ -404,14 +408,14 @@ function StaticPlatform({
         </RigidBody>
       )}
 
-      {/* Grand 663m Summit Temple Sanctuary with solid altar & temple-wall colliders */}
+      {/* Grand Summit Temple Sanctuary with 1:1 scaled altar & temple-wall colliders */}
       {stage.isSummit && (
         <group>
-          <SummitTempleAltarProp position={[x, y, z]} chunkActive={chunkActive} />
-          <RigidBody type="fixed" position={[x, y, z - 3.4]} colliders={false}>
-            <CuboidCollider position={[0, 2.2, -1.55]} args={[3.4, 2.2, 0.85]} friction={0} />
-            <CylinderCollider position={[-2.45, 2.1, 0.7]} args={[2.1, 0.52]} friction={0} />
-            <CylinderCollider position={[2.45, 2.1, 0.7]} args={[2.1, 0.52]} friction={0} />
+          <SummitTempleAltarProp position={[x, y, z]} chunkActive={chunkActive} scale={summitScale} />
+          <RigidBody type="fixed" position={[x, y, z + summitOffZ]} colliders={false}>
+            <CuboidCollider position={[0, 2.2 * summitScale, -1.55 * summitScale]} args={[3.4 * summitScale, 2.2 * summitScale, 0.85 * summitScale]} friction={0} />
+            <CylinderCollider position={[-2.45 * summitScale, 2.1 * summitScale, 0.7 * summitScale]} args={[2.1 * summitScale, 0.52 * summitScale]} friction={0} />
+            <CylinderCollider position={[2.45 * summitScale, 2.1 * summitScale, 0.7 * summitScale]} args={[2.1 * summitScale, 0.52 * summitScale]} friction={0} />
           </RigidBody>
         </group>
       )}
@@ -450,12 +454,15 @@ function BouncePlatform({
 }) {
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
-  const bounce = stage.bounce ?? { power: PHYSICS.BOUNCE_VELOCITY, radius: 1.75 };
+  const bounce = stage.bounce ?? { power: PHYSICS.BOUNCE_VELOCITY, radius: 1.5 };
+  const r = Math.min(w, d) * 0.5;
+  // Scale lotus dais 1:1 with compact v12 bounce pad diameter (4.5m baseline -> scale 1.0)
+  const lotusScale = Math.min(1.0, Math.min(w, d) / 4.5);
 
   useEffect(() => {
     runtimeRef.bouncePads.set(stage.id, {
       id: stage.id,
-      center: new THREE.Vector3(x, y + 1.35, z),
+      center: new THREE.Vector3(x, y + 1.35 * lotusScale, z),
       radius: bounce.radius,
       power: bounce.power,
       lastBounceTime: -10,
@@ -463,12 +470,11 @@ function BouncePlatform({
     return () => {
       runtimeRef.bouncePads.delete(stage.id);
     };
-  }, [stage.id, x, y, z, bounce.radius, bounce.power]);
+  }, [stage.id, x, y, z, bounce.radius, bounce.power, lotusScale]);
 
   const deckMat = selectDeckMaterial(stage, mats);
   const rimMat = selectRimMaterial(stage, mats);
   const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
-  const r = Math.min(w, d) * 0.5;
 
   return (
     <group>
@@ -479,14 +485,15 @@ function BouncePlatform({
         </mesh>
       </RigidBody>
 
-      <RigidBody type="fixed" position={[x, y + 0.55, z]} colliders={false}>
-        {/* Compact zero-friction inner cap inside the glowing bounce capture ring so players never snag on the rim */}
-        <CylinderCollider args={[0.55, bounce.radius * 0.62]} friction={0} restitution={0} />
+      <RigidBody type="fixed" position={[x, y + 0.55 * lotusScale, z]} colliders={false}>
+        {/* Compact zero-friction inner cap scaled 1:1 with lotus dais inside glowing bounce ring */}
+        <CylinderCollider args={[0.55 * lotusScale, bounce.radius * 0.62]} friction={0} restitution={0} />
       </RigidBody>
       <BouncyMushroomProp
         position={[x, y, z]}
         lastBounceTimeGetter={() => runtimeRef.bouncePads.get(stage.id)?.lastBounceTime ?? -10}
         chunkActive={chunkActive}
+        scale={lotusScale}
       />
     </group>
   );
@@ -771,9 +778,9 @@ function CrumblePlatform({
   const slabScale = useMemo<[number, number, number]>(() => {
     if (!slabAsset) return [w, h, d];
     return [
-      (w * 1.02) / Math.max(slabAsset.size.x, 0.1),
+      w / Math.max(slabAsset.size.x, 0.1),
       Math.max(h * 0.92, 0.96) / Math.max(slabAsset.size.y, 0.1),
-      (d * 1.02) / Math.max(slabAsset.size.z, 0.1),
+      d / Math.max(slabAsset.size.z, 0.1),
     ];
   }, [slabAsset, w, h, d]);
 
@@ -1060,9 +1067,9 @@ function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
   const wingScale = useMemo<[number, number, number]>(() => {
     if (!terraceAsset) return [cfg.wingWidth, h, wingLenActual];
     return [
-      (cfg.wingWidth * 1.04) / Math.max(terraceAsset.size.x, 0.1),
-      Math.max(h * 1.35, 1.75) / Math.max(terraceAsset.size.y, 0.1),
-      (wingLenActual * 1.02) / Math.max(terraceAsset.size.z, 0.1),
+      cfg.wingWidth / Math.max(terraceAsset.size.x, 0.1),
+      Math.max(h * 1.35, 1.55) / Math.max(terraceAsset.size.y, 0.1),
+      wingLenActual / Math.max(terraceAsset.size.z, 0.1),
     ];
   }, [terraceAsset, cfg.wingWidth, h, wingLenActual]);
 
@@ -1156,12 +1163,13 @@ function BankedSkySlidePlatform({ stage, chunkActive }: { stage: LevelStage; chu
 
   const segScale = useMemo<[number, number, number]>(() => {
     if (!slideAsset) return [1, 1, 1];
+    const segLen = cfg.segments[0]?.length ?? 3.1;
     return [
       cfg.width / Math.max(slideAsset.size.x, 0.1),
       1.0,
-      3.72 / Math.max(slideAsset.size.z, 0.1),
+      (segLen + 0.36) / Math.max(slideAsset.size.z, 0.1),
     ];
-  }, [slideAsset, cfg.width]);
+  }, [slideAsset, cfg.width, cfg.segments]);
 
   const instRef = useRef<THREE.InstancedMesh>(null);
   useEffect(() => {
@@ -1249,6 +1257,7 @@ function RuinGauntletPlatform({
   const [w, h, d] = stage.size;
   const cfg = stage.ruinGauntlet!;
   const yaw = cfg.archYaw;
+  const gScale = Math.min(1.0, w / 9.4);
 
   const deckMat = selectDeckMaterial(stage, mats);
 
@@ -1260,30 +1269,30 @@ function RuinGauntletPlatform({
         <boxGeometry args={[w, 0.36, d]} />
       </mesh>
       <mesh position={[0, -0.40, 0]} material={mats.goldAccent}>
-        <boxGeometry args={[w + 0.16, 0.12, d + 0.16]} />
+        <boxGeometry args={[w + 0.12, 0.12, d + 0.12]} />
       </mesh>
 
-      {/* Monumental pure-bpy Cycles-baked Celestial Ruin Gatehouse (`v11_celestial_ruin_arch.glb`) */}
-      <primitive object={archModel} />
+      {/* Monumental pure-bpy Cycles-baked Celestial Ruin Gatehouse scaled 1:1 with compact deck */}
+      <primitive object={archModel} scale={gScale} />
 
-      {/* Exact 1:1 Archway Colliders matched to manifest_v10.json (pillarOffsetX=±2.45, eaveTopY=2.65, highBeamTopY=4.90) */}
-      <CuboidCollider position={[-2.45, 2.15, 0]} args={[0.56, 2.15, 0.58]} friction={0} />
-      <CuboidCollider position={[2.45, 2.15, 0]} args={[0.56, 2.15, 0.58]} friction={0} />
+      {/* Exact 1:1 Archway Colliders scaled proportionally with v11_celestial_ruin_arch.glb */}
+      <CuboidCollider position={[-2.45 * gScale, 2.15 * gScale, 0]} args={[0.56 * gScale, 2.15 * gScale, 0.58 * gScale]} friction={0} />
+      <CuboidCollider position={[2.45 * gScale, 2.15 * gScale, 0]} args={[0.56 * gScale, 2.15 * gScale, 0.58 * gScale]} friction={0} />
 
-      {/* Flanking low stone climb steps (Y = +1.15m) -> intuitive outer-eave mantle route! */}
+      {/* Flanking low stone climb steps -> intuitive outer-eave mantle route */}
       {[-1, 1].map((sx) => (
         <group key={sx}>
-          <CuboidCollider position={[sx * 3.75, 0.575, -1.65]} args={[0.85, 0.575, 0.92]} friction={0.88} />
-          <mesh position={[sx * 3.75, 0.575, -1.65]} castShadow receiveShadow material={mats.stone}>
-            <boxGeometry args={[1.7, 1.15, 1.84]} />
+          <CuboidCollider position={[sx * 3.75 * gScale, 0.575 * gScale, -1.65 * gScale]} args={[0.85 * gScale, 0.575 * gScale, 0.92 * gScale]} friction={0.88} />
+          <mesh position={[sx * 3.75 * gScale, 0.575 * gScale, -1.65 * gScale]} castShadow receiveShadow material={mats.stone}>
+            <boxGeometry args={[1.7 * gScale, 1.15 * gScale, 1.84 * gScale]} />
           </mesh>
-          {/* Outer Eave Walkable Mantle Shelf (top strictly at Y=2.65m!) */}
-          <CuboidCollider position={[sx * 3.45, 2.43, 0]} args={[0.82, 0.22, 0.92]} friction={0.88} />
+          {/* Outer Eave Walkable Mantle Shelf (top strictly at Y=2.65*gScale!) */}
+          <CuboidCollider position={[sx * 3.45 * gScale, 2.43 * gScale, 0]} args={[0.82 * gScale, 0.22 * gScale, 0.92 * gScale]} friction={0.88} />
         </group>
       ))}
 
-      {/* Grand High Speedrun Roof Beam (flat walkable top strictly at Y=4.90m!) */}
-      <CuboidCollider position={[0, 4.55, 0]} args={[3.9, 0.35, 0.92]} friction={0.88} />
+      {/* Grand High Speedrun Roof Beam (flat walkable top strictly at Y=4.90*gScale!) */}
+      <CuboidCollider position={[0, 4.55 * gScale, 0]} args={[3.9 * gScale, 0.35 * gScale, 0.92 * gScale]} friction={0.88} />
     </RigidBody>
   );
 }
@@ -1339,7 +1348,9 @@ export function LevelBuilder() {
     return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
   }, [endlessMode, endlessChunksGenerated]);
 
-  const summitPos = (LEVEL_STAGES.find((s) => s.isSummit) ?? LEVEL_STAGES[LEVEL_STAGES.length - 1]).position;
+  const summitStage = LEVEL_STAGES.find((s) => s.isSummit) ?? LEVEL_STAGES[LEVEL_STAGES.length - 1];
+  const summitPos = summitStage.position;
+  const summitSpireOffZ = -3.4 * Math.min(1, summitStage.size[0] / 11.8);
   const activeY = activeChunkIdx * PHYSICS.CHUNK_HEIGHT + PHYSICS.CHUNK_HEIGHT * 0.5;
 
   return (
@@ -1364,8 +1375,8 @@ export function LevelBuilder() {
       {/* 2-Draw-Call Global Distant Spire Silhouettes */}
       <DistantLandmarksInstanced chunks={chunks} activeChunkIdx={activeChunkIdx} />
 
-      {/* Always-visible 672m Distant Celestial Light Spire rising cleanly from the Summit Temple crown */}
-      <mesh position={[summitPos[0], summitPos[1] + 64, summitPos[2] - 3.4]}>
+      {/* Always-visible Distant Celestial Light Spire rising cleanly from the Summit Temple crown */}
+      <mesh position={[summitPos[0], summitPos[1] + 64, summitPos[2] + summitSpireOffZ]}>
         <cylinderGeometry args={[0.65, 1.85, 110, 12, 1, true]} />
         <meshBasicMaterial
           color="#ffe388"

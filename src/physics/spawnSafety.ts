@@ -50,25 +50,35 @@ export function getCheckpointObstacles(stage: CheckpointPlatformSpec): SpawnObst
   const hasSnowShrine = stage.propTag === 'snow_shrine';
   const hasAnyArch = hasRuinArch || hasAqueductArch || hasSnowShrine;
 
-  if (hasAnyArch && w >= 5.2) {
-    const archScale = stage.propTag === 'ruin_gate' ? 0.94 : 0.80;
+  if (hasAnyArch && w >= 4.4) {
+    const baseArchScale = stage.propTag === 'ruin_gate' ? 0.94 : 0.80;
+    const archScale = Math.round(baseArchScale * Math.min(1, w / 6.2) * 100) / 100;
     const archZ = z - d * 0.24;
     const pillarLeftX = hasRuinArch ? -1.75 * archScale : -2.05 * archScale;
     const pillarRightX = hasRuinArch ? 1.83 * archScale : 2.05 * archScale;
-    const pillarColRadius = hasRuinArch ? 0.56 * archScale : 0.54;
+    const pillarColRadius = hasRuinArch ? 0.56 * archScale : 0.54 * Math.min(1, w / 6.2);
     out.push({ kind: 'circle', x: x + pillarLeftX, z: archZ, radius: pillarColRadius, label: 'arch_pillar_l' });
     out.push({ kind: 'circle', x: x + pillarRightX, z: archZ, radius: pillarColRadius, label: 'arch_pillar_r' });
   }
 
-  if (stage.propTag === 'temple_sanctuary' && w >= 5.6) {
+  if (stage.propTag === 'temple_sanctuary' && w >= 5.2) {
     out.push({ kind: 'circle', x: x - w * 0.36, z: z - d * 0.3, radius: 0.38, label: 'temple_pillar_l' });
     out.push({ kind: 'circle', x: x + w * 0.36, z: z - d * 0.3, radius: 0.38, label: 'temple_pillar_r' });
   }
 
   if (stage.isSummit) {
-    out.push({ kind: 'box', x, z: z - 3.4 - 1.55, halfX: 3.4, halfZ: 0.85, label: 'summit_altar_wall' });
-    out.push({ kind: 'circle', x: x - 2.45, z: z - 3.4 + 0.7, radius: 0.52, label: 'summit_pillar_l' });
-    out.push({ kind: 'circle', x: x + 2.45, z: z - 3.4 + 0.7, radius: 0.52, label: 'summit_pillar_r' });
+    const tScale = Math.min(1, w / 11.8);
+    const tOffZ = -3.4 * tScale;
+    out.push({ kind: 'box', x, z: z + tOffZ - 1.55 * tScale, halfX: 3.4 * tScale, halfZ: 0.85 * tScale, label: 'summit_altar_wall' });
+    out.push({ kind: 'circle', x: x - 2.45 * tScale, z: z + tOffZ + 0.7 * tScale, radius: 0.52 * tScale, label: 'summit_pillar_l' });
+    out.push({ kind: 'circle', x: x + 2.45 * tScale, z: z + tOffZ + 0.7 * tScale, radius: 0.52 * tScale, label: 'summit_pillar_r' });
+  }
+
+  // Mirror `FoliageEcosystem.tsx` S01 start meadow hero trees
+  if (stage.id === 'S01') {
+    const sRatio = w / 8.8;
+    out.push({ kind: 'circle', x: x - 2.85 * sRatio, z: z - 1.95 * sRatio, radius: 0.34 * 0.88, label: 'start_tree_l' });
+    out.push({ kind: 'circle', x: x + 2.80 * sRatio, z: z - 1.70 * sRatio, radius: 0.34 * 0.84, label: 'start_tree_r' });
   }
 
   // Mirror `FoliageEcosystem.tsx` checkpoint tree trunk collider (worst-case scale=0.88 -> r=0.30m)
@@ -197,6 +207,8 @@ export function computePartySpawnPositions(
     const chainOk = i === 0 || Math.hypot(px - prefValid[i - 1].x, pz - prefValid[i - 1].z) <= PHYSICS.CHAIN_REST_LENGTH - 0.8;
     if (edgeMargin >= SPAWN_EDGE_BUFFER && obsMargin >= SPAWN_OBSTACLE_BUFFER && sepOk && chainOk) {
       prefValid.push({ x: px, z: pz, minObstacleMargin: obsMargin, edgeMargin });
+    } else {
+      break;
     }
   }
   if (prefValid.length === n) {

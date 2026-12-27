@@ -1106,13 +1106,19 @@ export function PlayerController() {
         grounded = surf.grounded && m.vel.y <= maxGroundedVy;
         groundSlopeDegRef.current[i] = grounded ? surf.slopeDeg : 0;
 
-        // Anti-penetration foot flush correction: eliminates brief boot sink on high-speed drops!
+        // Anti-penetration & spawn-hover foot flush correction: keeps boots within 8mm flush (zero sink, zero float!)
         if (grounded && surf.groundY > -9000) {
           const footY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
           const pen = surf.groundY - footY;
-          if (pen > 0.014 && pen < 0.36) {
-            m.pos.y += pen;
+          if (pen > -0.004 && pen < 0.36) {
+            m.pos.y += pen + 0.008;
             b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
+          } else if (pen < -0.016 && pen > -0.24 && m.vel.y <= 0.15) {
+            const settleStep = Math.min(-pen - 0.008, dt * 4.2);
+            if (settleStep > 0) {
+              m.pos.y -= settleStep;
+              b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
+            }
           }
         }
       } else {
@@ -1514,11 +1520,17 @@ export function PlayerController() {
       if (onSlope) {
         if (hasInput) {
           const proj = projectVelocityOntoSlope(_wish.x, _wish.z, effectiveSpeed, gNorm.x, gNorm.y, gNorm.z);
+          const curHSpdOnSlope = Math.hypot(m.vel.x, m.vel.z);
+          const groundAlignDot =
+            curHSpdOnSlope > 1.0 ? (m.vel.x * _wish.x + m.vel.z * _wish.z) / curHSpdOnSlope : 1.0;
+          const isSharpGroundPivot = groundAlignDot < 0.45;
           const rate = isBracingGround
             ? PHYSICS.BRACED_GROUND_DECEL
             : onBoostRamp
               ? PHYSICS.GROUND_ACCEL * 1.45
-              : PHYSICS.GROUND_ACCEL;
+              : isSharpGroundPivot
+                ? PHYSICS.GROUND_ACCEL * 1.32
+                : PHYSICS.GROUND_ACCEL;
           const maxStep = rate * dt;
           const dvx = proj.vx - m.vel.x;
           const dvy = proj.vy - m.vel.y;
@@ -1550,7 +1562,7 @@ export function PlayerController() {
         const curAirSpd = Math.hypot(m.vel.x, m.vel.z);
         const alignDot =
           hasInput && curAirSpd > 0.25 ? (m.vel.x * _wish.x + m.vel.z * _wish.z) / curAirSpd : 1.0;
-        const isTurning = hasInput && alignDot < 0.72;
+        const isTurning = hasInput && alignDot < 0.82;
         const baseAirSpeed = isTurning ? effectiveSpeed * PHYSICS.AIR_CURVE_SPEED_MULT : effectiveSpeed;
         const overspeedCap = m.inSpeedGlide ? PHYSICS.RUN_SPEED * 2.35 : PHYSICS.RUN_SPEED * 1.62;
         const airTargetSpeed = hasInput ? Math.max(baseAirSpeed, Math.min(curAirSpd, overspeedCap)) : 0;

@@ -139,12 +139,12 @@ export class CompanionAIController {
       }
     }
 
-    // Hysteresis deadzone prevents nervous jittering when standing on compact pillars
+    // Hysteresis deadzone prevents nervous jittering when standing on compact v12 pillars
     if (this.isFollowing) {
-      if (horizDist < 1.65 && Math.abs(dy) < 0.9 && !needsNudge) {
+      if (horizDist < 1.35 && Math.abs(dy) < 0.9 && !needsNudge) {
         this.isFollowing = false;
       }
-    } else if (horizDist > 2.15 || Math.abs(dy) > 1.1 || needsNudge) {
+    } else if (horizDist > 1.95 || Math.abs(dy) > 1.1 || needsNudge) {
       this.isFollowing = true;
     }
 
@@ -187,7 +187,7 @@ export class CompanionAIController {
 
     // 2. LEDGE, GAP & CLIMB JUMPING
     if (selfGrounded && this.jumpCooldown <= 0) {
-      const needClimbJump = dy > 0.72 && horizDist < 5.6;
+      const needClimbJump = dy > 0.72 && horizDist < 6.4;
       const needGapJump =
         (!groundNearAhead || !groundMidAhead) &&
         horizDist > 2.0 &&

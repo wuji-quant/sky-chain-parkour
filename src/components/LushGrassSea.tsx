@@ -271,7 +271,7 @@ export function ChunkLushGrassSea({
     const tmpCol = new THREE.Color();
 
     for (const s of stages) {
-      if (s.type !== 'static' && s.type !== 'pillar') continue;
+      if (s.type !== 'static') continue;
       if (s.isSummit || s.propTag === 'ruin_gate') continue;
 
       const zoneDensity =
@@ -289,7 +289,6 @@ export function ChunkLushGrassSea({
       const [x, y, z] = s.position;
       const [w, , d] = s.size;
       const isStart = s.propTag === 'start_meadow';
-      const isPillar = s.type === 'pillar';
       const rxMax = w * 0.445;
       const rzMax = d * 0.445;
       const rand = makeSeededRand(s.index * 131 + Math.round(y * 7) + 911);
@@ -300,9 +299,7 @@ export function ChunkLushGrassSea({
         s.branch === 'cross' ? 0.28 : s.branch === 'left' || s.branch === 'right' ? 0.48 : 1.0;
       const rawCount = isStart
         ? 3200
-        : isPillar
-          ? Math.round(52 * branchScale)
-          : Math.min(1150, Math.max(70, Math.round(area * 22 * zoneDensity * branchScale)));
+        : Math.min(1150, Math.max(70, Math.round(area * 22 * zoneDensity * branchScale)));
       if (roots.length / 3 + rawCount > 12500 && !isStart) continue;
 
       const tipPalette =
@@ -330,7 +327,7 @@ export function ChunkLushGrassSea({
 
         // Slightly taller lush grass toward island rim & around trees, shorter near center stepping trail
         const rimBoost = 0.78 + rr * 0.42;
-        const scaleH = (0.58 + rand() * 0.76) * rimBoost * (isStart ? 1.06 : 0.96);
+        const scaleH = (0.58 + rand() * 0.76) * rimBoost * (isStart ? 0.74 : 0.68);
         const scaleW = 0.72 + rand() * 0.58;
         const yaw = rand() * Math.PI * 2;
         const phase = rand() * Math.PI * 2;

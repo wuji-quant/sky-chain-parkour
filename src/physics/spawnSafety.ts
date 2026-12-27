@@ -40,7 +40,7 @@ export function getCheckpointObstacles(stage: CheckpointPlatformSpec): SpawnObst
       kind: 'circle',
       x: x - w * 0.25,
       z: z + d * 0.19,
-      radius: 0.90,
+      radius: 0.65,
       label: 'checkpoint_lantern',
     });
   }

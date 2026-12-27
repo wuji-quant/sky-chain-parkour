@@ -24,8 +24,8 @@ from PIL import Image
 
 RAW_DIR = Path(os.environ.get("V11_RAW_DIR", "/content/v11_build/raw"))
 OUT_DIR = Path(os.environ.get("V11_MOD_OUT", "/content/v11_build/models"))
-AO_SAMPLES = int(os.environ.get("V11_AO_SAMPLES", "32"))
-EMIT_SAMPLES = int(os.environ.get("V11_EMIT_SAMPLES", "8"))
+AO_SAMPLES = int(os.environ.get("V11_AO_SAMPLES", "64"))
+EMIT_SAMPLES = int(os.environ.get("V11_EMIT_SAMPLES", "16"))
 
 
 # =============================================================================
@@ -58,8 +58,7 @@ def enable_cycles_gpu():
                 return backend, gpus[0].name
         except Exception:
             pass
-    scene.cycles.device = "CPU"
-    return "CPU", "CPU"
+    raise RuntimeError("CUDA or OptiX GPU required")
 
 
 def srgb_to_linear(hex_str: str):
@@ -214,7 +213,7 @@ def create_procedural_material(name: str, kind: str):
     up_mask = _ramp(nt, sep_n.outputs["Z"], [(0.15, 0.0), (0.78, 1.0)])
 
     ao_node = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao_node.samples = 16
+    ao_node.samples = 24
     ao_node.inputs["Distance"].default_value = 0.65
 
     # Curvature wear mask (beveled stone edges highlight softly!)
@@ -765,6 +764,12 @@ def build_sky_island_base():
     add_prism(bm, (0, 0, -0.38), 0.82, 0.91, 0.20, sides=16, mat_idx=MAT_IVORY_STONE, bevel=0.02, smooth=False)
     # Faceted stratified Zelda floating cliff cone
     add_faceted_cliff_cone(bm, r_top=0.84, z_top=-0.42, z_bot=-1.56, rings=6, sides=16, seed=101, mat_idx=MAT_CLIFF_ROCK)
+    for level, radius in [(-0.51, 0.82), (-0.77, 0.64)]:
+        add_torus_ring(bm, (0, 0, level), radius, 0.028, major_seg=32, minor_seg=6)
+    for i in range(8):
+        a = i * math.tau / 8
+        add_box(bm, (0.83*math.cos(a), 0.83*math.sin(a), -0.46), (0.19, 0.11, 0.24),
+                MAT_GILDED_BRONZE, bevel=0.015, rot_euler=(0, 0, a))
     # Three crisp asymmetric secondary hanging rock spires (built directly into bm to preserve MAT_CLIFF_ROCK!)
     for sx, sy, rz_len, rad, sd in [
         (0.36, -0.24, 0.85, 0.28, 102),
@@ -774,6 +779,8 @@ def build_sky_island_base():
         add_faceted_cliff_cone(bm, r_top=rad, z_top=0.0, z_bot=-rz_len, rings=4, sides=8, seed=sd, mat_idx=MAT_CLIFF_ROCK, offset=(sx, sy, -0.58))
     # Subtle bronze floating-anchor stabilizer finial at tip
     add_prism(bm, (0, 0, -1.48), 0.03, 0.13, 0.28, sides=8, mat_idx=MAT_GILDED_BRONZE, bevel=0.01, smooth=False)
+    for v in bm.verts:
+        v.co.z *= 0.7
     return bm, {"mode": "hang-below", "tex_size": 1024, "has_emissive": False, "canopy_lobes": []}
 
 
@@ -782,20 +789,27 @@ def build_stone_arch_bridge():
     bm = bmesh.new()
     W, L = 2.90, 8.20
     # 1. Razor-flat walkable dressed stone top deck (strictly Z_max = 0.000, ZERO raised curbs!)
-    add_box(bm, (0, 0, -0.13), (W, L, 0.26), MAT_IVORY_STONE, bevel=0.02, segs=2)
+    add_box(bm, (0, 0, -0.13), (W, L, 0.26), MAT_IVORY_STONE, bevel=0.002, segs=1)
     # Flush gilded bronze edge guide strips along outer walkable deck margins (flush at Z = -0.001)
     for sx in (-1, 1):
-        add_box(bm, (sx * (W * 0.5 - 0.16), 0, -0.045), (0.09, L - 0.12, 0.088), MAT_GILDED_BRONZE, bevel=0.008)
+        add_box(bm, (sx * (W * 0.5 - 0.16), 0, -0.0415), (0.09, L - 0.12, 0.088), MAT_GILDED_BRONZE, bevel=0)
     # Classical recessed bevelled stone cornice & dentils strictly inside walkable W x L footprint
     add_box(bm, (0, 0, -0.31), (W - 0.04, L - 0.04, 0.14), MAT_IVORY_STONE, bevel=0.02)
     for iy in range(-7, 8):
         for sx in (-1, 1):
             add_box(bm, (sx * (W * 0.5 - 0.10), iy * 0.52, -0.42), (0.14, 0.24, 0.12), MAT_IVORY_STONE, bevel=0.012)
 
+    # Transverse masonry joints and paired diamond keys.
+    for n in range(-3, 4):
+        add_box(bm, (0, n*1.04, -0.019), (W-.42, .022, .042), MAT_CLIFF_ROCK)
+        for sign in (-1, 1):
+            add_box(bm, (sign*(W/2-.29), n*1.04, -.0185), (.19, .19, .042),
+                    MAT_GILDED_BRONZE, bevel=0, rot_euler=(0,0,math.pi/4))
+
     # 2. Spandrel side walls & central/end piers
     add_box(bm, (0, 0, -0.62), (W * 0.90, L * 0.96, 0.50), MAT_IVORY_STONE, bevel=0.02)
     # Central tapered stone pier + end abutments
-    for py, pw_y, ph in [(0.0, 0.72, 1.80), (-3.72, 0.68, 1.55), (3.72, 0.68, 1.55)]:
+    for py, pw_y, ph in [(0.0, 0.72, 1.80), (-3.68, 0.68, 1.55), (3.68, 0.68, 1.55)]:
         add_box(bm, (0, py, -0.35 - ph * 0.5), (W * 0.86, pw_y, ph), MAT_IVORY_STONE, bevel=0.03)
         add_box(bm, (0, py, -0.35 - ph + 0.12), (W * 0.94, pw_y + 0.14, 0.22), MAT_CLIFF_ROCK, bevel=0.025)
         # Bronze tie-band around pier waist
@@ -840,9 +854,9 @@ def build_carved_stone_beam():
     bm = bmesh.new()
     W, L = 1.70, 7.20
     # Top flat walkable girder slab (strictly Z_max = 0.000)
-    add_box(bm, (0, 0, -0.16), (W, L, 0.32), MAT_IVORY_STONE, bevel=0.022)
+    add_box(bm, (0, 0, -0.16), (W, L, 0.32), MAT_IVORY_STONE, bevel=0.002, segs=1)
     # Flush gilded bronze centerline & border guide inlays
-    add_box(bm, (0, 0, -0.045), (0.14, L - 0.16, 0.088), MAT_GILDED_BRONZE, bevel=0.01)
+    add_box(bm, (0, 0, -0.0415), (0.14, L - 0.16, 0.088), MAT_GILDED_BRONZE, bevel=0)
     # Stepped underside carved stone beam keel
     add_box(bm, (0, 0, -0.48), (W * 0.72, L * 0.94, 0.36), MAT_IVORY_STONE, bevel=0.025)
     add_box(bm, (0, 0, -0.76), (W * 0.46, L * 0.82, 0.24), MAT_CLIFF_ROCK, bevel=0.02)
@@ -860,10 +874,10 @@ def build_cantilever_stone_stairs():
     bm = bmesh.new()
     W, L = 2.50, 4.80
     # Flat walkable stone terrace slab (strictly Z_max = 0.000)
-    add_box(bm, (0, 0, -0.16), (W, L, 0.32), MAT_IVORY_STONE, bevel=0.022)
+    add_box(bm, (0, 0, -0.16), (W, L, 0.32), MAT_IVORY_STONE, bevel=0.002, segs=1)
     # Flush inlaid bronze perimeter frame
     for sx in (-1, 1):
-        add_box(bm, (sx * (W * 0.5 - 0.14), 0, -0.05), (0.09, L - 0.16, 0.098), MAT_GILDED_BRONZE, bevel=0.008)
+        add_box(bm, (sx * (W * 0.5 - 0.14), 0, -0.0465), (0.09, L - 0.16, 0.098), MAT_GILDED_BRONZE, bevel=0)
     # Sub-cornice fascia
     add_box(bm, (0, 0, -0.38), (W * 0.92, L * 0.94, 0.18), MAT_IVORY_STONE, bevel=0.02)
     # 4-tier stepped Eastern Dougong cantilevered stone brackets underneath
@@ -887,23 +901,23 @@ def build_rune_boost_ramp():
     bm = bmesh.new()
     W, L = 3.90, 3.60
     # Wide flat honed ivory runway slab + flush outer bronze rails strictly within W=3.90 x L=3.60!
-    add_box(bm, (0, 0, -0.14), (W - 0.56, L, 0.28), MAT_IVORY_STONE, bevel=0.018)
+    add_box(bm, (0, 0, -0.14), (W, L, 0.28), MAT_IVORY_STONE, bevel=0.002, segs=1)
     for sx in (-1, 1):
-        add_box(bm, (sx * (W * 0.5 - 0.15), 0, -0.16), (0.30, L, 0.28), MAT_GILDED_BRONZE, bevel=0.022)
-        add_box(bm, (sx * (W * 0.5 - 0.08), 0, -0.34), (0.14, L * 0.96, 0.24), MAT_IVORY_STONE, bevel=0.02)
+        add_box(bm, (sx * (W * 0.5 - 0.16), 0, -0.15), (0.295, L - 0.03, 0.28), MAT_GILDED_BRONZE, bevel=0.022)
+        add_box(bm, (sx * (W * 0.5 - 0.09), 0, -0.34), (0.14, L * 0.96, 0.24), MAT_IVORY_STONE, bevel=0.02)
     # Flush inlaid luminous golden-jade directional chevron runes pointing along -Y_blender (+Z_gltf!)
     for cy in (-0.95, 0.0, 0.95):
         for sx in (-1, 1):
             add_box(
                 bm,
-                (sx * 0.44, cy + 0.12, -0.025),
+                (sx * 0.44, cy + 0.12, -0.022),
                 (0.95, 0.14, 0.048),
                 MAT_RUNE_GOLD,
-                bevel=0.006,
+                bevel=0,
                 rot_euler=(0, 0, -sx * 0.52),
             )
     # Central luminous jade spirit guide inlay stripe
-    add_box(bm, (0, 0, -0.026), (0.14, L - 0.24, 0.048), MAT_RUNE_JADE, bevel=0.006)
+    add_box(bm, (0, 0, -0.0215), (0.14, L - 0.24, 0.048), MAT_RUNE_JADE, bevel=0)
     # Sculpted aerodynamic underside stone & bronze keel
     add_box(bm, (0, 0, -0.44), (W * 0.66, L * 0.94, 0.34), MAT_IVORY_STONE, bevel=0.03)
     add_box(bm, (0, 0, -0.68), (W * 0.36, L * 0.86, 0.26), MAT_CLIFF_ROCK, bevel=0.025)
@@ -916,10 +930,10 @@ def build_carved_pillar():
     """Fluted ivory-stone stepping pillar with bronze capital collar & faceted floating tail."""
     bm = bmesh.new()
     # Flat octagonal-16 stepping cap strictly flush at Z = 0.000
-    add_prism(bm, (0, 0, -0.14), 0.94, 1.00, 0.28, sides=16, mat_idx=MAT_IVORY_STONE, bevel=0.025, smooth=False)
+    add_prism(bm, (0, 0, -0.14), 0.94, 1.00, 0.28, sides=64, mat_idx=MAT_IVORY_STONE, bevel=0.002, smooth=False)
     # Flush bronze sun-compass medallion inlaid into top surface
-    add_prism(bm, (0, 0, -0.025), 0.56, 0.56, 0.048, sides=16, mat_idx=MAT_GILDED_BRONZE, bevel=0.006, smooth=False)
-    add_prism(bm, (0, 0, -0.024), 0.42, 0.42, 0.046, sides=16, mat_idx=MAT_IVORY_STONE, bevel=0.005, smooth=False)
+    add_prism(bm, (0, 0, -0.0225), 0.56, 0.56, 0.048, sides=16, mat_idx=MAT_GILDED_BRONZE, bevel=0, smooth=False)
+    add_prism(bm, (0, 0, -0.020), 0.42, 0.42, 0.046, sides=16, mat_idx=MAT_IVORY_STONE, bevel=0, smooth=False)
     # Carved gilded bronze necking ring
     add_prism(bm, (0, 0, -0.35), 0.84, 0.90, 0.16, sides=16, mat_idx=MAT_GILDED_BRONZE, bevel=0.018, smooth=False)
     # Fluted classical stone column shaft
@@ -936,16 +950,16 @@ def build_crumble_rune_slab():
     """Fractured ivory rune stepping disc with glowing warm amber fault seams & bronze containment rim."""
     bm = bmesh.new()
     # Flat 12-sided stone slab strictly flush at Z = 0.000
-    add_prism(bm, (0, 0, -0.16), 0.94, 0.99, 0.32, sides=12, mat_idx=MAT_IVORY_STONE, bevel=0.022, smooth=False)
+    add_prism(bm, (0, 0, -0.16), 0.94, 1.02, 0.32, sides=64, mat_idx=MAT_IVORY_STONE, bevel=0.002, smooth=False)
     # Antique bronze outer containment ring flush below top edge
     add_torus_ring(bm, (0, 0, -0.10), 0.96, 0.055, major_seg=24, minor_seg=8, mat_idx=MAT_GILDED_BRONZE)
     # Glowing amber-gold fracture rune fault lines radiating across top face (flush at Z = -0.002)
     for k in range(6):
         ang = (k / 6) * math.pi + 0.22
-        add_box(bm, (0, 0, -0.026), (1.72, 0.065, 0.048), MAT_RUNE_GOLD, bevel=0.005, rot_euler=(0, 0, ang))
+        add_box(bm, (0, 0, -0.0225), (1.72, 0.065, 0.048), MAT_RUNE_GOLD, bevel=0, rot_euler=(0, 0, ang))
     # Central glowing warning seal medallion
-    add_prism(bm, (0, 0, -0.024), 0.28, 0.28, 0.046, sides=12, mat_idx=MAT_RUNE_GOLD, bevel=0.005, smooth=False)
-    add_prism(bm, (0, 0, -0.023), 0.18, 0.18, 0.044, sides=12, mat_idx=MAT_GILDED_BRONZE, bevel=0.004, smooth=False)
+    add_prism(bm, (0, 0, -0.021), 0.28, 0.28, 0.046, sides=12, mat_idx=MAT_RUNE_GOLD, bevel=0, smooth=False)
+    add_prism(bm, (0, 0, -0.019), 0.18, 0.18, 0.044, sides=12, mat_idx=MAT_GILDED_BRONZE, bevel=0, smooth=False)
     # Faceted fractured underside cliff shard
     add_faceted_cliff_cone(bm, r_top=0.86, z_top=-0.28, z_bot=-1.05, rings=4, sides=12, seed=301, mat_idx=MAT_CLIFF_ROCK)
     return bm, {"mode": "hang-below", "tex_size": 512, "has_emissive": True, "canopy_lobes": []}
@@ -974,14 +988,20 @@ def build_lotus_bounce_dais():
             mat_petal=MAT_JADE_STONE, mat_gold=MAT_GILDED_BRONZE
         )
 
-    # Central elevated jade-gold harmonic bounce mirror dais (`Z = 0.86..0.94`)
-    add_prism(bm, (0, 0, 0.70), 0.92, 0.96, 0.30, sides=20, mat_idx=MAT_GILDED_BRONZE, bevel=0.025, smooth=True)
-    add_prism(bm, (0, 0, 0.86), 0.86, 0.84, 0.08, sides=20, mat_idx=MAT_IVORY_STONE, bevel=0.015, smooth=True)
-    # Luminous concentric jade & solar-gold resonance core inlays
-    add_torus_ring(bm, (0, 0, 0.91), 0.66, 0.036, major_seg=24, minor_seg=8, mat_idx=MAT_RUNE_GOLD)
-    add_prism(bm, (0, 0, 0.90), 0.46, 0.44, 0.05, sides=16, mat_idx=MAT_RUNE_JADE, bevel=0.01, smooth=True)
-    add_torus_ring(bm, (0, 0, 0.92), 0.24, 0.028, major_seg=16, minor_seg=8, mat_idx=MAT_GILDED_BRONZE)
-    return bm, {"mode": "sit-on-top", "tex_size": 1024, "has_emissive": True, "canopy_lobes": []}
+    # Nested flush tesserae. Keep the petal silhouette below the load plane.
+    add_prism(bm, (0, 0, 0.96), 1.48, 1.65, 0.16, sides=64, mat_idx=MAT_IVORY_STONE, smooth=False)
+    for i, (r, mat) in enumerate([(1.49, MAT_GILDED_BRONZE), (1.41, MAT_JADE_STONE),
+                                  (0.92, MAT_IVORY_STONE), (0.71, MAT_RUNE_GOLD), (0.62, MAT_JADE_STONE)]):
+        add_prism(bm, (0, 0, 1.04 + i * 0.00065), r, r, 0.001, sides=48, mat_idx=mat, smooth=False)
+    return bm, {"mode": "hang-below", "tex_size": 1024, "has_emissive": True, "canopy_lobes": []}
+
+
+def add_chime(bm, x, y, z, scale):
+    for dz, bottom, top, h, material in [
+        (0, .025, .025, .34, MAT_GILDED_BRONZE),
+        (-.23, .13, .06, .16, MAT_GILDED_BRONZE),
+        (-.37, .035, .045, .15, MAT_RUNE_GOLD)]:
+        add_prism(bm, (x, y, z+dz*scale), bottom*scale, top*scale, h*scale, sides=8, mat_idx=material)
 
 
 def build_checkpoint_shrine():
@@ -1007,6 +1027,8 @@ def build_checkpoint_shrine():
     add_curved_eave_roof(bm, z_base=2.45, w_x=1.68, d_y=1.68, h_z=0.46, curve_up=0.22, mat_stone=MAT_IVORY_STONE, mat_bronze=MAT_GILDED_BRONZE)
     # Delicate golden lotus-bud spire finial (`Z = 2.92..3.24`)
     add_prism(bm, (0, 0, 3.04), 0.18, 0.04, 0.28, sides=8, mat_idx=MAT_GILDED_BRONZE, bevel=0.01, smooth=True)
+    for sign in (-1, 1):
+        add_chime(bm, sign*0.69, -0.64, 2.29, 0.72)
     return bm, {"mode": "sit-on-top", "tex_size": 512, "has_emissive": True, "canopy_lobes": []}
 
 
@@ -1187,6 +1209,8 @@ def build_summit_sky_temple():
     add_torus_ring(bm, (0, 0.42, 9.48), 0.96, 0.10, major_seg=28, minor_seg=10, mat_idx=MAT_GILDED_BRONZE, rot_euler=(math.pi * 0.5, 0, 0))
     add_torus_ring(bm, (0, 0.42, 9.48), 0.68, 0.065, major_seg=24, minor_seg=8, mat_idx=MAT_RUNE_GOLD, rot_euler=(math.pi * 0.5, 0.45, 0))
     add_torus_ring(bm, (0, 0.42, 9.48), 0.68, 0.065, major_seg=24, minor_seg=8, mat_idx=MAT_GILDED_BRONZE, rot_euler=(math.pi * 0.5, -0.45, 0.65))
+    for sign in (-1, 1):
+        add_chime(bm, sign*3.51, -1.03, 4.86, 1.6)
     return bm, {"mode": "sit-on-top", "tex_size": 1024, "has_emissive": True, "canopy_lobes": []}
 
 
@@ -1540,6 +1564,12 @@ def bake_and_export_asset(name: str, builder_fn):
             bpy.data.meshes.remove(m)
 
     bm, cfg = builder_fn()
+    if name in {"v11_stone_arch_bridge", "v11_carved_stone_beam", "v11_cantilever_stone_stairs", "v11_rune_boost_ramp"}:
+        width = max(v.co.x for v in bm.verts)
+        for sign in (-1, 1):
+            for j in range(-2, 3):
+                add_box(bm, (sign*(width-.039), j*.61, -.18), (.07,.14,.14),
+                        MAT_GILDED_BRONZE, bevel=.012, rot_euler=(math.pi/4,0,0))
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     normalize_mesh_anchor(bm, cfg["mode"])
 
@@ -1611,7 +1641,7 @@ def bake_and_export_asset(name: str, builder_fn):
     # Compress with gltf-transform: Draco geometry + WebP textures!
     gltf_cli = os.environ.get("V11_GLTF_TRANSFORM", "gltf-transform")
     cmd = [
-        gltf_cli,
+        *(["node", gltf_cli] if gltf_cli.endswith(".js") else [gltf_cli]),
         "optimize",
         str(raw_glb),
         str(final_glb),
@@ -1622,7 +1652,7 @@ def bake_and_export_asset(name: str, builder_fn):
         "--simplify",
         "false",
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0 or not final_glb.exists():
         raise RuntimeError(f"gltf-transform failed for {name}: {res.stderr}\n{res.stdout}")
 
@@ -1688,7 +1718,12 @@ def main():
 
     t_all = time.time()
     models_meta = {}
+    prior = OUT_DIR.parent / "manifest_v11.json"
+    if prior.exists():
+        models_meta = json.loads(prior.read_text())["models"]
     for name, fn in ASSET_REGISTRY:
+        if name in models_meta and (OUT_DIR / (name + ".glb")).exists() and name not in os.environ.get("V11_REBUILD", "").split(",") and os.environ.get("V11_REBUILD"):
+            continue
         models_meta[name] = bake_and_export_asset(name, fn)
 
     # Assemble full manifest_v11.json combining models + textures

@@ -23,7 +23,7 @@ TEX_SIZE = int(os.environ.get("V11_TEX_SIZE", "512"))
 def enable_cycles_gpu():
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = 16
+    scene.cycles.samples = 32
     scene.cycles.use_adaptive_sampling = False
     scene.cycles.use_denoising = False
     prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -41,9 +41,7 @@ def enable_cycles_gpu():
                 return backend
         except Exception as exc:
             print(f"[v11_tex] {backend} skipped: {exc}")
-    scene.cycles.device = "CPU"
-    print("[v11_tex] Fallback to Cycles CPU")
-    return "CPU"
+    raise RuntimeError("CUDA or OptiX GPU required")
 
 
 def srgb_to_linear(hex_str: str):
@@ -494,7 +492,7 @@ def main():
             "ao": OUT_DIR / f"{name}_ao.webp",
         }
         save_webp(albedo_srgb, paths["albedo"], quality=86, gray=False)
-        save_webp(normal_rgb, paths["normal"], quality=90, gray=False)
+        save_webp(normal_rgb, paths["normal"], quality=95, gray=False)
         save_webp(np.clip(rough_arr, 0.0, 1.0), paths["roughness"], quality=84, gray=True)
         save_webp(ao_arr, paths["ao"], quality=84, gray=True)
 

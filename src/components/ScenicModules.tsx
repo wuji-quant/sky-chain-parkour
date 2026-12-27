@@ -514,57 +514,6 @@ export function RuinArchProp({
 }
 
 /**
- * v11 Sculpted Ancient Gilded-Ivory Celestial Lotus Bounce Dais (`v11_lotus_bounce_dais.glb`):
- * Replaces the legacy plastic mushroom with a refined architectural lotus resonance pad!
- */
-export function BouncyMushroomProp({
-  position,
-  lastBounceTimeGetter,
-  chunkActive = true,
-  scale = 1,
-}: {
-  position: [number, number, number];
-  lastBounceTimeGetter: () => number;
-  chunkActive?: boolean;
-  scale?: number;
-}) {
-  const model = useV11PreparedScene('/assets/models/v11_lotus_bounce_dais.glb', 'lotus_bounce_dais', '#ffe6aa', 0.48);
-  const animRef = useRef<THREE.Group>(null);
-
-  useFrame((state) => {
-    if (!chunkActive || !animRef.current) return;
-    const elapsedSince = state.clock.elapsedTime - lastBounceTimeGetter();
-    if (elapsedSince >= 0 && elapsedSince < 0.65) {
-      const spring = Math.sin(elapsedSince * 22) * Math.exp(-elapsedSince * 5.2) * 0.28;
-      animRef.current.scale.set(
-        scale * (1 - spring * 0.55),
-        scale * (1 + spring),
-        scale * (1 - spring * 0.55)
-      );
-    } else {
-      const idleBreath = Math.sin(state.clock.elapsedTime * 2.2) * 0.022;
-      animRef.current.scale.set(
-        scale * (1 - idleBreath * 0.35),
-        scale * (1 + idleBreath),
-        scale * (1 - idleBreath * 0.35)
-      );
-    }
-  });
-
-  return (
-    <group position={position}>
-      <group ref={animRef} scale={scale}>
-        <primitive object={model} />
-      </group>
-      <mesh position={[0, 0.07 * scale, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[1.62 * scale, Math.max(0.038, 0.055 * scale), 8, 28]} />
-        <meshStandardMaterial color="#e8ffec" emissive="#52e2ac" emissiveIntensity={1.55} />
-      </mesh>
-    </group>
-  );
-}
-
-/**
  * v11 Grand Summit Heaven-Gate Sky Temple (`v11_summit_sky_temple.glb`):
  * Scales proportionally with the summit terrace while keeping exact 0.000m seated alignment!
  */

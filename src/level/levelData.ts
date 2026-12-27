@@ -1,3 +1,4 @@
+import {courseOffsets} from './courseOffsets.ts';
 import { getZoneForAltitude, PHYSICS, type AltitudeZone } from '../physics/constants.ts';
 import { computeBallisticReachAtDy } from '../physics/slopePhysics.ts';
 
@@ -442,7 +443,7 @@ export function measureTrueColliderTransition(
   return { trueEdgeGap: bestDist, trueDy: toSurf.topY - fromSurf.topY };
 }
 
-function shiftStageXZ(stage: LevelStage, dx: number, dz: number): void {
+export function shiftStageXZ(stage: LevelStage, dx: number, dz: number): void {
   stage.position = [round2(stage.position[0] + dx), stage.position[1], round2(stage.position[2] + dz)];
   if (stage.bridgeStart) {
     stage.bridgeStart = [round2(stage.bridgeStart[0] + dx), stage.bridgeStart[1], round2(stage.bridgeStart[2] + dz)];
@@ -2775,7 +2776,7 @@ function buildCrossWeaveForSegment(params: {
     for (let K = kMin; K <= kMax; K++) {
       // Ensure per-hop vertical step stays strictly <= 1.85m so BOTH directions are pure single-jumpable!
       if (Math.abs(pB[1] - pA[1]) / (K + 1) > 1.88) continue;
-      for (const waveAmp of [1.45, -1.45, 0.75, 0]) {
+      for (const waveAmp of [1.45, -1.45, 0.75, -0.75, 2.15, -2.15, 0]) {
         const pads: LevelStage[] = [];
         let ok = true;
         const kindOrder: ('pillar' | 'pad' | 'crumble')[] =
@@ -2852,7 +2853,7 @@ function buildCrossWeaveForSegment(params: {
     }
   }
   // Also weave direct Left <-> Right high-altitude cross-cuts wherever the two outer wings pass near each other!
-  for (let i = 3; i < leftStages.length - 2; i += 5) {
+  for (let i = 3; i < leftStages.length - 2; i += 4) {
     const lSt = leftStages[i];
     if (lSt.type === 'bridge' || lSt.type === 'sky_slide' || lSt.type === 'ruin_gauntlet') continue;
     tryWeavePair(lSt, 'left', rightStages, 'right');
@@ -2924,7 +2925,15 @@ function buildChaseSpawnPresets(stages: readonly LevelStage[]): Record<20 | 30 |
   };
 }
 
+// Apply calibrated horizontal translations only once all forks have been built.
+function calibrateDecks(stages: LevelStage[]) {
+  for (const stage of stages) {
+    const offset = courseOffsets[stage.id];
+    if (offset) shiftStageXZ(stage, ...offset);
+  }
+}
 const CORE_BUILD = buildCoreCourse();
+calibrateDecks(CORE_BUILD.stages);
 export const LEVEL_STAGES: LevelStage[] = CORE_BUILD.stages;
 export const MAIN_SPINE_STAGES: LevelStage[] = CORE_BUILD.mainStages;
 export const SHORTCUT_BRANCHES: ShortcutBranchDef[] = CORE_BUILD.shortcuts;
@@ -3061,6 +3070,7 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
   }
 
   const allChunkStages = [...mainChunkStages, ...extraStages];
+  calibrateDecks(allChunkStages);
   ENDLESS_CACHE.set(chunkIdx, {
     stages: allChunkStages,
     mainStages: mainChunkStages,

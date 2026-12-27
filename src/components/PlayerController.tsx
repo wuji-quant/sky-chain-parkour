@@ -126,6 +126,7 @@ const FOOT_RAY_OFFSETS: readonly [number, number][] = [
   [-0.24, 0],
   [0, 0.24],
   [0, -0.24],
+  [0.17, 0.17], [-0.17, 0.17], [0.17, -0.17], [-0.17, -0.17],
 ];
 
 function filterNonPartySolid(collider: RAPIER.Collider): boolean {
@@ -848,8 +849,8 @@ export function PlayerController() {
     selfBody: RapierRigidBody,
     outNormal: THREE.Vector3
   ): { grounded: boolean; slopeDeg: number; groundY: number } => {
-    const startY = pos.y - 0.28;
-    const maxToi = 0.72;
+    const startY = pos.y - PHYSICS.PLAYER_FOOT_OFFSET + 0.38;
+    const maxToi = 0.62;
 
     let bestToi = Infinity;
     let bestNx = 0;
@@ -870,15 +871,17 @@ export function PlayerController() {
         selfBody,
         filterNonPartySolid
       );
-      if (hit && hit.timeOfImpact <= maxToi && hit.timeOfImpact < bestToi) {
-        const nrm = hit.normal;
-        if (nrm && nrm.y > 0.15) {
-          bestToi = hit.timeOfImpact;
-          bestNx = nrm.x;
-          bestNy = nrm.y;
-          bestNz = nrm.z;
-        }
-      }
+      if (!hit || !isWalkableSlopeNormal(hit.normal.y)) continue;
+      // Project each contact plane back to the capsule axis. The sphere's
+      // lowest point sits r(sec(theta)-1) above an inclined plane.
+      const n = hit.normal;
+      const toi = hit.timeOfImpact - (ox*n.x + oz*n.z)/n.y - PHYSICS.PLAYER_RADIUS*(1/n.y - 1);
+      if (toi < 0.26 || toi > 0.435 || toi >= bestToi) continue;
+      bestToi = toi;
+      bestNx = n.x;
+      bestNy = n.y;
+      bestNz = n.z;
+      if (i === 0) break;
     }
 
     if (bestToi <= maxToi) {
@@ -1001,11 +1004,9 @@ export function PlayerController() {
       const dx = pos.x - pad.center.x;
       const dz = pos.z - pad.center.z;
       const dy = footY - pad.center.y;
-      const captureR = pad.radius + 0.24;
-      // Trigger seamlessly both when landing on top of the mushroom cap AND when stepping into the glowing ring on deck!
-      if (dx * dx + dz * dz <= captureR * captureR && dy >= -1.45 && dy <= 0.95 && vel.y <= 4.0) {
-        const fromDeckBonus = dy < -0.55 ? 1.8 : 0.0;
-        vel.y = pad.power + fromDeckBonus;
+      const captureR = pad.radius;
+      if (dx * dx + dz * dz <= captureR * captureR && dy >= -0.08 && dy <= 0.055 && vel.y <= 2.15) {
+        vel.y = pad.power;
         pad.lastBounceTime = nowSec;
         return true;
       }
@@ -1315,7 +1316,6 @@ export function PlayerController() {
     _forward.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
     _right.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
     const keys = keysRef.current;
-    // BouncyMushroomProp samples the local render clock for its squash animation.
     const nowSec = state.clock.elapsedTime;
     const nowPerf = performance.now();
 
@@ -1399,7 +1399,8 @@ export function PlayerController() {
         const surf = probeGroundSurface(m.pos, b, groundNormalsRef.current[i]);
         // Tolerate tiny Rapier contact-resolve rebound on flat touchdown so buffered bunny-hops NEVER miss a frame!
         const maxGroundedVy =
-          surf.slopeDeg > 4 ? PHYSICS.RUN_SPEED * Math.sin((surf.slopeDeg * Math.PI) / 180) + 1.8 : 2.15;
+          2.15 - (m.vel.x * groundNormalsRef.current[i].x + m.vel.z * groundNormalsRef.current[i].z) /
+            Math.max(0.5, groundNormalsRef.current[i].y);
         grounded = surf.grounded && m.vel.y <= maxGroundedVy;
         groundSlopeDegRef.current[i] = grounded ? surf.slopeDeg : 0;
 
@@ -1407,15 +1408,9 @@ export function PlayerController() {
         if (grounded && surf.groundY > -9000) {
           const footY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
           const pen = surf.groundY - footY;
-          if (pen > -0.004 && pen < 0.36) {
-            m.pos.y += pen + 0.008;
+          if (Math.abs(pen + 0.003) > 0.001 && pen > -0.056 && pen < 0.13) {
+            m.pos.y += pen + 0.003;
             b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
-          } else if (pen < -0.016 && pen > -0.24 && m.vel.y <= 0.15) {
-            const settleStep = Math.min(-pen - 0.008, dt * 4.2);
-            if (settleStep > 0) {
-              m.pos.y -= settleStep;
-              b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
-            }
           }
         }
       } else {
@@ -1454,7 +1449,7 @@ export function PlayerController() {
       }
 
       coyoteRef.current[i] = grounded ? PHYSICS.COYOTE_TIME : Math.max(0, coyoteRef.current[i] - dt);
-      jumpBufRef.current[i] = Math.max(0, jumpBufRef.current[i] - dt);
+
       speedGlideTimerRef.current[i] = Math.max(0, speedGlideTimerRef.current[i] - dt);
     }
 
@@ -1821,7 +1816,14 @@ export function PlayerController() {
       const gNorm = groundNormalsRef.current[i];
 
       // Pure Single-Jump Takeoff (zero double jump: crisp ground/coyote jump + buffered bunny-hop!)
-      if (jumpBufRef.current[i] > 0 && coyoteRef.current[i] > 0) {
+      if (m.grounded && checkBouncePad(m.pos, m.vel, nowSec)) {
+        coyoteRef.current[i] = jumpBufRef.current[i] = 0;
+        detachRef.current[i] = PHYSICS.DETACH_WINDOW;
+        m.jumpLaunchTimer = 0.12;
+        m.grounded = false;
+        _justJumped[i] = true;
+        if (i === leadIdx) soundEngine.playBounce();
+      } else if (jumpBufRef.current[i] > 0 && coyoteRef.current[i] > 0) {
         const boostRunSpeed = PHYSICS.RUN_SPEED * speedScale * (onBoostRamp ? _boostSample.speedMult : 1.0);
         const boostJumpVy = PHYSICS.JUMP_VELOCITY + (onBoostRamp ? _boostSample.launchBonusVy : 0);
         const jv = computeSlopeJumpVelocity(
@@ -1857,6 +1859,7 @@ export function PlayerController() {
         }
       }
 
+      jumpBufRef.current[i] = Math.max(0, jumpBufRef.current[i] - dt);
       const isBracingGround = m.grounded && _wantWinchArr[i] && n > 1;
       const effectiveSpeed =
         PHYSICS.RUN_SPEED *
@@ -1918,7 +1921,7 @@ export function PlayerController() {
         const targetVx = hasInput ? _wish.x * airTargetSpeed : 0;
         const targetVz = hasInput ? _wish.z * airTargetSpeed : 0;
         const baseRate = hasInput ? (isTurning ? PHYSICS.AIR_TURN_ACCEL : PHYSICS.AIR_ACCEL) : PHYSICS.AIR_DECEL;
-        const rate = baseRate * (nearApex ? 1.18 : 1.0);
+        const rate = _justJumped[i] && !hasInput ? 0 : baseRate * (nearApex ? 1.18 : 1.0);
         const maxStep = rate * dt;
         const dvx = targetVx - m.vel.x;
         const dvz = targetVz - m.vel.z;
@@ -1955,16 +1958,8 @@ export function PlayerController() {
         m.vel.y = Math.max(PHYSICS.MAX_FALL_SPEED, m.vel.y + PHYSICS.GRAVITY * gMult * dt);
       }
 
-      if (checkBouncePad(m.pos, m.vel, nowSec)) {
-        coyoteRef.current[i] = 0;
-        detachRef.current[i] = PHYSICS.DETACH_WINDOW;
-        m.jumpLaunchTimer = 0.12;
-        m.grounded = false;
-        if (i === leadIdx) soundEngine.playBounce();
-      }
-
       // Tier 1: Airborne Rim Forgiveness (`0.02m .. 0.46m` below top rim) -> glides onto pillar/island lip without bonking!
-      if (!m.grounded && !inUp && rimStepCooldownRef.current[i] <= 0 && m.vel.y <= 5.5) {
+      if (!m.grounded && !inUp && detachRef.current[i] <= 0 && rimStepCooldownRef.current[i] <= 0 && m.vel.y <= 0) {
         const hSpd = Math.hypot(m.vel.x, m.vel.z);
         if (_wish.lengthSq() > 0.04 || hSpd > 1.2) {
           const rx = _wish.lengthSq() > 0.04 ? _wish.x : m.vel.x;
@@ -1973,7 +1968,8 @@ export function PlayerController() {
           if (rim) {
             m.pos.set(rim.targetX, rim.targetY, rim.targetZ);
             b.setTranslation({ x: rim.targetX, y: rim.targetY, z: rim.targetZ }, true);
-            m.vel.y = Math.max(0, m.vel.y * 0.2);
+            m.vel.y = 0;
+            ledgeCooldownRef.current[i] = 0.14;
             m.grounded = true;
             coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
             rimStepCooldownRef.current[i] = 0.14;

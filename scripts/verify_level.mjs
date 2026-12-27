@@ -1,3 +1,8 @@
+import {checkMeshes} from './audit_geometry.mjs';
+import {clearance,checkSpawnCeilings} from './clearance.mjs';
+import {writeFileSync} from 'node:fs';
+const jumps=[];
+
 import {
   CHASE_SPAWN_PRESETS,
   CROSS_WEAVE_LINKS,
@@ -38,6 +43,7 @@ const endlessMainAll = endlessMetas.flatMap((m) => m.mainStages);
 const endlessAll = endlessMetas.flatMap((m) => m.stages);
 const mainPlusEndless = [...MAIN_SPINE_STAGES, ...endlessMainAll];
 const allStages = [...LEVEL_STAGES, ...endlessAll];
+checkMeshes(allStages);
 const stageById = new Map(allStages.map((s) => [s.id, s]));
 
 const coreLeftCount = LEVEL_STAGES.filter((s) => s.branch === 'left').length;
@@ -218,6 +224,8 @@ function verifyTransition(cur, next, contextLabel, bucketKey) {
       ? computeBallisticReachAtDy(dy, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false)
       : null;
 
+  jumps.push([cur,next,Math.min(safeMaxHoriz, Math.sqrt(max3DChainCap**2-dy**2),
+    unboostedBallistic ? unboostedBallistic.maxHorizDist*.845 : Infinity)]);
   if (cur.type !== 'bounce' && cur.type !== 'boost_ramp' && cur.type !== 'sky_slide' && dy > maxObservedRegularDy) {
     maxObservedRegularDy = dy;
   }
@@ -424,28 +432,26 @@ for (const s of allStages) {
   }
 }
 
-// 8. Assert ZERO 3D spatial overlaps between non-adjacent core stages
-let spatialOverlaps = 0;
-for (let i = 0; i < LEVEL_STAGES.length; i++) {
-  for (let j = i + 1; j < LEVEL_STAGES.length; j++) {
-    const a = LEVEL_STAGES[i];
-    const b = LEVEL_STAGES[j];
-    if (Math.abs(a.index - b.index) <= 1 && a.branch === b.branch) continue;
-    if (Math.abs(a.position[1] - b.position[1]) > 3.6) continue;
-    const dist = Math.hypot(a.position[0] - b.position[0], a.position[2] - b.position[2]);
-    const ra = Math.min(4.8, Math.max(a.size[0], a.size[2]) * 0.42);
-    const rb = Math.min(4.8, Math.max(b.size[0], b.size[2]) * 0.42);
-    if (dist < ra + rb - 0.6) {
-      console.error(
-        `FAIL (Spatial Overlap): ${a.id}(${a.type},${a.branch}) vs ${b.id}(${b.type},${b.branch}) dist=${dist.toFixed(2)}m < ${(ra + rb - 0.6).toFixed(2)}m`
-      );
-      spatialOverlaps++;
-      failures++;
-    }
-  }
+// Validate platform volumes and held-jump paths including reverse crossings.
+const solve = process.argv.includes('--calibrate');
+import {courseOffsets} from '../src/level/courseOffsets.ts';
+import {shiftStageXZ} from '../src/level/levelData.ts';
+if(solve)for(const s of allStages){
+  const d=courseOffsets[s.id];
+  if(d)shiftStageXZ(s,-d[0],-d[1]);
 }
+const {errors,offsets}=clearance(allStages,jumps,solve);
+if(solve && !errors.length){
+  writeFileSync('src/level/courseOffsets.ts','export const courseOffsets: Record<string,[number,number]> = '+JSON.stringify(offsets).replaceAll('],','],\n')+';\n');
+  console.log('Saved offsets. Run verify:level to validate the calibrated course.');
+  process.exit(0);
+}
+const spatialOverlaps=errors.length;
+if(errors.length){console.error(errors.slice(0,20));failures+=errors.length}
+console.log(`2.4m clearance: ${jumps.length} directed jumps, ${errors.length} conflicts`);
 
 // 9. Full Checkpoint (13 core + 14 endless) AND 3 Chase Lead Spawn Presets Clearance Audit!
+const checkSpawn = checkSpawnCeilings(allStages);
 const allCheckpoints = allStages.filter((s) => s.checkpoint);
 let spawnAuditSlots = 0;
 let worstObsMargin = Infinity;
@@ -470,6 +476,7 @@ for (const cpStage of allCheckpoints) {
     for (let i = 0; i < slots.length; i++) {
       spawnAuditSlots++;
       const s = slots[i];
+      checkSpawn(cpStage,s);
       const edgeM = getPlatformEdgeMargin(spec, s.x, s.z);
       if (edgeM < worstEdgeMargin) worstEdgeMargin = edgeM;
       if (edgeM < 0.24) {
@@ -522,6 +529,7 @@ for (const [leadKey, preset] of Object.entries(CHASE_SPAWN_PRESETS)) {
     spawnOffset: st.checkpoint?.spawnOffset,
   };
   const slot = computePartySpawnPositions(spec, 1)[0];
+  checkSpawn(st,slot);
   const edgeM = getPlatformEdgeMargin(spec, slot.x, slot.z);
   const obsList = getCheckpointObstacles(spec);
   let minObs = Infinity;
@@ -639,5 +647,5 @@ if (failures > 0) {
 }
 
 console.log(
-  `PASS: All ${LEVEL_STAGES.length} v13 Core stages (main + 24 wings + 60 bidirectional cross-weaves + 4 shortcuts) + ${endlessAll.length} Endless stages passed STRICT TRUE-3D-COLLIDER + Equal-Difficulty + NavGraph Connectivity + Spawn Clearance checks!`
+  `PASS: All ${LEVEL_STAGES.length} v13 Core stages (main + 24 wings + ${CROSS_WEAVE_LINKS.length} bidirectional cross-weaves + 4 shortcuts) + ${endlessAll.length} Endless stages passed STRICT TRUE-3D-COLLIDER + Equal-Difficulty + NavGraph Connectivity + Spawn Clearance checks!`
 );

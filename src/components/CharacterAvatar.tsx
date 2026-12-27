@@ -176,7 +176,9 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
     if (!m || !rootRef.current) return;
 
     const targetX = m.pos.x;
-    const targetY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
+    // Undo the spherical support offset for the visual foot pivot only.
+    const lift = m.grounded ? PHYSICS.PLAYER_RADIUS * (1 / Math.cos(m.slopeDeg * Math.PI / 180) - 1) : 0;
+    const targetY = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET - lift;
     const targetZ = m.pos.z;
     const curPos = rootRef.current.position;
     const distSq =
@@ -185,7 +187,7 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
       (targetZ - curPos.z) * (targetZ - curPos.z);
 
     // High-frequency exponential smoothing bridges deterministic 60Hz Rapier steps smoothly onto 120Hz/144Hz monitors!
-    if (!visualInitializedRef.current || distSq > 1.44) {
+    if (!visualInitializedRef.current || distSq > 1.44 || m.grounded) {
       curPos.set(targetX, targetY, targetZ);
       visualInitializedRef.current = true;
     } else {

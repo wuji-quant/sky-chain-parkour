@@ -179,7 +179,7 @@ export function detectRimStepUp(
   // Ensure unobstructed space directly above the rim lip (only real solid colliders)
   const targetX = edgeX - wallNormalX * 0.28;
   const targetZ = edgeZ - wallNormalZ * 0.28;
-  const targetY = topY + PHYSICS.PLAYER_FOOT_OFFSET + 0.02;
+  const targetY = topY + PHYSICS.PLAYER_FOOT_OFFSET + 0.006;
 
   if (!hasCapsuleClearance(rapier, world, targetX, targetY, targetZ, selfBody)) {
     return null;

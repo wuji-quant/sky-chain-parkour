@@ -130,7 +130,7 @@ function mergeNonIndexedGeoms(parts: THREE.BufferGeometry[]): THREE.BufferGeomet
 function buildWildflowerGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const addColored = (geom: THREE.BufferGeometry, hex: string, tx = 0, ty = 0, tz = 0, rx = 0, ry = 0, rz = 0) => {
-    const g = geom.toNonIndexed();
+    const g = geom.index ? geom.toNonIndexed() : geom;
     if (rx) g.rotateX(rx);
     if (ry) g.rotateY(ry);
     if (rz) g.rotateZ(rz);
@@ -169,7 +169,7 @@ function buildWildflowerGeometry(): THREE.BufferGeometry {
 }
 
 function buildBoulderGeometry(): THREE.BufferGeometry {
-  const g = new THREE.DodecahedronGeometry(0.5, 1).toNonIndexed();
+  const g = new THREE.DodecahedronGeometry(0.5, 1);
   const p = g.attributes.position;
   const cols = new Float32Array(p.count * 3);
   const cBot = new THREE.Color('#66625a');
@@ -200,7 +200,7 @@ function buildBoulderGeometry(): THREE.BufferGeometry {
 function buildHangingVineGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const addPart = (geom: THREE.BufferGeometry, hex: string, tx: number, ty: number, tz: number, rx = 0, ry = 0, rz = 0) => {
-    const g = geom.toNonIndexed();
+    const g = geom.index ? geom.toNonIndexed() : geom;
     if (rx) g.rotateX(rx);
     if (ry) g.rotateY(ry);
     if (rz) g.rotateZ(rz);
@@ -391,7 +391,7 @@ export function ChunkFoliageEcosystem({
     const heroBushes: InstancedBushPlacement[] = [];
 
     for (const s of stages) {
-      if (s.type !== 'static' && s.type !== 'pillar' && s.type !== 'bounce') {
+      if (s.type !== 'static') {
         continue;
       }
 
@@ -404,7 +404,7 @@ export function ChunkFoliageEcosystem({
       const rzMax = exactR * 0.94;
       const isStart = s.propTag === 'start_meadow';
       const isSummit = Boolean(s.isSummit);
-      const isPillar = s.type === 'pillar';
+
 
       const boulderTint =
         s.zone === 'snowpeak'
@@ -431,10 +431,10 @@ export function ChunkFoliageEcosystem({
 
       // 2. Subtle Flat Ground Pebbles (max 8cm tall -> zero trip/clip look)
       if (!isSummit) {
-        const pebbleCount = isPillar ? 3 : isStart ? 12 : 5;
+        const pebbleCount = isStart ? 12 : 5;
         for (let i = 0; i < pebbleCount; i++) {
           const ang = rand() * Math.PI * 2;
-          const rr = 0.25 + rand() * 0.62;
+          const rr = 0.78 + rand() * 0.14;
           const sc = 0.12 + rand() * 0.16;
           boulders.push({
             x: x + Math.cos(ang) * rxMax * rr,
@@ -450,11 +450,11 @@ export function ChunkFoliageEcosystem({
       }
 
       // 3. Vibrant 3D Wildflowers rising organically out of the lush GPU grass sea (kept clean on cross pads!)
-      if (!isSummit && !isPillar && s.branch !== 'cross' && (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill')) {
+      if (!isSummit &&  s.branch !== 'cross' && (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill')) {
         const flowerCount = isStart ? 38 : s.branch === 'left' || s.branch === 'right' ? 4 : Math.round(7 + rand() * 7);
         for (let i = 0; i < flowerCount; i++) {
           const ang = rand() * Math.PI * 2;
-          const rr = 0.2 + rand() * 0.72;
+          const rr = 0.67 + rand() * 0.25;
           const fx = x + Math.cos(ang) * rxMax * rr;
           const fz = z + Math.sin(ang) * rzMax * rr;
           const sc = 0.68 + rand() * 0.54;
@@ -473,7 +473,7 @@ export function ChunkFoliageEcosystem({
 
       // 4. Cascading 3D Hanging Cliff Vines draping over rim rocks
       if (!isSummit) {
-        const vineCount = isPillar ? 3 : isStart ? 14 : Math.max(5, Math.round((w + d) * 0.62));
+        const vineCount = isStart ? 14 : Math.max(5, Math.round((w + d) * 0.62));
         for (let i = 0; i < vineCount; i++) {
           const ang = (i / vineCount) * Math.PI * 2 + rand() * 0.4;
           const vx = x + Math.cos(ang) * (rxMax * 1.07);
@@ -505,7 +505,6 @@ export function ChunkFoliageEcosystem({
           { key: `${s.id}_b2`, position: [x + 2.3 * sRatio, y, z - 2.55 * sRatio], scale: 0.72 * sRatio, rotationY: 3.6 }
         );
       } else if (
-        !isPillar &&
         !isSummit &&
         w >= 4.8 &&
         (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill' || s.zone === 'snowpeak')

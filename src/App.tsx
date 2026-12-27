@@ -202,7 +202,7 @@ export default function App() {
     <div className="app-shell">
       <AudioSync inGame={playing} />
       <Canvas
-        shadows="soft"
+        shadows="percentage"
         dpr={dpr}
         camera={{ fov: 56, near: 0.12, far: 1800, position: [0, 5.5, 9.5] }}
         gl={{

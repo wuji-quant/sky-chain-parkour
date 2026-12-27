@@ -114,7 +114,7 @@ export function FollowCamera() {
     let avgX = lead.pos.x;
     let avgY = lead.pos.y;
     let avgZ = lead.pos.z;
-    if (n > 1) {
+    if (n > 1 && !runtimeRef.chainDisabled) {
       let sx = 0, sy = 0, sz = 0;
       for (let i = 0; i < n; i++) {
         sx += runtimeRef.party[i].pos.x;

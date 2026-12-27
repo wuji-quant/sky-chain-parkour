@@ -438,3 +438,45 @@
   font-size: 12px;
   font-weight: 600;
 }
+.peer-tag-chaser {
+  background: rgba(132, 18, 34, 0.88);
+  border: 1px solid rgba(255, 110, 124, 0.72);
+  color: #ffd6da !important;
+}
+.peer-tag-runner {
+  background: rgba(18, 88, 66, 0.86);
+  border: 1px solid rgba(126, 255, 207, 0.65);
+  color: #d6fff0 !important;
+}
+.toggle.toggle-3 button {
+  width: 72px;
+  font-size: 13px;
+}
+.role-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.role-pill.role-runner {
+  background: rgba(34, 150, 108, 0.28);
+  border: 1px solid rgba(114, 240, 186, 0.65);
+  color: #9ff8cf;
+}
+.role-pill.role-chaser {
+  background: rgba(196, 36, 56, 0.30);
+  border: 1px solid rgba(255, 112, 128, 0.68);
+  color: #ffb8c0;
+}
+.start-menu .role-switch-btn {
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  border: 1px solid #ffda9355;
+  background: #ffda9318;
+  color: var(--gold);
+}
+.start-menu .role-switch-btn:hover {
+  background: #ffda9332;
+}

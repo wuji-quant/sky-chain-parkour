@@ -121,42 +121,90 @@ function useObstacleRegistration(id: string, x: number, y: number, z: number, ra
   }, [id, x, y, z, radius, enabled]);
 }
 
+// Shared unit plateau geometries for zero-allocation InstancedMesh batching (top flush at Y=0.000m!)
+const SHARED_ROUND_TOP_GEOM = new THREE.CylinderGeometry(0.5, 0.465, 0.38, 24);
+const SHARED_ROUND_RIM_GEOM = new THREE.CylinderGeometry(0.47, 0.39, 0.36, 18);
+const SHARED_UNIT_BOX_GEOM = new THREE.BoxGeometry(1, 1, 1);
+
 /**
- * v11 Single-Draw-Call Pure bpy + Cycles GPU Baked Instanced Understructures:
- * Renders floating island bases, carved stepping pillars, twin-arch stone viaduct bridges
- * (including 31.3m S13), and carved stone beams in 1 InstancedMesh draw call per type!
- * Every walkable top surface is hard-verified flush at local Y=0.000m (<= 0.005m error).
+ * v13 Single-Draw-Call Pure bpy + Cycles GPU Baked Instanced Platform & Understructure Batcher:
+ * Renders floating island bases, carved stepping pillars, twin-arch stone viaduct bridges,
+ * carved stone beams, cantilever stone stairs, boost ramp hulls, AND all static plateau decks/rims
+ * in unified InstancedMesh draw calls with accurate world bounding spheres for frustum culling!
+ * Every walkable top surface is hard-verified flush at exact stage Y (<= 0.005m error).
  */
-function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
+function ChunkInstancedUnderstructures({ stages, mats }: { stages: LevelStage[]; mats: MaterialSet }) {
   const islandBase = useExtractedV11Mesh('/assets/models/v11_sky_island_base.glb', '#ffedc4', 0.40);
   const pillarMesh = useExtractedV11Mesh('/assets/models/v11_carved_pillar.glb', '#ffedc4', 0.42);
   const archBridgeMesh = useExtractedV11Mesh('/assets/models/v11_stone_arch_bridge.glb', '#ffedc4', 0.42);
   const stoneBeamMesh = useExtractedV11Mesh('/assets/models/v11_carved_stone_beam.glb', '#ffe2a6', 0.40);
+  const cantileverMesh = useExtractedV11Mesh('/assets/models/v11_cantilever_stone_stairs.glb', '#ffe2a6', 0.44);
+  const boostRampMesh = useExtractedV11Mesh('/assets/models/v11_rune_boost_ramp.glb', '#ffe9a8', 0.46);
 
   const islandRef = useRef<THREE.InstancedMesh>(null);
   const pillarRef = useRef<THREE.InstancedMesh>(null);
   const archBridgeRef = useRef<THREE.InstancedMesh>(null);
   const stoneBeamRef = useRef<THREE.InstancedMesh>(null);
+  const cantileverRef = useRef<THREE.InstancedMesh>(null);
+  const boostRampRef = useRef<THREE.InstancedMesh>(null);
+  const celTopRef = useRef<THREE.InstancedMesh>(null);
+  const celGoldRef = useRef<THREE.InstancedMesh>(null);
+  const celBaseRef = useRef<THREE.InstancedMesh>(null);
+
+  interface UnderItem {
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    ry: number;
+    quat?: THREE.Quaternion;
+  }
 
   const buckets = useMemo(() => {
-    interface UnderItem {
-      x: number;
-      y: number;
-      z: number;
-      sx: number;
-      sy: number;
-      sz: number;
-      ry: number;
-    }
     const islands: UnderItem[] = [];
     const pillars: UnderItem[] = [];
     const brokenBridges: UnderItem[] = [];
     const timberBeams: UnderItem[] = [];
+    const cantilevers: UnderItem[] = [];
+    const boostRamps: UnderItem[] = [];
+    const celTops: UnderItem[] = [];
+    const celGolds: UnderItem[] = [];
+    const celBases: UnderItem[] = [];
+    const roundByBiome = new Map<
+      string,
+      { deckMat: THREE.Material; rimMat: THREE.Material; tops: UnderItem[]; rims: UnderItem[] }
+    >();
 
     for (const s of stages) {
       const [x, y, z] = s.position;
       const [w, h, d] = s.size;
       const yawJitter = (s.index * 1.37) % (Math.PI * 2);
+
+      if (s.type === 'static') {
+        if (s.zone === 'celestial') {
+          celTops.push({ x, y: y - 0.16, z, sx: w, sy: 0.32, sz: d, ry: 0 });
+          celGolds.push({ x, y: y - 0.36, z, sx: w + 0.14, sy: 0.12, sz: d + 0.14, ry: 0 });
+          celBases.push({ x, y: y - 0.62, z, sx: w * 0.9, sy: 0.42, sz: d * 0.9, ry: 0 });
+        } else {
+          const bKey = s.zone === 'tundra' && s.propTag === 'ruin_gate' ? 'tundra_stone' : s.zone;
+          let group = roundByBiome.get(bKey);
+          if (!group) {
+            group = {
+              deckMat: selectDeckMaterial(s, mats),
+              rimMat: selectRimMaterial(s, mats),
+              tops: [],
+              rims: [],
+            };
+            roundByBiome.set(bKey, group);
+          }
+          const diam = Math.min(w, d);
+          group.tops.push({ x, y: y - 0.19, z, sx: diam, sy: 1, sz: diam, ry: 0 });
+          group.rims.push({ x, y: y - 0.54, z, sx: diam, sy: 1, sz: diam, ry: 0 });
+        }
+      }
+
       if (
         (s.type === 'static' ||
           s.type === 'bounce' ||
@@ -191,10 +239,176 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
         const sy = Math.max(h * 1.05, 0.96) / Math.max(stoneBeamMesh.size.y, 0.1);
         const szScale = d / Math.max(stoneBeamMesh.size.z, 0.1);
         timberBeams.push({ x, y, z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 });
+      } else if (s.type === 'cantilever_ledge' && s.cantilever && cantileverMesh) {
+        const cfg = s.cantilever;
+        const wingLenActual = cfg.wingLen * 0.78 + cfg.wingWidth * 0.45;
+        const sx = cfg.wingWidth / Math.max(cantileverMesh.size.x, 0.1);
+        const sy = Math.max(h * 1.35, 1.55) / Math.max(cantileverMesh.size.y, 0.1);
+        const szScale = wingLenActual / Math.max(cantileverMesh.size.z, 0.1);
+        const ent = cfg.entryPoint;
+        const ext = cfg.exitPoint;
+        const mid1x = (ent[0] + x) * 0.5;
+        const mid1z = (ent[2] + z) * 0.5;
+        const mid2x = (x + ext[0]) * 0.5;
+        const mid2z = (z + ext[2]) * 0.5;
+        const outYaw = Math.atan2(ext[0] - x, ext[2] - z);
+        cantilevers.push(
+          { x: mid1x, y, z: mid1z, sx, sy, sz: szScale, ry: s.rotationY ?? 0 },
+          { x: mid2x, y, z: mid2z, sx, sy, sz: szScale, ry: outYaw }
+        );
+      } else if (s.type === 'boost_ramp' && s.boostRamp && boostRampMesh) {
+        const cfg = s.boostRamp;
+        const placed = computeFlushBridgePlacement(cfg.start, cfg.end, 0.06);
+        const sx = cfg.width / Math.max(boostRampMesh.size.x, 0.1);
+        const szScale = placed.slopeLen / Math.max(boostRampMesh.size.z, 0.1);
+        boostRamps.push({
+          x: placed.mid[0],
+          y: placed.mid[1],
+          z: placed.mid[2],
+          sx,
+          sy: 1.0,
+          sz: szScale,
+          ry: 0,
+          quat: placed.quat.clone(),
+        });
       }
     }
-    return { islands, pillars, brokenBridges, timberBeams };
-  }, [stages, islandBase, pillarMesh, archBridgeMesh, stoneBeamMesh]);
+    return {
+      islands,
+      pillars,
+      brokenBridges,
+      timberBeams,
+      cantilevers,
+      boostRamps,
+      celTops,
+      celGolds,
+      celBases,
+      roundGroups: Array.from(roundByBiome.entries()),
+    };
+  }, [stages, mats, islandBase, pillarMesh, archBridgeMesh, stoneBeamMesh, cantileverMesh, boostRampMesh]);
+
+  const fillInstanced = (mesh: THREE.InstancedMesh | null, items: UnderItem[]) => {
+    if (!mesh || items.length === 0) return;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      _dummy.position.set(it.x, it.y, it.z);
+      if (it.quat) _dummy.quaternion.copy(it.quat);
+      else _dummy.rotation.set(0, it.ry, 0);
+      _dummy.scale.set(it.sx, it.sy, it.sz);
+      _dummy.updateMatrix();
+      mesh.setMatrixAt(i, _dummy.matrix);
+    }
+    mesh.count = items.length;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  };
+
+  useEffect(() => {
+    fillInstanced(islandRef.current, buckets.islands);
+    fillInstanced(pillarRef.current, buckets.pillars);
+    fillInstanced(archBridgeRef.current, buckets.brokenBridges);
+    fillInstanced(stoneBeamRef.current, buckets.timberBeams);
+    fillInstanced(cantileverRef.current, buckets.cantilevers);
+    fillInstanced(boostRampRef.current, buckets.boostRamps);
+    fillInstanced(celTopRef.current, buckets.celTops);
+    fillInstanced(celGoldRef.current, buckets.celGolds);
+    fillInstanced(celBaseRef.current, buckets.celBases);
+  }, [buckets]);
+
+  return (
+    <group name="chunk-instanced-understructures">
+      {buckets.roundGroups.map(([bKey, grp]) => (
+        <InstancedRoundBiomeBatch
+          key={bKey}
+          deckMat={grp.deckMat}
+          rimMat={grp.rimMat}
+          tops={grp.tops}
+          rims={grp.rims}
+        />
+      ))}
+      {buckets.celTops.length > 0 && (
+        <>
+          <instancedMesh
+            ref={celTopRef}
+            args={[SHARED_UNIT_BOX_GEOM, mats.temple, buckets.celTops.length]}
+            castShadow
+            receiveShadow
+          />
+          <instancedMesh
+            ref={celGoldRef}
+            args={[SHARED_UNIT_BOX_GEOM, mats.goldAccent, buckets.celGolds.length]}
+          />
+          <instancedMesh
+            ref={celBaseRef}
+            args={[SHARED_UNIT_BOX_GEOM, mats.temple, buckets.celBases.length]}
+          />
+        </>
+      )}
+      {islandBase && buckets.islands.length > 0 && (
+        <instancedMesh
+          ref={islandRef}
+          args={[islandBase.geom, islandBase.mat, buckets.islands.length]}
+          receiveShadow
+        />
+      )}
+      {pillarMesh && buckets.pillars.length > 0 && (
+        <instancedMesh
+          ref={pillarRef}
+          args={[pillarMesh.geom, pillarMesh.mat, buckets.pillars.length]}
+          castShadow
+          receiveShadow
+        />
+      )}
+      {archBridgeMesh && buckets.brokenBridges.length > 0 && (
+        <instancedMesh
+          ref={archBridgeRef}
+          args={[archBridgeMesh.geom, archBridgeMesh.mat, buckets.brokenBridges.length]}
+          castShadow
+          receiveShadow
+        />
+      )}
+      {stoneBeamMesh && buckets.timberBeams.length > 0 && (
+        <instancedMesh
+          ref={stoneBeamRef}
+          args={[stoneBeamMesh.geom, stoneBeamMesh.mat, buckets.timberBeams.length]}
+          castShadow
+          receiveShadow
+        />
+      )}
+      {cantileverMesh && buckets.cantilevers.length > 0 && (
+        <instancedMesh
+          ref={cantileverRef}
+          args={[cantileverMesh.geom, cantileverMesh.mat, buckets.cantilevers.length]}
+          castShadow
+          receiveShadow
+        />
+      )}
+      {boostRampMesh && buckets.boostRamps.length > 0 && (
+        <instancedMesh
+          ref={boostRampRef}
+          args={[boostRampMesh.geom, boostRampMesh.mat, buckets.boostRamps.length]}
+          castShadow
+          receiveShadow
+        />
+      )}
+    </group>
+  );
+}
+
+function InstancedRoundBiomeBatch({
+  deckMat,
+  rimMat,
+  tops,
+  rims,
+}: {
+  deckMat: THREE.Material;
+  rimMat: THREE.Material;
+  tops: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number }[];
+  rims: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number }[];
+}) {
+  const topRef = useRef<THREE.InstancedMesh>(null);
+  const rimRef = useRef<THREE.InstancedMesh>(null);
+  const topMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
 
   useEffect(() => {
     const fill = (
@@ -212,51 +426,26 @@ function ChunkInstancedUnderstructures({ stages }: { stages: LevelStage[] }) {
       }
       mesh.count = items.length;
       mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
     };
-    fill(islandRef.current, buckets.islands);
-    fill(pillarRef.current, buckets.pillars);
-    fill(archBridgeRef.current, buckets.brokenBridges);
-    fill(stoneBeamRef.current, buckets.timberBeams);
-  }, [buckets]);
+    fill(topRef.current, tops);
+    fill(rimRef.current, rims);
+  }, [tops, rims]);
 
   return (
-    <group name="chunk-instanced-understructures">
-      {islandBase && buckets.islands.length > 0 && (
-        <instancedMesh
-          ref={islandRef}
-          args={[islandBase.geom, islandBase.mat, buckets.islands.length]}
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-      {pillarMesh && buckets.pillars.length > 0 && (
-        <instancedMesh
-          ref={pillarRef}
-          args={[pillarMesh.geom, pillarMesh.mat, buckets.pillars.length]}
-          castShadow
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-      {archBridgeMesh && buckets.brokenBridges.length > 0 && (
-        <instancedMesh
-          ref={archBridgeRef}
-          args={[archBridgeMesh.geom, archBridgeMesh.mat, buckets.brokenBridges.length]}
-          castShadow
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-      {stoneBeamMesh && buckets.timberBeams.length > 0 && (
-        <instancedMesh
-          ref={stoneBeamRef}
-          args={[stoneBeamMesh.geom, stoneBeamMesh.mat, buckets.timberBeams.length]}
-          castShadow
-          receiveShadow
-          frustumCulled={false}
-        />
-      )}
-    </group>
+    <>
+      <instancedMesh
+        ref={topRef}
+        args={[SHARED_ROUND_TOP_GEOM, topMats, tops.length]}
+        castShadow
+        receiveShadow
+      />
+      <instancedMesh
+        ref={rimRef}
+        args={[SHARED_ROUND_RIM_GEOM, rimMat, rims.length]}
+        receiveShadow
+      />
+    </>
   );
 }
 
@@ -298,52 +487,17 @@ function StaticPlatform({
   const summitScale = stage.isSummit ? Math.min(1, w / 11.8) : 1;
   const summitOffZ = -3.4 * summitScale;
 
-  const deckMat = selectDeckMaterial(stage, mats);
-  const rimMat = selectRimMaterial(stage, mats);
   const useRoundedPlateau = stage.zone !== 'celestial';
-  // Exact 1:1 visual-to-physics circular radius (zero mismatched square corners!)
+  // Exact 1:1 visual-to-physics circular radius (visual decks & rims are batch-instanced in ChunkInstancedUnderstructures!)
   const cylRadius = Math.min(w, d) * 0.5;
-  const plateauMats = useMemo(() => [rimMat, deckMat, rimMat], [rimMat, deckMat]);
 
   return (
     <group>
       <RigidBody type="fixed" position={[x, y - h / 2, z]} colliders={false}>
         {useRoundedPlateau ? (
-          <>
-            <CylinderCollider args={[h / 2, cylRadius]} friction={0.86} restitution={0} />
-            <group>
-              <mesh
-                position={[0, h / 2 - 0.19, 0]}
-                castShadow
-                receiveShadow
-                material={plateauMats}
-              >
-                <cylinderGeometry args={[cylRadius, cylRadius * 0.93, 0.38, 28]} />
-              </mesh>
-              <mesh
-                position={[0, h / 2 - 0.54, 0]}
-                receiveShadow
-                material={rimMat}
-              >
-                <cylinderGeometry args={[cylRadius * 0.94, cylRadius * 0.78, 0.36, 20]} />
-              </mesh>
-            </group>
-          </>
+          <CylinderCollider args={[h / 2, cylRadius]} friction={0.86} restitution={0} />
         ) : (
-          <>
-            <CuboidCollider args={[w * 0.5, h / 2, d * 0.5]} friction={0.86} restitution={0} />
-            <group>
-              <mesh position={[0, h / 2 - 0.16, 0]} castShadow receiveShadow material={mats.temple}>
-                <boxGeometry args={[w, 0.32, d]} />
-              </mesh>
-              <mesh position={[0, h / 2 - 0.36, 0]} material={mats.goldAccent}>
-                <boxGeometry args={[w + 0.14, 0.12, d + 0.14]} />
-              </mesh>
-              <mesh position={[0, h / 2 - 0.62, 0]} material={mats.temple}>
-                <boxGeometry args={[w * 0.9, 0.42, d * 0.9]} />
-              </mesh>
-            </group>
-          </>
+          <CuboidCollider args={[w * 0.5, h / 2, d * 0.5]} friction={0.86} restitution={0} />
         )}
 
         {stage.zone === 'aqueduct' && w >= 4.2 && (
@@ -867,7 +1021,7 @@ function DistantLandmarksInstanced({
         const [x, y, z] = s.position;
         const [w, h, d] = s.size;
 
-        if (s.type === 'bridge' && s.bridgeStart && s.bridgeEnd && bridgeRef.current && bIdx < 64) {
+        if (s.type === 'bridge' && s.bridgeStart && s.bridgeEnd && bridgeRef.current && bIdx < 160) {
           const placed = computeFlushBridgePlacement(s.bridgeStart, s.bridgeEnd, 0.14);
           _dummy.position.set(placed.mid[0], placed.mid[1], placed.mid[2]);
           _dummy.quaternion.copy(placed.quat);
@@ -877,7 +1031,7 @@ function DistantLandmarksInstanced({
           _tmpCol.set(s.zone === 'celestial' ? '#f2dfa8' : '#8f6b47');
           bridgeRef.current.setColorAt(bIdx, _tmpCol);
           bIdx++;
-        } else if (islandRef.current && iIdx < 160) {
+        } else if (islandRef.current && iIdx < 640) {
           const rad = Math.max(w, d);
           const height = Math.max(1.2, h * 0.9);
           _dummy.position.set(x, y - h * 0.35, z);
@@ -918,19 +1072,18 @@ function DistantLandmarksInstanced({
 
   return (
     <group name="distant-landmarks-instanced">
-      <instancedMesh ref={islandRef} args={[islandGeom, distantMat, 160]} frustumCulled={false} />
-      <instancedMesh ref={bridgeRef} args={[bridgeGeom, distantMat, 64]} frustumCulled={false} />
+      <instancedMesh ref={islandRef} args={[islandGeom, distantMat, 640]} frustumCulled={false} />
+      <instancedMesh ref={bridgeRef} args={[bridgeGeom, distantMat, 160]} frustumCulled={false} />
     </group>
   );
 }
 
 /**
- * v8 Rune Boost Ramp (`angled_rune_ramp.glb`):
- * - Coplanar zero-friction tilted CuboidCollider + flat-top glowing chevron GLB deck -> 0 clipping!
+ * v13 Rune Boost Ramp:
+ * - Coplanar zero-friction tilted CuboidCollider; ramp body GLB is batch-instanced in ChunkInstancedUnderstructures!
  * - Animated cyan-gold speed chevrons + directional BoostRampVolume registration.
  */
 function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkActive: boolean }) {
-  const slideAsset = useExtractedV11Mesh('/assets/models/v11_rune_boost_ramp.glb', '#ffe9a8', 0.46);
   const chevronsRef = useRef<THREE.Group>(null);
   const cfg = stage.boostRamp!;
   const placed = useMemo(() => computeFlushBridgePlacement(cfg.start, cfg.end, 0.06), [cfg.start, cfg.end]);
@@ -971,15 +1124,6 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
     }
   });
 
-  const modelScale = useMemo<[number, number, number]>(() => {
-    if (!slideAsset) return [cfg.width / 3.9, 1, placed.slopeLen / 3.6];
-    return [
-      cfg.width / Math.max(slideAsset.size.x, 0.1),
-      1.0,
-      placed.slopeLen / Math.max(slideAsset.size.z, 0.1),
-    ];
-  }, [slideAsset, cfg.width, placed.slopeLen]);
-
   return (
     <RigidBody type="fixed" position={placed.mid} quaternion={placed.quat} colliders={false}>
       <CuboidCollider
@@ -988,15 +1132,6 @@ function BoostRampPlatform({ stage, chunkActive }: { stage: LevelStage; chunkAct
         friction={0}
         restitution={0}
       />
-      {slideAsset && (
-        <mesh
-          geometry={slideAsset.geom}
-          material={slideAsset.mat}
-          scale={modelScale}
-          castShadow
-          receiveShadow
-        />
-      )}
       <group ref={chevronsRef} position={[0, 0.055, 0]}>
         {[0, 1, 2].map((idx) => (
           <mesh key={idx} rotation={[-Math.PI / 2, 0, Math.PI / 2]}>
@@ -1034,19 +1169,16 @@ function NonCircularSpanPlatform({ stage }: { stage: LevelStage }) {
 }
 
 /**
- * v11 90-Degree L-Shaped Cantilever Stone Corner Terrace (`v11_cantilever_stone_stairs.glb`):
- * - Exact 2-wing composite L-shaped CuboidColliders (ZERO invisible corner in empty quadrant!)
+ * v13 90-Degree L-Shaped Cantilever Stone Corner Terrace:
+ * - Exact 2-wing composite L-shaped CuboidColliders (visual wings batch-instanced in ChunkInstancedUnderstructures!)
  * - Clear glowing corner chevron guide indicates the ±90° turn direction!
  */
 function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
-  const terraceAsset = useExtractedV11Mesh('/assets/models/v11_cantilever_stone_stairs.glb', '#ffe2a6', 0.44);
   const [cx, cy, cz] = stage.position;
   const h = stage.size[1];
   const cfg = stage.cantilever!;
   const yaw = stage.rotationY ?? 0;
 
-  // Local +Z aligns with entry travel direction; wing1 runs from -wingLen*0.72 to +wingWidth*0.5 along local Z;
-  // wing2 turns cleanly ±90° along local X (right = -X when facing +Z in right-handed Y-up! Wait: check cross(fwd, up)!)
   const { w1Pos, w2Pos, w2Quat, cornerChevronYaw } = useMemo(() => {
     const ent = new THREE.Vector3(...cfg.entryPoint);
     const cor = new THREE.Vector3(cx, cy, cz);
@@ -1064,31 +1196,17 @@ function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
   }, [cfg.entryPoint, cfg.exitPoint, cx, cy, cz, h]);
 
   const wingLenActual = cfg.wingLen * 0.78 + cfg.wingWidth * 0.45;
-  const wingScale = useMemo<[number, number, number]>(() => {
-    if (!terraceAsset) return [cfg.wingWidth, h, wingLenActual];
-    return [
-      cfg.wingWidth / Math.max(terraceAsset.size.x, 0.1),
-      Math.max(h * 1.35, 1.55) / Math.max(terraceAsset.size.y, 0.1),
-      wingLenActual / Math.max(terraceAsset.size.z, 0.1),
-    ];
-  }, [terraceAsset, cfg.wingWidth, h, wingLenActual]);
 
   return (
     <group>
       {/* Wing 1: Entry Leg */}
       <RigidBody type="fixed" position={w1Pos} rotation={[0, yaw, 0]} colliders={false}>
         <CuboidCollider args={[cfg.wingWidth * 0.5, h * 0.5, wingLenActual * 0.5]} friction={0.86} restitution={0} />
-        {terraceAsset && (
-          <mesh position={[0, h * 0.5, 0]} geometry={terraceAsset.geom} material={terraceAsset.mat} scale={wingScale} castShadow receiveShadow />
-        )}
       </RigidBody>
 
       {/* Wing 2: 90° Turned Exit Leg */}
       <RigidBody type="fixed" position={w2Pos} rotation={[0, w2Quat, 0]} colliders={false}>
         <CuboidCollider args={[cfg.wingWidth * 0.5, h * 0.5, wingLenActual * 0.5]} friction={0.86} restitution={0} />
-        {terraceAsset && (
-          <mesh position={[0, h * 0.5, 0]} geometry={terraceAsset.geom} material={terraceAsset.mat} scale={wingScale} castShadow receiveShadow />
-        )}
       </RigidBody>
 
       {/* Subtle golden corner turn guide chevron pointing cleanly along outgoing Wing 2 */}
@@ -1366,7 +1484,7 @@ export function LevelBuilder() {
         return (
           <group key={`chunk-pool-${chunkIdx}`} name={`chunk-pool-${chunkIdx}`} visible={isActive}>
             {stages.map((stage) => renderInteractiveStage(stage, mats, isActive))}
-            <ChunkInstancedUnderstructures stages={stages} />
+            <ChunkInstancedUnderstructures stages={stages} mats={mats} />
             <ChunkFoliageEcosystem stages={stages} groundMap={mats.grassAlbedoTex} active={isActive} />
           </group>
         );

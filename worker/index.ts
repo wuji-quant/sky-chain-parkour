@@ -6,6 +6,11 @@ const MAX_MESSAGE_BYTES = 8192;
 const GRACE_MS = 30_000;
 const RESET_VOTE_MS = 10_000;
 const SUMMIT_POSE_MAX_AGE_MS = 1500;
+const CHASE_CAPTURE_DIST = 1.45;
+const CHASE_POSE_MAX_AGE_MS = 2500;
+const CHASE_DEFAULT_LEAD = 30;
+const CHASE_DEFAULT_HEAD_START_MS = 6000;
+const CHASE_DEFAULT_DURATION_MS = 180_000;
 const DIRECTORY_TTL_MS = 2 * 60 * 60 * 1000;
 const ROOM_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 const V2_ROOM_ID_RE = /^[a-z0-9]{1,32}$/i;
@@ -40,6 +45,9 @@ interface IncomingClientMessage {
   ready?: unknown;
   casual?: unknown;
   public?: unknown;
+  mode?: unknown;
+  chaseLeadMeters?: unknown;
+  chaseDurationMs?: unknown;
   slot?: unknown;
 }
 
@@ -48,7 +56,17 @@ interface PublicRoomEntry {
   hostName: string;
   count: number;
   casual: boolean;
+  mode?: 'coop' | 'chase';
   updatedAt: number;
+}
+
+interface ChaseResult {
+  winner: 'runner' | 'chasers';
+  reason: 'caught' | 'summit' | 'survived';
+  catcherSlot?: number;
+  runnerSlot: number;
+  elapsedMs: number;
+  runnerAltitude: number;
 }
 
 interface Vec3 {
@@ -65,8 +83,30 @@ interface V2Member {
   ready: boolean;
   loaded: boolean;
   state: { type: 'state'; slot: number; payload: Record<string, unknown> } | null;
+  stateAt: number;
   summitAt: number | null;
   timer: ReturnType<typeof setTimeout> | null;
+}
+
+function normalizeMode(raw: unknown): 'coop' | 'chase' {
+  return raw === 'chase' ? 'chase' : 'coop';
+}
+
+function normalizeChaseLead(raw: unknown): 20 | 30 | 40 {
+  const n = Number(raw);
+  return n === 20 || n === 30 || n === 40 ? n : CHASE_DEFAULT_LEAD;
+}
+
+function normalizeChaseHeadStartMs(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === '') return CHASE_DEFAULT_HEAD_START_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.min(15_000, Math.round(n))) : CHASE_DEFAULT_HEAD_START_MS;
+}
+
+function normalizeChaseDurationMs(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === '') return CHASE_DEFAULT_DURATION_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(1000, Math.min(600_000, Math.round(n))) : CHASE_DEFAULT_DURATION_MS;
 }
 
 interface ResetVote {
@@ -338,11 +378,12 @@ export class DirectoryDO extends DurableObject<Env> {
       const client = pair[0];
       const server = pair[1];
       server.accept();
-      const rooms = [...this.entries.values()].map(({ roomId, hostName, count, casual }) => ({
+      const rooms = [...this.entries.values()].map(({ roomId, hostName, count, casual, mode }) => ({
         roomId,
         hostName,
         count,
         casual,
+        ...(mode === 'chase' ? { mode: 'chase' as const } : {}),
       }));
       sendJson(server, { type: 'list', rooms });
       try {
@@ -359,12 +400,14 @@ export class DirectoryDO extends DurableObject<Env> {
         hostName: string;
         count: number;
         casual: boolean;
+        mode?: 'coop' | 'chase';
       };
       this.entries.set(body.roomId, {
         roomId: body.roomId,
         hostName: body.hostName,
         count: body.count,
         casual: body.casual,
+        mode: body.mode,
         updatedAt: Date.now(),
       });
       return new Response('ok');
@@ -392,9 +435,16 @@ export class RoomDO extends DurableObject<Env> {
   private v2Id: string | null = null;
   private v2Members: V2Member[] = [];
   private v2Host: V2Member | null = null;
+  private v2Runner: V2Member | null = null;
+  private v2Mode: 'coop' | 'chase' = 'coop';
   private v2Phase: 'lobby' | 'loading' | 'playing' | 'finished' = 'lobby';
   private v2Casual = true;
   private v2Public = false;
+  private v2ChaseLeadMeters: 20 | 30 | 40 = CHASE_DEFAULT_LEAD;
+  private v2ChaseHeadStartMs = CHASE_DEFAULT_HEAD_START_MS;
+  private v2ChaseDurationMs = CHASE_DEFAULT_DURATION_MS;
+  private v2ChaseResult: ChaseResult | null = null;
+  private v2ChaseTimer: ReturnType<typeof setTimeout> | null = null;
   private v2Round = 0;
   private v2Accumulated = 0;
   private v2RunningSince: number | null = null;
@@ -417,6 +467,40 @@ export class RoomDO extends DurableObject<Env> {
     return this.v2Phase === 'lobby' && Boolean(this.v2Host?.ws) && this.v2Members.length < MAX_ROOM_PLAYERS;
   }
 
+  private v2ClearChaseTimer(): void {
+    if (this.v2ChaseTimer !== null) {
+      clearTimeout(this.v2ChaseTimer);
+      this.v2ChaseTimer = null;
+    }
+  }
+
+  private v2ScheduleChaseTimer(): void {
+    this.v2ClearChaseTimer();
+    if (this.v2Mode !== 'chase' || this.v2Phase !== 'playing' || this.v2RunningSince === null) return;
+    const remaining = Math.max(0, this.v2ChaseDurationMs - this.v2ElapsedMs);
+    this.v2ChaseTimer = setTimeout(() => {
+      this.v2ChaseTimer = null;
+      if (this.v2Mode !== 'chase' || this.v2Phase !== 'playing' || this.v2RunningSince === null) return;
+      if (this.v2ElapsedMs < this.v2ChaseDurationMs - 15) {
+        this.v2ScheduleChaseTimer();
+        return;
+      }
+      const rPos = this.v2Runner?.state?.payload?.position as Vec3 | undefined;
+      const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.v2ChaseLeadMeters;
+      this.v2FinishChase('runner', 'survived', undefined, alt, 0);
+    }, remaining);
+  }
+
+  private v2EnsureRunner(): void {
+    if (!this.v2Members.length) {
+      this.v2Runner = null;
+      return;
+    }
+    if (!this.v2Runner || !this.v2Members.includes(this.v2Runner)) {
+      this.v2Runner = this.v2Host ?? this.v2Members[0];
+    }
+  }
+
   private syncDirectory(): void {
     const roomId = this.v2Id;
     if (!roomId) return;
@@ -430,6 +514,7 @@ export class RoomDO extends DurableObject<Env> {
             hostName: this.v2Host!.name,
             count: this.v2Members.length,
             casual: this.v2Casual,
+            mode: this.v2Mode,
           }),
         })
       : dir.fetch('https://dir/delete', {
@@ -449,22 +534,27 @@ export class RoomDO extends DurableObject<Env> {
 
   private v2ToLobby(): void {
     this.v2ClearVote();
+    this.v2ClearChaseTimer();
     this.v2Phase = 'lobby';
     this.v2Accumulated = 0;
     this.v2RunningSince = null;
     this.v2CheckpointId = 'start';
     this.v2LastResetMs = -1;
+    this.v2ChaseResult = null;
     this.v2Crumbles.clear();
+    this.v2EnsureRunner();
     for (const m of this.v2Members) {
       m.ready = m === this.v2Host;
       m.loaded = false;
       m.state = null;
+      m.stateAt = -1;
       m.summitAt = null;
     }
   }
 
   private v2Pause(): void {
     this.v2ClearVote();
+    this.v2ClearChaseTimer();
     for (const m of this.v2Members) m.summitAt = null;
     if (this.v2RunningSince === null) return;
     this.v2Accumulated += Math.max(0, Date.now() - this.v2RunningSince);
@@ -473,16 +563,25 @@ export class RoomDO extends DurableObject<Env> {
 
   private v2Publish(): void {
     if (!this.v2Host || !this.v2Id) return;
+    this.v2EnsureRunner();
+    const runnerSlot = this.v2Runner ? this.v2Runner.slot : 0;
     const session = {
       type: 'session',
       roomId: this.v2Id,
       hostSlot: this.v2Host.slot,
-      members: this.v2Members.map(({ slot, name, ready, ws, loaded }) => ({
-        slot,
-        name,
-        ready,
-        online: Boolean(ws),
-        loaded,
+      mode: this.v2Mode,
+      runnerSlot,
+      chaseLeadMeters: this.v2ChaseLeadMeters,
+      chaseHeadStartMs: this.v2ChaseHeadStartMs,
+      chaseDurationMs: this.v2ChaseDurationMs,
+      chaseResult: this.v2ChaseResult,
+      members: this.v2Members.map((m) => ({
+        slot: m.slot,
+        name: m.name,
+        ready: m.ready,
+        online: Boolean(m.ws),
+        loaded: m.loaded,
+        role: this.v2Mode === 'chase' ? (m === this.v2Runner ? 'runner' : 'chaser') : 'coop',
       })),
       phase: this.v2Phase,
       public: this.v2Public,
@@ -584,9 +683,11 @@ export class RoomDO extends DurableObject<Env> {
     }
     if (this.v2Members.length === 0) {
       this.v2ClearVote();
+      this.v2ClearChaseTimer();
       const oldId = this.v2Id;
       this.v2Id = null;
       this.v2Host = null;
+      this.v2Runner = null;
       if (oldId) {
         this.ctx.waitUntil(
           this.env.DIRECTORY.getByName('global')
@@ -598,6 +699,9 @@ export class RoomDO extends DurableObject<Env> {
     }
     if (member === this.v2Host) {
       this.v2Host = this.v2Members.find((m) => m.ws) ?? this.v2Members[0];
+    }
+    if (member === this.v2Runner) {
+      this.v2Runner = this.v2Host;
     }
     this.v2ToLobby();
     this.v2Publish();
@@ -689,17 +793,86 @@ export class RoomDO extends DurableObject<Env> {
         }
         if (
           (msg.public !== undefined && typeof msg.public !== 'boolean') ||
-          (msg.casual !== undefined && typeof msg.casual !== 'boolean')
+          (msg.casual !== undefined && typeof msg.casual !== 'boolean') ||
+          (msg.mode !== undefined && msg.mode !== 'coop' && msg.mode !== 'chase') ||
+          (msg.chaseLeadMeters !== undefined && ![20, 30, 40].includes(Number(msg.chaseLeadMeters)))
         ) {
           this.v2Error(ws, '房间设置无效。', undefined, 'invalid_settings');
           return;
         }
         if (msg.public !== undefined) this.v2Public = msg.public;
-        if (msg.casual !== undefined && this.v2Casual !== msg.casual) {
-          this.v2Casual = msg.casual;
-          for (const m of this.v2Members) m.ready = m === this.v2Host;
+        {
+          let rulesChanged = false;
+          if (msg.casual !== undefined && this.v2Casual !== msg.casual) {
+            this.v2Casual = msg.casual;
+            rulesChanged = true;
+          }
+          if (msg.mode !== undefined && this.v2Mode !== msg.mode) {
+            this.v2Mode = msg.mode;
+            if (this.v2Mode === 'chase') this.v2EnsureRunner();
+            rulesChanged = true;
+          }
+          if (msg.chaseLeadMeters !== undefined) {
+            const lead = normalizeChaseLead(msg.chaseLeadMeters);
+            if (this.v2ChaseLeadMeters !== lead) {
+              this.v2ChaseLeadMeters = lead;
+              rulesChanged = true;
+            }
+          }
+          if (msg.chaseDurationMs !== undefined) {
+            this.v2ChaseDurationMs = normalizeChaseDurationMs(msg.chaseDurationMs);
+          }
+          if (rulesChanged) {
+            for (const m of this.v2Members) m.ready = m === this.v2Host;
+          }
         }
         break;
+      case 'assignRole': {
+        if (!isHost || !inLobby || this.v2Mode !== 'chase') {
+          this.v2Error(ws, '只能在追逐模式大厅中指定逃跑者。', undefined, 'forbidden');
+          return;
+        }
+        const target = this.v2Members.find((m) => m.slot === msg.slot);
+        if (!target) {
+          this.v2Error(ws, '未找到对应玩家槽位。', undefined, 'invalid_state');
+          return;
+        }
+        this.v2Runner = target;
+        break;
+      }
+      case 'swapAndRematch': {
+        if (!isHost || this.v2Mode !== 'chase' || this.v2Phase !== 'finished') {
+          this.v2Error(ws, '当前无法交换角色重开。', undefined, 'forbidden');
+          return;
+        }
+        if (this.v2Members.length < 2 || this.v2Members.some((m) => !m.ws)) {
+          this.v2Error(ws, '需要至少两位在线玩家才能重开。', undefined, 'need_two_players');
+          return;
+        }
+        this.v2ClearVote();
+        this.v2ClearChaseTimer();
+        this.v2Members.sort((a, b) => a.slot - b.slot);
+        this.v2Members.forEach((m, slot) => {
+          m.slot = slot;
+        });
+        const curIdx = Math.max(0, this.v2Runner ? this.v2Members.indexOf(this.v2Runner) : 0);
+        this.v2Runner = this.v2Members[(curIdx + 1) % this.v2Members.length];
+        this.v2Accumulated = 0;
+        this.v2RunningSince = null;
+        this.v2CheckpointId = 'start';
+        this.v2LastResetMs = -1;
+        this.v2ChaseResult = null;
+        this.v2Crumbles.clear();
+        for (const m of this.v2Members) {
+          m.loaded = false;
+          m.state = null;
+          m.stateAt = -1;
+          m.summitAt = null;
+        }
+        this.v2Phase = 'loading';
+        this.v2Round++;
+        break;
+      }
       case 'start':
         if (!isHost || !inLobby) {
           this.v2Error(ws, '请由房主在大厅开始游戏。', undefined, 'forbidden');
@@ -717,6 +890,13 @@ export class RoomDO extends DurableObject<Env> {
         this.v2Members.forEach((m, slot) => {
           m.slot = slot;
         });
+        this.v2EnsureRunner();
+        this.v2ChaseResult = null;
+        for (const m of this.v2Members) {
+          m.state = null;
+          m.stateAt = -1;
+          m.summitAt = null;
+        }
         this.v2Phase = 'loading';
         this.v2Round++;
         break;
@@ -730,6 +910,7 @@ export class RoomDO extends DurableObject<Env> {
         if (this.v2Members.every((m) => m.ws && m.loaded)) {
           this.v2Phase = 'playing';
           this.v2RunningSince = Date.now();
+          this.v2ScheduleChaseTimer();
         }
         break;
       case 'lobby':
@@ -763,8 +944,45 @@ export class RoomDO extends DurableObject<Env> {
     this.v2Publish();
   }
 
+  private v2FinishChase(
+    winner: 'runner' | 'chasers',
+    reason: 'caught' | 'summit' | 'survived',
+    catcherSlot: number | undefined,
+    runnerAltitude: number,
+    tick: number
+  ): void {
+    if (this.v2Phase === 'finished') return;
+    this.v2Pause();
+    this.v2Phase = 'finished';
+    const rSlot = this.v2Runner ? this.v2Runner.slot : 0;
+    const roundedAlt = Math.round(Math.max(0, runnerAltitude) * 10) / 10;
+    this.v2ChaseResult = {
+      winner,
+      reason,
+      ...(catcherSlot !== undefined ? { catcherSlot } : {}),
+      runnerSlot: rSlot,
+      elapsedMs: this.v2ElapsedMs,
+      runnerAltitude: roundedAlt,
+    };
+    this.v2Broadcast({
+      type: 'event',
+      slot: catcherSlot ?? rSlot,
+      payload: {
+        type: reason === 'caught' ? 'chase_caught' : 'chase_escaped',
+        reason,
+        ...(catcherSlot !== undefined ? { catcherSlot } : {}),
+        runnerSlot: rSlot,
+        altitude: roundedAlt,
+        elapsedMs: this.v2ElapsedMs,
+        tick,
+      },
+    });
+    this.v2Publish();
+  }
+
   private v2Play(member: V2Member, type: 'state' | 'pull' | 'chain' | 'event', payload: unknown): void {
     if (this.v2RunningSince === null) return;
+    if (this.v2Mode === 'chase' && (type === 'chain' || type === 'pull')) return;
     if (type === 'chain' && member !== this.v2Host) {
       this.v2Error(member.ws, '只有房主能同步锁链。', undefined, 'forbidden');
       return;
@@ -804,6 +1022,65 @@ export class RoomDO extends DurableObject<Env> {
   ): void {
     const state = packet.payload;
     const pos = state.position as Vec3;
+
+    if (this.v2Mode === 'chase') {
+      if (pos.y < VOID_RESET_Y) {
+        member.state = null;
+        member.stateAt = -1;
+        this.v2Broadcast({
+          type: 'event',
+          slot: member.slot,
+          payload: {
+            type: 'chase_respawn',
+            targetSlot: member.slot,
+            checkpointId: member === this.v2Runner ? 'chase_lead' : 'start',
+            elapsedMs,
+            tick: state.tick,
+          },
+        });
+        return;
+      }
+      member.state = packet;
+      member.stateAt = elapsedMs;
+      this.v2Broadcast(packet, member);
+
+      if (elapsedMs >= this.v2ChaseDurationMs) {
+        const rPos = this.v2Runner?.state?.payload?.position as Vec3 | undefined;
+        const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.v2ChaseLeadMeters;
+        this.v2FinishChase('runner', 'survived', undefined, alt, Number(state.tick) || 0);
+        return;
+      }
+
+      if (member === this.v2Runner) {
+        const cp = standingOn(state);
+        if (cp?.id === 'summit') {
+          this.v2FinishChase('runner', 'summit', undefined, cp.y, Number(state.tick) || 0);
+          return;
+        }
+      }
+
+      if (this.v2Runner?.state && elapsedMs - this.v2Runner.stateAt <= CHASE_POSE_MAX_AGE_MS) {
+        const rPos = this.v2Runner.state.payload.position as Vec3;
+        for (const other of this.v2Members) {
+          if (other === this.v2Runner || !other.state) continue;
+          if (elapsedMs - other.stateAt > CHASE_POSE_MAX_AGE_MS) continue;
+          const cPos = other.state.payload.position as Vec3;
+          const dist3D = Math.hypot(rPos.x - cPos.x, rPos.y - cPos.y, rPos.z - cPos.z);
+          if (dist3D <= CHASE_CAPTURE_DIST) {
+            this.v2FinishChase(
+              'chasers',
+              'caught',
+              other.slot,
+              Math.max(0, rPos.y - FOOT_OFFSET),
+              Number(state.tick) || 0
+            );
+            return;
+          }
+        }
+      }
+      return;
+    }
+
     if (pos.y < VOID_RESET_Y) {
       if (this.v2LastResetMs < 0 || elapsedMs - this.v2LastResetMs >= 1000) {
         this.v2Respawn(member.slot, elapsedMs);
@@ -851,8 +1128,14 @@ export class RoomDO extends DurableObject<Env> {
       this.v2Id = roomId;
       this.v2Members = [];
       this.v2Host = null;
+      this.v2Runner = null;
+      this.v2Mode = normalizeMode(url.searchParams.get('mode'));
       this.v2Casual = url.searchParams.get('casual') !== '0';
       this.v2Public = url.searchParams.get('public') === '1';
+      this.v2ChaseLeadMeters = normalizeChaseLead(url.searchParams.get('chaseLead'));
+      this.v2ChaseHeadStartMs = normalizeChaseHeadStartMs(url.searchParams.get('chaseHeadStartMs'));
+      this.v2ChaseDurationMs = normalizeChaseDurationMs(url.searchParams.get('chaseDurationMs'));
+      this.v2ChaseResult = null;
       this.v2Round = 0;
       this.v2Crumbles.clear();
       this.v2ToLobby();
@@ -870,10 +1153,12 @@ export class RoomDO extends DurableObject<Env> {
         ready: true,
         loaded: false,
         state: null,
+        stateAt: -1,
         summitAt: null,
         timer: null,
       };
       this.v2Host = member;
+      this.v2Runner = member;
       this.v2Members.push(member);
       this.v2Attach(member, server);
       return new Response(null, { status: 101, webSocket: client });
@@ -943,6 +1228,7 @@ export class RoomDO extends DurableObject<Env> {
       ready: false,
       loaded: false,
       state: null,
+      stateAt: -1,
       summitAt: null,
       timer: null,
     };

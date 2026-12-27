@@ -49,12 +49,24 @@ export interface ChainStateSnapshot {
 
 export interface LevelEventPacket {
   tick: number;
-  type: 'crumble_trigger' | 'checkpoint_activate' | 'summit_reached' | 'respawn' | 'party_resize';
+  type:
+    | 'crumble_trigger'
+    | 'checkpoint_activate'
+    | 'summit_reached'
+    | 'respawn'
+    | 'party_resize'
+    | 'chase_caught'
+    | 'chase_escaped'
+    | 'chase_respawn';
   platformId?: string;
   elapsedMs?: number;
   checkpointId?: string;
   altitude?: number;
   partySize?: number;
+  reason?: 'caught' | 'summit' | 'survived';
+  catcherSlot?: number;
+  runnerSlot?: number;
+  targetSlot?: number;
 }
 
 export interface PullEventPacket {
@@ -164,17 +176,36 @@ function loadInitialRegion(): ServerRegion {
   }
 }
 
+export type RoomGameMode = 'coop' | 'chase';
+export type MemberRole = 'coop' | 'runner' | 'chaser';
+
+export interface ChaseResult {
+  winner: 'runner' | 'chasers';
+  reason: 'caught' | 'summit' | 'survived';
+  catcherSlot?: number;
+  runnerSlot: number;
+  elapsedMs: number;
+  runnerAltitude: number;
+}
+
 export interface Member {
   slot: number;
   name: string;
   ready: boolean;
   loaded: boolean;
   online: boolean;
+  role?: MemberRole;
 }
 export interface OnlineSession {
   roomId: string;
   slot: number;
   hostSlot: number;
+  mode?: RoomGameMode;
+  runnerSlot?: number;
+  chaseLeadMeters?: 20 | 30 | 40;
+  chaseHeadStartMs?: number;
+  chaseDurationMs?: number;
+  chaseResult?: ChaseResult | null;
   members: Member[];
   phase: 'lobby' | 'loading' | 'playing' | 'finished';
   casual: boolean;
@@ -191,10 +222,11 @@ export interface PublicRoom {
   hostName: string;
   count: number;
   casual: boolean;
+  mode?: RoomGameMode;
 }
 
 type RetryAction =
-  | { kind: 'create'; name: string; isPublic: boolean; casual: boolean }
+  | { kind: 'create'; name: string; isPublic: boolean; casual: boolean; mode: RoomGameMode; chaseLeadMeters: 20 | 30 | 40 }
   | { kind: 'join'; name: string; room: string };
 
 type MenuState = {
@@ -370,9 +402,17 @@ export function listRooms(region: ServerRegion = menu.region): Promise<PublicRoo
 
 type Action =
   | { type: 'ready'; ready: boolean }
-  | { type: 'settings'; casual: boolean; public: boolean }
+  | {
+      type: 'settings';
+      casual?: boolean;
+      public?: boolean;
+      mode?: RoomGameMode;
+      chaseLeadMeters?: 20 | 30 | 40;
+      chaseDurationMs?: number;
+    }
+  | { type: 'assignRole'; slot: number }
   | { type: 'kick'; slot: number }
-  | { type: 'loaded' | 'leave' | 'lobby' | 'reset' | 'rejectReset' | 'start' };
+  | { type: 'loaded' | 'leave' | 'lobby' | 'reset' | 'rejectReset' | 'start' | 'swapAndRematch' };
 
 let ws: WebSocket | null = null;
 let ticket = '',
@@ -595,14 +635,26 @@ export function joinRoom(name: string, room: string, explicitRegion?: ServerRegi
   );
 }
 
-export function createRoom(name: string, isPublic: boolean, casual: boolean, explicitRegion?: ServerRegion) {
+export function createRoom(
+  name: string,
+  isPublic: boolean,
+  casual: boolean,
+  explicitRegion?: ServerRegion,
+  mode: RoomGameMode = 'coop',
+  chaseLeadMeters: 20 | 30 | 40 = 30
+) {
   const region = explicitRegion ?? menu.region;
-  lastRetryAction = { kind: 'create', name, isPublic, casual };
+  lastRetryAction = { kind: 'create', name, isPublic, casual, mode, chaseLeadMeters };
   patch({ region, lobbyNotice: '' });
-  connect(
-    { action: 'create', name, public: isPublic ? '1' : '0', casual: casual ? '1' : '0' },
-    { region }
-  );
+  const params: Record<string, string> = {
+    action: 'create',
+    name,
+    public: isPublic ? '1' : '0',
+    casual: casual ? '1' : '0',
+    mode,
+  };
+  if (mode === 'chase') params.chaseLead = String(chaseLeadMeters);
+  connect(params, { region });
 }
 
 export function switchRegionAndRetry() {
@@ -610,7 +662,14 @@ export function switchRegionAndRetry() {
   setRegion(next);
   if (!lastRetryAction) return;
   if (lastRetryAction.kind === 'create') {
-    createRoom(lastRetryAction.name, lastRetryAction.isPublic, lastRetryAction.casual, next);
+    createRoom(
+      lastRetryAction.name,
+      lastRetryAction.isPublic,
+      lastRetryAction.casual,
+      next,
+      lastRetryAction.mode,
+      lastRetryAction.chaseLeadMeters
+    );
   } else {
     joinRoom(lastRetryAction.name, lastRetryAction.room, next);
   }

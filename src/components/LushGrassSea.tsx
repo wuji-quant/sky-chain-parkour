@@ -294,9 +294,16 @@ export function ChunkLushGrassSea({
       const rzMax = d * 0.445;
       const rand = makeSeededRand(s.index * 131 + Math.round(y * 7) + 911);
 
-      // High lush density (~3,200 blades on start meadow, ~420-1,100 on regular islands)
+      // High lush density (~3,200 blades on start meadow, scaled smartly across v13 multi-path wings to lock >=60 FPS!)
       const area = Math.PI * rxMax * rzMax;
-      const rawCount = isStart ? 3200 : isPillar ? 65 : Math.min(1150, Math.max(220, Math.round(area * 22 * zoneDensity)));
+      const branchScale =
+        s.branch === 'cross' ? 0.28 : s.branch === 'left' || s.branch === 'right' ? 0.48 : 1.0;
+      const rawCount = isStart
+        ? 3200
+        : isPillar
+          ? Math.round(52 * branchScale)
+          : Math.min(1150, Math.max(70, Math.round(area * 22 * zoneDensity * branchScale)));
+      if (roots.length / 3 + rawCount > 12500 && !isStart) continue;
 
       const tipPalette =
         s.zone === 'tundra'

@@ -124,7 +124,7 @@ export function ChainVisual() {
     if (!inst) return;
 
     const partySize = runtimeRef.partySize;
-    const activeSegs = Math.max(0, partySize - 1);
+    const activeSegs = runtimeRef.chainDisabled ? 0 : Math.max(0, partySize - 1);
     if (activeSegs === 0) {
       inst.count = 0;
       runtimeRef.chainDebug.embeddedNodesAfterSolve = 0;

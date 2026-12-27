@@ -1,4 +1,4 @@
-import { PHYSICS, type AltitudeZone } from '../physics/constants.ts';
+import { getZoneForAltitude, PHYSICS, type AltitudeZone } from '../physics/constants.ts';
 import { computeBallisticReachAtDy } from '../physics/slopePhysics.ts';
 
 export type StageType =
@@ -41,6 +41,8 @@ export type ScenicPropTag =
   | 'banked_sky_slide'
   | 'celestial_ruin_gauntlet';
 
+export type BranchKind = 'main' | 'left' | 'right' | 'cross' | 'shortcut';
+
 export interface LevelStage {
   id: string;
   index: number;
@@ -53,8 +55,10 @@ export interface LevelStage {
   /** Footprint [width, thickness, depth]. Rounded plateaus enforce w === d */
   size: [number, number, number];
   rotationY?: number;
-  branch?: 'main' | 'shortcut';
+  branch?: BranchKind;
   shortcutGroupId?: string;
+  wingGroupId?: string;
+  crossLinkId?: string;
   bridgeStart?: [number, number, number];
   bridgeEnd?: [number, number, number];
   bridgeWidth?: number;
@@ -123,6 +127,34 @@ export interface ShortcutBranchDef {
   rejoinStageId: string;
   stageIds: string[];
   skippedMainCount: number;
+}
+
+export interface WingBranchDef {
+  id: string;
+  label: string;
+  side: 'left' | 'right';
+  zone: AltitudeZone;
+  segmentIndex: number;
+  forkStageId: string;
+  rejoinStageId: string;
+  stageIds: string[];
+}
+
+export interface CrossWeaveDef {
+  id: string;
+  fromStageId: string;
+  toStageId: string;
+  fromBranch: 'main' | 'left' | 'right';
+  toBranch: 'main' | 'left' | 'right';
+  stageIds: string[];
+}
+
+export interface ChaseSpawnPreset {
+  leadMeters: 20 | 30 | 40;
+  stageId: string;
+  label: string;
+  altitude: number;
+  spawnPos: [number, number, number];
 }
 
 export interface CheckpointEntry {
@@ -1443,6 +1475,8 @@ function buildCoreCourse(): {
   stages: LevelStage[];
   mainStages: LevelStage[];
   shortcuts: ShortcutBranchDef[];
+  wingBranches: WingBranchDef[];
+  crossLinks: CrossWeaveDef[];
   finalCursor: CursorState;
 } {
   const mainStages: LevelStage[] = [];
@@ -1820,11 +1854,1073 @@ function buildCoreCourse(): {
     shortcuts.push(built!.def);
   }
 
+  // ============================================================================
+  // v13 Equal-Difficulty Multi-Path Parallel Wings (Left + Right) & Dragon Cross-Weave Web
+  // - Expands EVERY adjacent checkpoint interval (all 12 core intervals) into 3 parallel
+  //   equal-difficulty spiraling paths: Left Wing (窄梁/脆石/玉柱/悬挑), Center Spine (主脊),
+  //   and Right Wing (拱桥/莲台/冲刺坡/脆石), ALL strictly calibrated to 65%-78% single-jump!
+  // - Weaves high-density bidirectional Dragon Cross-Weave stepping pads every 4-6 jumps!
+  // ============================================================================
+  const allOccupied: LevelStage[] = [...mainStages, ...shortcutStages];
+  const wingStages: LevelStage[] = [];
+  const wingBranches: WingBranchDef[] = [];
+  const crossStages: LevelStage[] = [];
+  const crossLinks: CrossWeaveDef[] = [];
+
+  const cpIndices: number[] = [];
+  for (let i = 0; i < mainStages.length; i++) {
+    if (mainStages[i].checkpoint) cpIndices.push(i);
+  }
+
+  let nextWingIndexBase = 2000;
+  let nextCrossIndexBase = 12000;
+
+  for (let segIdx = 0; segIdx < cpIndices.length - 1; segIdx++) {
+    const startIdx = cpIndices[segIdx];
+    const endIdx = cpIndices[segIdx + 1];
+    const cpA = mainStages[startIdx];
+    const cpB = mainStages[endIdx];
+    const mainSeg = mainStages.slice(startIdx + 1, endIdx);
+
+    const segLeft = buildEqualDifficultyWing({
+      wingId: `W${String(segIdx + 1).padStart(2, '0')}L`,
+      label: `${cpA.name.slice(0, 4)}左翼游龙线`,
+      side: 'left',
+      segmentIndex: segIdx,
+      forkStage: cpA,
+      rejoinStage: cpB,
+      mainSegment: mainSeg,
+      occupied: allOccupied,
+      indexBase: nextWingIndexBase,
+      refSeqBase: startIdx + 2,
+      isEndless: false,
+    });
+    nextWingIndexBase += 120;
+    if (segLeft && segLeft.stages.length >= 2) {
+      wingStages.push(...segLeft.stages);
+      wingBranches.push(segLeft.def);
+      allOccupied.push(...segLeft.stages);
+    }
+
+    const segRight = buildEqualDifficultyWing({
+      wingId: `W${String(segIdx + 1).padStart(2, '0')}R`,
+      label: `${cpA.name.slice(0, 4)}右翼凌云线`,
+      side: 'right',
+      segmentIndex: segIdx,
+      forkStage: cpA,
+      rejoinStage: cpB,
+      mainSegment: mainSeg,
+      occupied: allOccupied,
+      indexBase: nextWingIndexBase,
+      refSeqBase: startIdx + 2,
+      isEndless: false,
+    });
+    nextWingIndexBase += 120;
+    if (segRight && segRight.stages.length >= 2) {
+      wingStages.push(...segRight.stages);
+      wingBranches.push(segRight.def);
+      allOccupied.push(...segRight.stages);
+    }
+
+    // Weave high-density bidirectional Dragon Cross-Weave stepping pads every 4-5 jumps!
+    const woven = buildCrossWeaveForSegment({
+      segIdx,
+      mainSeg,
+      leftStages: segLeft?.stages ?? [],
+      rightStages: segRight?.stages ?? [],
+      occupied: allOccupied,
+      indexBase: nextCrossIndexBase,
+      isEndless: false,
+    });
+    nextCrossIndexBase += 200;
+    for (const item of woven) {
+      crossStages.push(...item.stages);
+      crossLinks.push(item.def);
+      allOccupied.push(...item.stages);
+    }
+  }
+
   return {
-    stages: [...mainStages, ...shortcutStages],
+    stages: [...mainStages, ...shortcutStages, ...wingStages, ...crossStages],
     mainStages,
     shortcuts,
+    wingBranches,
+    crossLinks,
     finalCursor,
+  };
+}
+
+// ============================================================================
+// v13 Equal-Difficulty Wing & Dragon Cross-Weave Constructive Geometry Solvers
+// ============================================================================
+
+function checkTransitionValid(
+  fromStage: LevelStage,
+  toStage: LevelStage,
+  maxRatio = 0.785,
+  minRatio = 0.0,
+  max3D = 5.84
+): { ok: boolean; ratio: number; edgeGap: number; dy: number; dist3D: number } {
+  const { trueEdgeGap: edgeGap, trueDy: dy } = measureTrueColliderTransition(fromStage, toStage);
+  const dist3D = Math.hypot(edgeGap, dy);
+  if (dist3D > max3D) return { ok: false, ratio: 9, edgeGap, dy, dist3D };
+  if (dy < -3.6) return { ok: false, ratio: 9, edgeGap, dy, dist3D };
+
+  let launchVy: number = PHYSICS.JUMP_VELOCITY;
+  let runSpeed: number = PHYSICS.RUN_SPEED;
+  if (fromStage.type === 'bounce' && fromStage.bounce) {
+    launchVy = fromStage.bounce.power;
+  } else if (fromStage.type === 'boost_ramp' && fromStage.boostRamp) {
+    launchVy = PHYSICS.JUMP_VELOCITY + fromStage.boostRamp.launchBonusVy;
+    runSpeed = PHYSICS.RUN_SPEED * fromStage.boostRamp.speedMult;
+  } else if (fromStage.type === 'sky_slide' && fromStage.skySlide) {
+    launchVy = PHYSICS.JUMP_VELOCITY + fromStage.skySlide.launchBonusVy;
+    runSpeed = PHYSICS.RUN_SPEED * fromStage.skySlide.speedMult;
+  }
+
+  const reach = computeBallisticReachAtDy(dy, launchVy, runSpeed, false);
+  if (!reach.reachable || reach.maxHorizDist <= 0.2) {
+    return { ok: false, ratio: 9, edgeGap, dy, dist3D };
+  }
+  const ratio = edgeGap / reach.maxHorizDist;
+  const isRegularSingle =
+    fromStage.type !== 'bounce' && fromStage.type !== 'boost_ramp' && fromStage.type !== 'sky_slide' && dy >= 0;
+  if (ratio > maxRatio || (isRegularSingle && ratio < minRatio)) {
+    return { ok: false, ratio, edgeGap, dy, dist3D };
+  }
+  // Ramps/slides must also remain strictly single-jumpable WITHOUT boost speed (<= 82% unboosted)!
+  if (fromStage.type === 'boost_ramp' || fromStage.type === 'sky_slide') {
+    const unboosted = computeBallisticReachAtDy(dy, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
+    if (!unboosted.reachable || edgeGap > unboosted.maxHorizDist * maxRatio) {
+      return { ok: false, ratio: 9, edgeGap, dy, dist3D };
+    }
+    const uRatio = edgeGap / unboosted.maxHorizDist;
+    if (dy >= 0 && uRatio < minRatio) {
+      return { ok: false, ratio: uRatio, edgeGap, dy, dist3D };
+    }
+    return { ok: true, ratio: uRatio, edgeGap, dy, dist3D };
+  }
+  return { ok: true, ratio, edgeGap, dy, dist3D };
+}
+
+function getStageFootprintRadius(s: LevelStage): number {
+  return Math.min(4.8, Math.max(s.size[0], s.size[2]) * 0.42);
+}
+
+function getStageClearance(
+  cand: LevelStage,
+  occupied: readonly LevelStage[],
+  ignoreIds: ReadonlySet<string>
+): number {
+  const ra = getStageFootprintRadius(cand);
+  const cx = cand.position[0];
+  const cy = cand.position[1];
+  const cz = cand.position[2];
+  let minClear = Infinity;
+  for (let i = 0; i < occupied.length; i++) {
+    const other = occupied[i];
+    if (ignoreIds.has(other.id)) continue;
+    if (Math.abs(cy - other.position[1]) > 3.85) continue;
+    const rb = getStageFootprintRadius(other);
+    const d = Math.hypot(cx - other.position[0], cz - other.position[2]) - (ra + rb - 0.6);
+    if (d < minClear) minClear = d;
+    if (minClear < 0.25) return minClear;
+  }
+  return minClear;
+}
+
+function makeWingStageAt(
+  kind: StepKind,
+  id: string,
+  index: number,
+  name: string,
+  zone: AltitudeZone,
+  branch: BranchKind,
+  groupMeta: { wingGroupId?: string; crossLinkId?: string },
+  prevStage: LevelStage,
+  dirX: number,
+  dirZ: number,
+  dy: number,
+  targetGap: number,
+  refSeqNum: number,
+  isEndless: boolean,
+  turnSign: 1 | -1
+): LevelStage {
+  const propTag = defaultPropTag(zone, kind);
+  const spec: StepSpec = { kind, name, zone, propTag, cantileverTurn: turnSign };
+  const size = computeV12StageSize(spec, refSeqNum, isEndless, propTag);
+  const { tier } = getDifficultyTier(refSeqNum, isEndless);
+  const prevExit = getStageExitPoint(prevStage);
+  const prevExitR = getStageExitRadius(prevStage);
+  const travelYaw = Math.atan2(dirX, dirZ);
+
+  let stage: LevelStage;
+
+  if (kind === 'broken_bridge' || kind === 'narrow_beam') {
+    const spanLen = size[2];
+    const startDist = prevExitR + targetGap;
+    const sx0 = round2(prevExit[0] + dirX * startDist);
+    const sy0 = round2(prevExit[1] + dy);
+    const sz0 = round2(prevExit[2] + dirZ * startDist);
+    const sx1 = round2(sx0 + dirX * spanLen);
+    const sz1 = round2(sz0 + dirZ * spanLen);
+    stage = {
+      id,
+      index,
+      name,
+      zone,
+      type: kind,
+      propTag,
+      branch,
+      ...groupMeta,
+      position: [round2((sx0 + sx1) * 0.5), sy0, round2((sz0 + sz1) * 0.5)],
+      size,
+      rotationY: round2(travelYaw),
+      spanStart: [sx0, sy0, sz0],
+      spanEnd: [sx1, sy0, sz1],
+      isEndless,
+    };
+  } else if (kind === 'boost_ramp') {
+    const startDist = prevExitR + targetGap;
+    const rx0 = round2(prevExit[0] + dirX * startDist);
+    const ry0 = round2(prevExit[1] + dy);
+    const rz0 = round2(prevExit[2] + dirZ * startDist);
+    const rLen = size[2];
+    const pitchDeg = 19.5;
+    const pitchRad = (pitchDeg * Math.PI) / 180;
+    const horizLen = rLen * Math.cos(pitchRad);
+    const rise = rLen * Math.sin(pitchRad);
+    const rx1 = round2(rx0 + dirX * horizLen);
+    const ry1 = round2(ry0 + rise);
+    const rz1 = round2(rz0 + dirZ * horizLen);
+    stage = {
+      id,
+      index,
+      name,
+      zone,
+      type: 'boost_ramp',
+      propTag,
+      branch,
+      ...groupMeta,
+      position: [round2((rx0 + rx1) * 0.5), round2((ry0 + ry1) * 0.5), round2((rz0 + rz1) * 0.5)],
+      size: [size[0], size[1], rLen],
+      rotationY: round2(travelYaw),
+      boostRamp: {
+        start: [rx0, ry0, rz0],
+        end: [rx1, ry1, rz1],
+        width: size[0],
+        pitchDeg,
+        speedMult: 1.38,
+        launchBonusVy: 2.2,
+      },
+      isEndless,
+    };
+  } else if (kind === 'cantilever_ledge') {
+    const wingLen = size[0];
+    const wingWidth = tier === 'early' ? 2.12 : tier === 'mid' ? 1.94 : 1.78;
+    const entryRadius = round2(wingLen * 0.03 + wingWidth * 0.225);
+    const startDist = prevExitR + targetGap + entryRadius;
+    const entX = round2(prevExit[0] + dirX * startDist);
+    const entY = round2(prevExit[1] + dy);
+    const entZ = round2(prevExit[2] + dirZ * startDist);
+    const cornerDist = wingLen * 0.72;
+    const cornerX = round2(entX + dirX * cornerDist);
+    const cornerZ = round2(entZ + dirZ * cornerDist);
+    const heading = Math.atan2(dirX, -dirZ);
+    const outHeading = wrapAngle(heading + turnSign * (Math.PI * 0.5));
+    const [outX, outZ] = headingToDir(outHeading);
+    const exX = round2(cornerX + outX * cornerDist);
+    const exZ = round2(cornerZ + outZ * cornerDist);
+    stage = {
+      id,
+      index,
+      name,
+      zone,
+      type: 'cantilever_ledge',
+      propTag,
+      branch,
+      ...groupMeta,
+      position: [cornerX, entY, cornerZ],
+      size: [wingLen, size[1], wingLen],
+      rotationY: round2(travelYaw),
+      cantilever: {
+        wingLen,
+        wingWidth,
+        turnSign,
+        entryPoint: [entX, entY, entZ],
+        exitPoint: [exX, entY, exZ],
+      },
+      isEndless,
+    };
+  } else {
+    const entryR = Math.min(size[0], size[2]) * 0.5;
+    const centerDist = Math.max(2.4, prevExitR + entryR + targetGap);
+    const px = round2(prevExit[0] + dirX * centerDist);
+    const py = round2(prevExit[1] + dy);
+    const pz = round2(prevExit[2] + dirZ * centerDist);
+    if (kind === 'pillar') {
+      stage = {
+        id,
+        index,
+        name,
+        zone,
+        type: 'pillar',
+        propTag,
+        branch,
+        ...groupMeta,
+        position: [px, py, pz],
+        size,
+        rotationY: round2((index * 0.73) % (Math.PI * 2)),
+        isEndless,
+      };
+    } else if (kind === 'bounce') {
+      const bounceRadius = round2(1.9 * (size[0] / 4.5));
+      stage = {
+        id,
+        index,
+        name,
+        zone,
+        type: 'bounce',
+        propTag,
+        branch,
+        ...groupMeta,
+        position: [px, py, pz],
+        size,
+        bounce: { power: 19.8, radius: bounceRadius },
+        isEndless,
+      };
+    } else if (kind === 'crumble') {
+      stage = {
+        id,
+        index,
+        name,
+        zone,
+        type: 'crumble',
+        propTag,
+        branch,
+        ...groupMeta,
+        position: [px, py, pz],
+        size,
+        isEndless,
+      };
+    } else {
+      stage = {
+        id,
+        index,
+        name,
+        zone,
+        type: 'static',
+        propTag,
+        branch,
+        ...groupMeta,
+        position: [px, py, pz],
+        size,
+        isEndless,
+      };
+    }
+  }
+
+  alignStageToExactTrueGap(prevStage, stage, dirX, dirZ, targetGap);
+  return stage;
+}
+
+function makeCircularStageAtPos(
+  kind: 'pad' | 'pillar' | 'crumble' | 'bounce',
+  id: string,
+  index: number,
+  name: string,
+  zone: AltitudeZone,
+  branch: BranchKind,
+  groupMeta: { wingGroupId?: string; crossLinkId?: string },
+  px: number,
+  py: number,
+  pz: number,
+  refSeqNum: number,
+  isEndless: boolean
+): LevelStage {
+  const propTag = defaultPropTag(zone, kind);
+  const size = computeV12StageSize({ kind, name, zone, propTag }, refSeqNum, isEndless, propTag);
+  if (kind === 'pillar') {
+    return {
+      id,
+      index,
+      name,
+      zone,
+      type: 'pillar',
+      propTag,
+      branch,
+      ...groupMeta,
+      position: [round2(px), round2(py), round2(pz)],
+      size,
+      rotationY: round2((index * 0.73) % (Math.PI * 2)),
+      isEndless,
+    };
+  }
+  if (kind === 'bounce') {
+    return {
+      id,
+      index,
+      name,
+      zone,
+      type: 'bounce',
+      propTag,
+      branch,
+      ...groupMeta,
+      position: [round2(px), round2(py), round2(pz)],
+      size,
+      bounce: { power: 19.8, radius: round2(1.9 * (size[0] / 4.5)) },
+      isEndless,
+    };
+  }
+  if (kind === 'crumble') {
+    return {
+      id,
+      index,
+      name,
+      zone,
+      type: 'crumble',
+      propTag,
+      branch,
+      ...groupMeta,
+      position: [round2(px), round2(py), round2(pz)],
+      size,
+      isEndless,
+    };
+  }
+  return {
+    id,
+    index,
+    name,
+    zone,
+    type: 'static',
+    propTag,
+    branch,
+    ...groupMeta,
+    position: [round2(px), round2(py), round2(pz)],
+    size,
+    isEndless,
+  };
+}
+
+function solveCircleIntersectionXZ(
+  ax: number,
+  az: number,
+  rA: number,
+  bx: number,
+  bz: number,
+  rB: number
+): [number, number][] {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const d = Math.hypot(dx, dz);
+  if (d < 0.05 || d > rA + rB - 0.05 || d < Math.abs(rA - rB) + 0.05) return [];
+  const a = (rA * rA - rB * rB + d * d) / (2 * d);
+  const hSq = rA * rA - a * a;
+  if (hSq < 0) return [];
+  const h = Math.sqrt(hSq);
+  const xm = ax + (a * dx) / d;
+  const zm = az + (a * dz) / d;
+  const rx = (-dz * h) / d;
+  const rz = (dx * h) / d;
+  return [
+    [xm + rx, zm + rz],
+    [xm - rx, zm - rz],
+  ];
+}
+
+function buildEqualDifficultyWing(params: {
+  wingId: string;
+  label: string;
+  side: 'left' | 'right';
+  segmentIndex: number;
+  forkStage: LevelStage;
+  rejoinStage: LevelStage;
+  mainSegment: LevelStage[];
+  occupied: readonly LevelStage[];
+  indexBase: number;
+  refSeqBase: number;
+  isEndless: boolean;
+}): { stages: LevelStage[]; def: WingBranchDef } | null {
+  const { wingId, label, side, segmentIndex, forkStage, rejoinStage, mainSegment, occupied, indexBase, refSeqBase, isEndless } =
+    params;
+  const sideSign: 1 | -1 = side === 'left' ? -1 : 1;
+  const fExit = getStageExitPoint(forkStage);
+  const rEntry = getStageEntryPoint(rejoinStage);
+  const totalRise = Math.max(4.0, rEntry[1] - fExit[1]);
+
+  // Distinct tactical terrain flavors with IDENTICAL compact sizing, bounce cadence & 65%-78% jump difficulty!
+  const leftFlavor: StepKind[] = [
+    'narrow_beam',
+    'crumble',
+    'bounce',
+    'pillar',
+    'cantilever_ledge',
+    'pad',
+    'crumble',
+    'narrow_beam',
+    'bounce',
+    'pillar',
+  ];
+  const rightFlavor: StepKind[] = [
+    'broken_bridge',
+    'bounce',
+    'boost_ramp',
+    'pad',
+    'crumble',
+    'pillar',
+    'broken_bridge',
+    'narrow_beam',
+    'bounce',
+    'pad',
+  ];
+  const flavorCycle = side === 'left' ? leftFlavor : rightFlavor;
+
+  // Build smooth altitude-indexed lateral ribbon alongside `mainSegment`
+  const spinePts: [number, number, number][] = [
+    fExit,
+    ...mainSegment.map((s) => s.position),
+    rEntry,
+  ];
+  const sampleGuideXZ = (y: number, lateralMag: number): [number, number] => {
+    const u = clamp((y - fExit[1]) / totalRise, 0, 1);
+    const fIdx = u * (spinePts.length - 1);
+    const i0 = Math.min(spinePts.length - 2, Math.floor(fIdx));
+    const frac = fIdx - i0;
+    const p0 = spinePts[i0];
+    const p1 = spinePts[i0 + 1];
+    const mx = lerp(p0[0], p1[0], frac);
+    const mz = lerp(p0[2], p1[2], frac);
+    let tx = p1[0] - p0[0];
+    let tz = p1[2] - p0[2];
+    const chordX = rEntry[0] - fExit[0];
+    const chordZ = rEntry[2] - fExit[2];
+    const tLen = Math.hypot(tx, tz);
+    const cLen = Math.hypot(chordX, chordZ) || 1;
+    if (tLen > 0.5) {
+      tx = (tx / tLen) * 0.65 + (chordX / cLen) * 0.35;
+      tz = (tz / tLen) * 0.65 + (chordZ / cLen) * 0.35;
+    } else {
+      tx = chordX / cLen;
+      tz = chordZ / cLen;
+    }
+    const nLen = Math.hypot(tx, tz) || 1;
+    const nx = -tz / nLen;
+    const nz = tx / nLen;
+    const env = Math.pow(Math.sin(Math.PI * u), 0.65);
+    return [mx + sideSign * nx * lateralMag * env, mz + sideSign * nz * lateralMag * env];
+  };
+
+  // Try up to 4 lateral spreads / starting bow angles so EVERY wing converges 100% cleanly!
+  const spreadPresets = [
+    { spread: 14.5, initBow: sideSign * 0.85 },
+    { spread: 18.5, initBow: sideSign * 1.15 },
+    { spread: 11.5, initBow: sideSign * 0.62 },
+    { spread: 21.0, initBow: -sideSign * 0.95 },
+  ];
+
+  for (const preset of spreadPresets) {
+    const wingStages: LevelStage[] = [];
+    const localOcc: LevelStage[] = [...occupied];
+    let curStage: LevelStage = forkStage;
+    const initDx = rEntry[0] - fExit[0];
+    const initDz = rEntry[2] - fExit[2];
+    const baseHeading = Math.atan2(initDx, -initDz);
+    let curHeading = wrapAngle(baseHeading + preset.initBow);
+    let lastTurnSign: 1 | -1 = sideSign;
+    let closed = false;
+    const maxSteps = Math.max(28, Math.min(68, Math.ceil(totalRise / 1.2) + 16));
+
+    for (let step = 0; step < maxSteps; step++) {
+      const curExit = getStageExitPoint(curStage);
+      const remY = rEntry[1] - curExit[1];
+      const remDx = rEntry[0] - curExit[0];
+      const remDz = rEntry[2] - curExit[2];
+      const remH = Math.hypot(remDx, remDz);
+      const seqNum = refSeqBase + step;
+      const stepZone = getZoneForAltitude(Math.max(0, curExit[1] + 1.5));
+
+      // --- Attempt exact 1-hop or circle-circle 2-hop closure onto `rejoinStage`! ---
+      if (wingStages.length >= 2 && remY >= -1.8 && remY <= 6.6 && remH <= 18.5) {
+        // 1. Direct 1-hop closure check
+        const directCheck = checkTransitionValid(curStage, rejoinStage, 0.78, 0.56, 5.82);
+        if (directCheck.ok) {
+          const directH = Math.atan2(remDx, -remDz);
+          const turnDeg = (Math.abs(wrapAngle(directH - curHeading)) * 180) / Math.PI;
+          if (turnDeg >= 42 && turnDeg <= 130) {
+            closed = true;
+            break;
+          }
+        }
+
+        // 2. Exact Isosceles / Circle-Circle 2-Hop Closure (`curStage -> Q -> rejoinStage`)!
+        const qKind: 'bounce' | 'pad' | 'pillar' | 'crumble' =
+          remY > 2.35 ? 'bounce' : step % 3 === 0 ? 'pillar' : step % 3 === 1 ? 'crumble' : 'pad';
+        const qDy1 =
+          qKind === 'bounce'
+            ? clamp(remY - 4.15, 0.9, 2.15)
+            : clamp(remY * 0.5, -0.8, 2.12);
+        const qY = round2(curExit[1] + qDy1);
+        const qDy2 = rEntry[1] - qY;
+
+        const fromBounce = curStage.type === 'bounce';
+        const reach1 = computeBallisticReachAtDy(
+          qDy1,
+          fromBounce ? (curStage.bounce?.power ?? PHYSICS.BOUNCE_VELOCITY) : PHYSICS.JUMP_VELOCITY,
+          PHYSICS.RUN_SPEED,
+          false
+        );
+        const reach2 = computeBallisticReachAtDy(
+          qDy2,
+          qKind === 'bounce' ? 19.8 : PHYSICS.JUMP_VELOCITY,
+          PHYSICS.RUN_SPEED,
+          false
+        );
+
+        if (reach1.reachable && reach2.reachable) {
+          const qSample = makeCircularStageAtPos(
+            qKind,
+            `${wingId}_${wingStages.length + 1}`,
+            indexBase + wingStages.length + 1,
+            `${label} #${wingStages.length + 1}`,
+            stepZone,
+            side,
+            { wingGroupId: wingId },
+            0,
+            qY,
+            0,
+            seqNum,
+            isEndless
+          );
+          const curR = getStageExitRadius(curStage);
+          const qR = Math.min(qSample.size[0], qSample.size[2]) * 0.5;
+          const rejoR = getStageEntryRadius(rejoinStage);
+
+          let bestClosure: { stage: LevelStage; score: number } | null = null;
+          const ratiosToTry = [0.71, 0.67, 0.745, 0.64, 0.765];
+          const max3D1 = Math.sqrt(Math.max(3.5, 5.72 * 5.72 - qDy1 * qDy1));
+          const max3D2 = Math.sqrt(Math.max(3.5, 5.72 * 5.72 - qDy2 * qDy2));
+
+          for (const rat of ratiosToTry) {
+            const g1 = Math.min(fromBounce ? 3.45 : reach1.maxHorizDist * rat, max3D1);
+            const g2 = Math.min(qKind === 'bounce' ? 3.45 : reach2.maxHorizDist * rat, max3D2);
+            const L1 = curR + qR + g1;
+            const L2 = qR + rejoR + g2;
+            const pts = solveCircleIntersectionXZ(curExit[0], curExit[2], L1, rEntry[0], rEntry[2], L2);
+            for (const [qx, qz] of pts) {
+              const cand = makeCircularStageAtPos(
+                qKind,
+                `${wingId}_${wingStages.length + 1}`,
+                indexBase + wingStages.length + 1,
+                `${label} #${wingStages.length + 1}`,
+                stepZone,
+                side,
+                { wingGroupId: wingId },
+                qx,
+                qY,
+                qz,
+                seqNum,
+                isEndless
+              );
+              const ignore = new Set<string>([curStage.id, rejoinStage.id]);
+              const clr = getStageClearance(cand, localOcc, ignore);
+              if (clr < 0.35) continue;
+              const t1 = checkTransitionValid(curStage, cand, 0.78, 0.55, 5.82);
+              const t2 = checkTransitionValid(cand, rejoinStage, 0.78, 0.55, 5.82);
+              if (!t1.ok || !t2.ok) continue;
+
+              const h1 = Math.atan2(qx - curExit[0], -(qz - curExit[2]));
+              const h2 = Math.atan2(rEntry[0] - qx, -(rEntry[2] - qz));
+              const turn1 = (Math.abs(wrapAngle(h1 - curHeading)) * 180) / Math.PI;
+              const turn2 = (Math.abs(wrapAngle(h2 - h1)) * 180) / Math.PI;
+              let sc = Math.min(clr, 3.0) * 18 - Math.abs(t1.ratio - 0.71) * 40 - Math.abs(t2.ratio - 0.71) * 40;
+              if (turn1 >= 45 && turn1 <= 125) sc += 30;
+              if (turn2 >= 45 && turn2 <= 125) sc += 30;
+              if (!bestClosure || sc > bestClosure.score) {
+                bestClosure = { stage: cand, score: sc };
+              }
+            }
+          }
+
+          if (bestClosure) {
+            wingStages.push(bestClosure.stage);
+            localOcc.push(bestClosure.stage);
+            closed = true;
+            break;
+          }
+        }
+      }
+
+      // --- Guided Dragon-Path Step ---
+      const desiredKindBase = flavorCycle[step % flavorCycle.length];
+      // Choose kind smartly: if we are close horizontally but still far below `rejoinStage`, boost vertical rate with bounce!
+      const steepRemaining = remY > 10.5 && remH < 24 && curStage.type !== 'bounce';
+      const nearCeiling = remY <= 4.8;
+      let candidateKinds: StepKind[];
+      if (steepRemaining) {
+        candidateKinds = ['bounce', 'pad', 'pillar'];
+      } else if (nearCeiling) {
+        candidateKinds = ['pad', 'pillar', 'crumble'];
+      } else {
+        candidateKinds = [desiredKindBase, 'pillar', 'pad', 'crumble'];
+      }
+
+      const linearPrev = isLinearSpanType(curStage.type) || curStage.type === 'cantilever_ledge';
+      const angleMagnitudes = linearPrev ? [50, 60, 70, 78] : [52, 66, 80, 94, 108, 120];
+      const preferredSign: 1 | -1 = lastTurnSign === 1 ? -1 : 1;
+
+      const nextYEst = Math.min(rEntry[1] - 1.5, curExit[1] + (curStage.type === 'bounce' ? 4.35 : 2.0));
+      const [guideX, guideZ] = remY < 14 && remH < 28 ? [rEntry[0], rEntry[2]] : sampleGuideXZ(nextYEst, preset.spread);
+
+      let bestStep: {
+        stage: LevelStage;
+        heading: number;
+        outHeading: number;
+        turnSign: 1 | -1;
+        score: number;
+      } | null = null;
+
+      for (const kind of candidateKinds) {
+        if (bestStep && kind !== candidateKinds[0]) break; // Prefer flavor kind when valid!
+        const fromBounce = curStage.type === 'bounce';
+        const fromBoost = curStage.type === 'boost_ramp';
+
+        let dy: number;
+        if (fromBounce) {
+          dy = round2(clamp(Math.min(4.48, remY - 1.5), 1.8, 4.48));
+        } else if (nearCeiling) {
+          dy = round2(clamp(remY * 0.35, -0.7, 1.1));
+        } else if (kind === 'boost_ramp') {
+          dy = round2(clamp(Math.min(1.35, remY - 4.2), 0.4, 1.35));
+        } else {
+          const baseClimb = side === 'left' ? 1.98 : 1.92;
+          dy = round2(clamp(Math.min(baseClimb + ((step * 13) % 4) * 0.08, remY - 1.4), 0.4, 2.22));
+        }
+
+        const singleReach = computeBallisticReachAtDy(dy, PHYSICS.JUMP_VELOCITY, PHYSICS.RUN_SPEED, false);
+        if (!fromBounce && !singleReach.reachable) continue;
+
+        const targetRatio = 0.695 + ((step * 19 + segmentIndex * 7) % 5) * 0.015; // 69.5%..75.5% exact sweet spot!
+        const max3DCap = Math.sqrt(Math.max(3.5, 5.66 * 5.66 - dy * dy));
+        const targetGap = fromBounce
+          ? round2(Math.min(3.45, max3DCap))
+          : fromBoost
+            ? round2(Math.min(singleReach.maxHorizDist * 0.74, max3DCap))
+            : round2(Math.min(singleReach.maxHorizDist * targetRatio, max3DCap));
+
+        for (const sgn of [preferredSign, (preferredSign * -1) as 1 | -1]) {
+          for (const deg of angleMagnitudes) {
+            const h = wrapAngle(curHeading + (sgn * deg * Math.PI) / 180);
+            const [dx, dz] = headingToDir(h);
+            const st = makeWingStageAt(
+              kind,
+              `${wingId}_${wingStages.length + 1}`,
+              indexBase + wingStages.length + 1,
+              `${label} #${wingStages.length + 1}`,
+              stepZone,
+              side,
+              { wingGroupId: wingId },
+              curStage,
+              dx,
+              dz,
+              dy,
+              targetGap,
+              seqNum,
+              isEndless,
+              sgn
+            );
+
+            // Prevent overshooting ceiling
+            const stExit = getStageExitPoint(st);
+            if (stExit[1] > rEntry[1] + 0.6) continue;
+
+            const ignore = new Set<string>([curStage.id]);
+            const clr = getStageClearance(st, localOcc, ignore);
+            if (clr < 0.45) continue;
+
+            const tr = checkTransitionValid(curStage, st, 0.785, 0.58, 5.84);
+            if (!tr.ok) continue;
+
+            const distToGuide = Math.hypot(stExit[0] - guideX, stExit[2] - guideZ);
+            const distToTarget = Math.hypot(stExit[0] - rEntry[0], stExit[2] - rEntry[2]);
+            const rBasin = Math.hypot(stExit[0], stExit[2]);
+
+            // When approaching rejoin altitude (remY < 16m), steer cleanly into circle-circle closure ring [6m..12m]!
+            let score = 0;
+            if (remY < 16.0) {
+              const idealDist = remY <= 6.6 ? 9.2 : clamp(remY * 1.25, 7.5, 15.0);
+              score -= Math.abs(distToTarget - idealDist) * 5.2 + distToTarget * 1.1;
+            } else {
+              score -= distToGuide * 3.1;
+            }
+            if (sgn === preferredSign) score += 16;
+            if (rBasin > 72) score -= (rBasin - 72) * 14;
+            score += Math.min(clr, 3.0) * 6;
+            // Slightly prefer being cleanly laterally separated from main spine mid-segment
+            if (remY > 12 && stExit[1] - fExit[1] > 8) {
+              const mainRef = mainSegment[Math.min(mainSegment.length - 1, Math.floor(((stExit[1] - fExit[1]) / totalRise) * mainSegment.length))];
+              if (mainRef) {
+                const latDist = Math.hypot(stExit[0] - mainRef.position[0], stExit[2] - mainRef.position[2]);
+                if (latDist < 7.5) score -= (7.5 - latDist) * 5;
+                else if (latDist > 26) score -= (latDist - 26) * 2.5;
+              }
+            }
+
+            let outHeading = h;
+            if (st.type === 'cantilever_ledge' && st.cantilever) {
+              outHeading = wrapAngle(h + st.cantilever.turnSign * (Math.PI * 0.5));
+            }
+
+            if (!bestStep || score > bestStep.score) {
+              bestStep = { stage: st, heading: h, outHeading, turnSign: sgn, score };
+            }
+          }
+        }
+      }
+
+      if (!bestStep) break;
+      wingStages.push(bestStep.stage);
+      localOcc.push(bestStep.stage);
+      curStage = bestStep.stage;
+      curHeading = bestStep.outHeading;
+      lastTurnSign = bestStep.turnSign;
+    }
+
+    if (closed && wingStages.length >= 2) {
+      return {
+        stages: wingStages,
+        def: {
+          id: wingId,
+          label,
+          side,
+          zone: forkStage.zone,
+          segmentIndex,
+          forkStageId: forkStage.id,
+          rejoinStageId: rejoinStage.id,
+          stageIds: wingStages.map((s) => s.id),
+        },
+      };
+    }
+  }
+
+  return null;
+}
+
+function buildCrossWeaveForSegment(params: {
+  segIdx: number;
+  mainSeg: LevelStage[];
+  leftStages: LevelStage[];
+  rightStages: LevelStage[];
+  occupied: LevelStage[];
+  indexBase: number;
+  isEndless: boolean;
+}): { stages: LevelStage[]; def: CrossWeaveDef }[] {
+  const { segIdx, mainSeg, leftStages, rightStages, occupied, indexBase, isEndless } = params;
+  const results: { stages: LevelStage[]; def: CrossWeaveDef }[] = [];
+  const localOcc: LevelStage[] = [...occupied];
+  let idxCounter = indexBase;
+  let linkSeq = 0;
+
+  const tryWeavePair = (
+    fromStage: LevelStage,
+    fromBranch: 'main' | 'left' | 'right',
+    candidates: LevelStage[],
+    toBranch: 'main' | 'left' | 'right'
+  ) => {
+    // Prefer compact circular/span anchor stages with matching altitude (|dy| <= 3.6m) and clean span (6m..22m)
+    const aPos = fromStage.position;
+    let bestTarget: LevelStage | null = null;
+    let bestMetric = Infinity;
+
+    for (const c of candidates) {
+      if (c.type === 'bridge' || c.type === 'sky_slide' || c.type === 'ruin_gauntlet') continue;
+      const dy = Math.abs(c.position[1] - aPos[1]);
+      if (dy > 3.6) continue;
+      const h = Math.hypot(c.position[0] - aPos[0], c.position[2] - aPos[2]);
+      if (h < 6.0 || h > 21.5) continue;
+      const metric = dy * 2.4 + Math.abs(h - 13.0);
+      if (metric < bestMetric) {
+        bestMetric = metric;
+        bestTarget = c;
+      }
+    }
+    if (!bestTarget) return;
+
+    // If already directly bidirectionally single-jumpable, no extra bridge pads needed
+    if (
+      checkTransitionValid(fromStage, bestTarget, 0.78, 0.0, 5.84).ok &&
+      checkTransitionValid(bestTarget, fromStage, 0.78, 0.0, 5.84).ok
+    ) {
+      return;
+    }
+
+    const pA = fromStage.position;
+    const pB = bestTarget.position;
+    const dx = pB[0] - pA[0];
+    const dz = pB[2] - pA[2];
+    const H = Math.hypot(dx, dz) || 1;
+    const ux = dx / H;
+    const uz = dz / H;
+    const px = -uz;
+    const pz = ux;
+
+    const rA = getStageExitRadius(fromStage);
+    const rB = getStageExitRadius(bestTarget);
+    const span = Math.max(0.5, H - rA - rB);
+    const kMin = Math.max(1, Math.ceil((span - 4.4) / 6.5));
+    const kMax = Math.min(3, kMin + 1);
+    const linkId = `XW${String(segIdx + 1).padStart(2, '0')}_${++linkSeq}`;
+    const zone = getZoneForAltitude(Math.max(0, (pA[1] + pB[1]) * 0.5));
+    const refSeq = Math.max(12, fromStage.index);
+
+    for (let K = kMin; K <= kMax; K++) {
+      // Ensure per-hop vertical step stays strictly <= 1.85m so BOTH directions are pure single-jumpable!
+      if (Math.abs(pB[1] - pA[1]) / (K + 1) > 1.88) continue;
+      for (const waveAmp of [1.45, -1.45, 0.75, 0]) {
+        const pads: LevelStage[] = [];
+        let ok = true;
+        const kindOrder: ('pillar' | 'pad' | 'crumble')[] =
+          K === 1 ? ['pillar'] : K === 2 ? ['pillar', 'crumble'] : ['pillar', 'pad', 'pillar'];
+
+        for (let i = 1; i <= K; i++) {
+          const t = i / (K + 1);
+          const zig = (i % 2 === 1 ? 1 : -1) * waveAmp * Math.sin(t * Math.PI);
+          const cx = pA[0] + dx * t + px * zig;
+          const cy = pA[1] + (pB[1] - pA[1]) * t;
+          const cz = pA[2] + dz * t + pz * zig;
+          const pad = makeCircularStageAtPos(
+            kindOrder[(i - 1) % kindOrder.length],
+            `${linkId}_${i}`,
+            idxCounter + i,
+            `游龙横切跳板 ${segIdx + 1}-${linkSeq}.${i}`,
+            zone,
+            'cross',
+            { crossLinkId: linkId },
+            cx,
+            cy,
+            cz,
+            refSeq,
+            isEndless
+          );
+          const ignore = new Set<string>([fromStage.id, bestTarget.id, ...pads.map((p) => p.id)]);
+          if (getStageClearance(pad, localOcc, ignore) < 0.32) {
+            ok = false;
+            break;
+          }
+          pads.push(pad);
+        }
+        if (!ok) continue;
+
+        const chain: LevelStage[] = [fromStage, ...pads, bestTarget];
+        let biOk = true;
+        for (let c = 0; c < chain.length - 1; c++) {
+          const fwd = checkTransitionValid(chain[c], chain[c + 1], 0.785, 0.0, 5.86);
+          const rev = checkTransitionValid(chain[c + 1], chain[c], 0.785, 0.0, 5.86);
+          if (!fwd.ok || !rev.ok) {
+            biOk = false;
+            break;
+          }
+        }
+        if (!biOk) continue;
+
+        idxCounter += K + 4;
+        localOcc.push(...pads);
+        results.push({
+          stages: pads,
+          def: {
+            id: linkId,
+            fromStageId: fromStage.id,
+            toStageId: bestTarget.id,
+            fromBranch,
+            toBranch,
+            stageIds: pads.map((p) => p.id),
+          },
+        });
+        return;
+      }
+    }
+  };
+
+  // Every 4-6 jumps along the main spine (staggered L/R every 2-3 steps!), weave oblique cross-stepping links!
+  for (let i = 1; i < mainSeg.length - 1; i++) {
+    const mSt = mainSeg[i];
+    if (mSt.type === 'bridge' || mSt.type === 'sky_slide' || mSt.type === 'ruin_gauntlet') continue;
+    if (i % 3 === 1 && leftStages.length > 0) {
+      tryWeavePair(mSt, 'main', leftStages, 'left');
+    }
+    if (i % 3 === 2 && rightStages.length > 0) {
+      tryWeavePair(mSt, 'main', rightStages, 'right');
+    }
+  }
+  // Also weave direct Left <-> Right high-altitude cross-cuts wherever the two outer wings pass near each other!
+  for (let i = 3; i < leftStages.length - 2; i += 5) {
+    const lSt = leftStages[i];
+    if (lSt.type === 'bridge' || lSt.type === 'sky_slide' || lSt.type === 'ruin_gauntlet') continue;
+    tryWeavePair(lSt, 'left', rightStages, 'right');
+  }
+  // Guarantee at least 1 left cross-link and 1 right cross-link on shorter segments too!
+  if (mainSeg.length >= 3) {
+    const hasLeft = results.some((r) => r.def.toBranch === 'left');
+    const hasRight = results.some((r) => r.def.toBranch === 'right');
+    const midIdx = Math.floor(mainSeg.length * 0.5);
+    if (!hasLeft && leftStages.length > 0) {
+      for (const offset of [0, -1, 1, -2, 2]) {
+        const cand = mainSeg[midIdx + offset];
+        if (cand && cand.type !== 'bridge' && cand.type !== 'sky_slide') {
+          tryWeavePair(cand, 'main', leftStages, 'left');
+          if (results.some((r) => r.def.toBranch === 'left')) break;
+        }
+      }
+    }
+    if (!hasRight && rightStages.length > 0) {
+      for (const offset of [1, -1, 0, 2, -2]) {
+        const cand = mainSeg[midIdx + offset];
+        if (cand && cand.type !== 'bridge' && cand.type !== 'sky_slide') {
+          tryWeavePair(cand, 'main', rightStages, 'right');
+          if (results.some((r) => r.def.toBranch === 'right')) break;
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+function buildChaseSpawnPresets(stages: readonly LevelStage[]): Record<20 | 30 | 40, ChaseSpawnPreset> {
+  const pickNear = (leadMeters: 20 | 30 | 40, preferredId?: string): ChaseSpawnPreset => {
+    let chosen: LevelStage | undefined;
+    if (preferredId) {
+      chosen = stages.find((s) => s.checkpoint?.id === preferredId || s.id === preferredId);
+    }
+    if (!chosen) {
+      let bestErr = Infinity;
+      for (const s of stages) {
+        if (s.type !== 'static' || s.isSummit || s.branch === 'cross') continue;
+        if (s.size[0] < 3.1) continue;
+        const err = Math.abs(s.position[1] - leadMeters);
+        if (err < bestErr) {
+          bestErr = err;
+          chosen = s;
+        }
+      }
+    }
+    if (!chosen) chosen = stages[0];
+    return {
+      leadMeters,
+      stageId: chosen.id,
+      label: `${chosen.name} (${Math.round(chosen.position[1])}m)`,
+      altitude: chosen.position[1],
+      spawnPos: [
+        round2(chosen.position[0] + (chosen.checkpoint?.spawnOffset?.[0] ?? 0)),
+        round2(chosen.position[1] + (chosen.checkpoint?.spawnOffset?.[1] ?? 1.85)),
+        round2(chosen.position[2] + (chosen.checkpoint?.spawnOffset?.[2] ?? 0)),
+      ],
+    };
+  };
+
+  return {
+    20: pickNear(20),
+    30: pickNear(30, 'cp_tundra_mid'),
+    40: pickNear(40),
   };
 }
 
@@ -1832,13 +2928,24 @@ const CORE_BUILD = buildCoreCourse();
 export const LEVEL_STAGES: LevelStage[] = CORE_BUILD.stages;
 export const MAIN_SPINE_STAGES: LevelStage[] = CORE_BUILD.mainStages;
 export const SHORTCUT_BRANCHES: ShortcutBranchDef[] = CORE_BUILD.shortcuts;
+export const WING_BRANCHES: WingBranchDef[] = CORE_BUILD.wingBranches;
+export const CROSS_WEAVE_LINKS: CrossWeaveDef[] = CORE_BUILD.crossLinks;
 export const SUMMIT_ALTITUDE_ACTUAL = MAIN_SPINE_STAGES[MAIN_SPINE_STAGES.length - 1].position[1];
+export const CHASE_SPAWN_PRESETS: Record<20 | 30 | 40, ChaseSpawnPreset> = buildChaseSpawnPresets(LEVEL_STAGES);
 
 const ENDLESS_BIOME_CYCLE: AltitudeZone[] = ['celestial', 'snowpeak', 'pillars', 'windmill', 'aqueduct'];
-const ENDLESS_CACHE = new Map<number, { stages: LevelStage[]; endCursor: CursorState }>();
+export interface EndlessChunkMeta {
+  stages: LevelStage[];
+  mainStages: LevelStage[];
+  wingDef: WingBranchDef | null;
+  crossLinks: CrossWeaveDef[];
+  endCursor: CursorState;
+}
+const ENDLESS_CACHE = new Map<number, EndlessChunkMeta>();
 
 /**
- * v12 Compact Precision + High-Amplitude Dragon-Path Endless Generator (Summit -> 1500m+):
+ * v13 Compact Precision + Multi-Path Dragon-Web Endless Generator (Summit -> 1500m+):
+ * Generates the main Endless spine PLUS an equal-difficulty parallel flank wing & cross-weave pad!
  * ZERO launch_pad catapults, ZERO moving/swinging/flipping platforms, ZERO ring/wind tubes!
  */
 export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
@@ -1854,6 +2961,7 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
     prevCursor = { ...ENDLESS_CACHE.get(chunkIdx - 1)!.endCursor };
   }
 
+  const forkStage = prevCursor.prevStage;
   const biome = ENDLESS_BIOME_CYCLE[(chunkIdx - 1) % ENDLESS_BIOME_CYCLE.length];
   const tag = `无尽 #${chunkIdx}`;
   const mode = (chunkIdx - 1) % 4;
@@ -1908,13 +3016,70 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
               { kind: 'checkpoint', name: `${tag} 云霄补给台`, zone: biome, cpId: `cp_endless_${chunkIdx}`, turnDeg: sgn * 66 },
             ];
 
-  const chunkStages: LevelStage[] = [];
+  const mainChunkStages: LevelStage[] = [];
   for (let i = 0; i < pattern.length; i++) {
-    chunkStages.push(createStageFromStep(pattern[i], prevCursor, `E${chunkIdx}_`, i + 1, true));
+    mainChunkStages.push(createStageFromStep(pattern[i], prevCursor, `E${chunkIdx}_`, i + 1, true));
   }
 
-  ENDLESS_CACHE.set(chunkIdx, { stages: chunkStages, endCursor: prevCursor });
-  return chunkStages;
+  // Parallel equal-difficulty flank wing + dragon cross-weave for Endless chunks!
+  const rejoinStage = mainChunkStages[mainChunkStages.length - 1];
+  const mainSegOnly = mainChunkStages.slice(0, -1);
+  const side: 'left' | 'right' = chunkIdx % 2 === 1 ? 'left' : 'right';
+  const occ: LevelStage[] = [forkStage, ...mainChunkStages];
+  const wing = buildEqualDifficultyWing({
+    wingId: `E${chunkIdx}_${side === 'left' ? 'L' : 'R'}`,
+    label: `${tag} ${side === 'left' ? '左翼' : '右翼'}游龙线`,
+    side,
+    segmentIndex: 100 + chunkIdx,
+    forkStage,
+    rejoinStage,
+    mainSegment: mainSegOnly,
+    occupied: occ,
+    indexBase: 30000 + chunkIdx * 200,
+    refSeqBase: 140,
+    isEndless: true,
+  });
+
+  const extraStages: LevelStage[] = [];
+  const crossDefs: CrossWeaveDef[] = [];
+  if (wing && wing.stages.length >= 2) {
+    extraStages.push(...wing.stages);
+    occ.push(...wing.stages);
+    const woven = buildCrossWeaveForSegment({
+      segIdx: 100 + chunkIdx,
+      mainSeg: mainSegOnly,
+      leftStages: side === 'left' ? wing.stages : [],
+      rightStages: side === 'right' ? wing.stages : [],
+      occupied: occ,
+      indexBase: 40000 + chunkIdx * 200,
+      isEndless: true,
+    });
+    for (const w of woven) {
+      extraStages.push(...w.stages);
+      crossDefs.push(w.def);
+    }
+  }
+
+  const allChunkStages = [...mainChunkStages, ...extraStages];
+  ENDLESS_CACHE.set(chunkIdx, {
+    stages: allChunkStages,
+    mainStages: mainChunkStages,
+    wingDef: wing?.def ?? null,
+    crossLinks: crossDefs,
+    endCursor: prevCursor,
+  });
+  return allChunkStages;
+}
+
+export function generateEndlessChunkMeta(chunkIdx: number): EndlessChunkMeta | null {
+  if (chunkIdx < 1) return null;
+  generateEndlessChunk(chunkIdx);
+  return ENDLESS_CACHE.get(chunkIdx) ?? null;
+}
+
+export function generateEndlessMainChunk(chunkIdx: number): LevelStage[] {
+  generateEndlessChunk(chunkIdx);
+  return ENDLESS_CACHE.get(chunkIdx)?.mainStages ?? [];
 }
 
 export function getAllStagesForSession(endlessMode: boolean, endlessChunksGenerated: number): LevelStage[] {

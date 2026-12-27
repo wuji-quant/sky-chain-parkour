@@ -449,9 +449,9 @@ export function ChunkFoliageEcosystem({
         }
       }
 
-      // 3. Vibrant 3D Wildflowers rising organically out of the lush GPU grass sea
-      if (!isSummit && !isPillar && (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill')) {
-        const flowerCount = isStart ? 38 : Math.round(7 + rand() * 7);
+      // 3. Vibrant 3D Wildflowers rising organically out of the lush GPU grass sea (kept clean on cross pads!)
+      if (!isSummit && !isPillar && s.branch !== 'cross' && (s.zone === 'tundra' || s.zone === 'aqueduct' || s.zone === 'windmill')) {
+        const flowerCount = isStart ? 38 : s.branch === 'left' || s.branch === 'right' ? 4 : Math.round(7 + rand() * 7);
         for (let i = 0; i < flowerCount; i++) {
           const ang = rand() * Math.PI * 2;
           const rr = 0.2 + rand() * 0.72;

@@ -12,8 +12,9 @@ import { FollowCamera } from './components/FollowCamera';
 import { PerformanceMonitor } from './components/PerformanceMonitor';
 import { PreloaderScreen } from './components/PreloaderScreen';
 import { HUD } from './components/HUD';
-import { clearPartyForMenu, runtimeRef, useGameStore } from './store/gameStore';
+import { clearPartyForMenu, runtimeRef, useGameStore, type ChaseLeadMeters } from './store/gameStore';
 import { GameMenu, MatchOverlay, type LocalPlay } from './components/GameMenu';
+import type { AIDifficulty } from './physics/chaserAI';
 import { bgmEngine } from './audio/bgmEngine';
 import { soundEngine } from './audio/soundEngine';
 
@@ -130,12 +131,24 @@ export default function App() {
   const pauseMenu = useGameStore((s) => s.pauseMenuOpen);
   const qualityTier = useGameStore((s) => s.qualityTier);
   const dpr: [number, number] = [1, qualityTier === 'low' ? 1 : qualityTier === 'ultra' ? 1.5 : 1.35];
-  const start = (mode: LocalPlay) => {
+  const start = (mode: LocalPlay, chaseOpts?: { leadMeters: ChaseLeadMeters; difficulty: AIDifficulty }) => {
     bgmEngine.unlock();
     soundEngine.unlock();
     const state = useGameStore.getState();
-    state.setPartySize(mode === 'solo' ? 1 : 2);
-    useGameStore.setState({ controlMode: mode === 'local' ? 'local' : 'ai' });
+    if (mode === 'ai_chase') {
+      state.configureAiChase(chaseOpts?.leadMeters ?? 30, chaseOpts?.difficulty ?? 'pressure');
+    } else {
+      runtimeRef.chainDisabled = mode === 'solo';
+      runtimeRef.chase.active = false;
+      runtimeRef.chase.isOnline = false;
+      state.setPartySize(mode === 'solo' ? 1 : 2);
+      useGameStore.setState({
+        gameMode: 'coop',
+        aiChaseStatus: 'idle',
+        aiChaseResult: null,
+        controlMode: mode === 'local' ? 'local' : 'ai',
+      });
+    }
     useGameStore.getState().clearToast();
     setOffline(true);
   };
@@ -154,6 +167,9 @@ export default function App() {
     clearPartyForMenu();
     const initial = useGameStore.getInitialState();
     useGameStore.setState({
+      gameMode: 'coop',
+      aiChaseStatus: 'idle',
+      aiChaseResult: null,
       partySize: n,
       activeLeadIndex: 0,
       pauseMenuOpen: false,

@@ -29,7 +29,15 @@ import { findSafeClearancePosition, findSafeSpawnPosition, hasCapsuleClearance, 
 import { computePartySpawnPositions, getPlatformSafeInnerRadius } from '../physics/spawnSafety';
 import { PartyMemberChainInput, solvePartyChainConstraints } from '../physics/chainConstraint';
 import { CompanionAIController } from '../physics/companionAI';
-import { CHECKPOINT_LIST, extractCheckpoints, getAllStagesForSession, LEVEL_STAGES, LevelStage } from '../level/levelData';
+import { ChaserAIController } from '../physics/chaserAI';
+import {
+  CHASE_SPAWN_PRESETS,
+  CHECKPOINT_LIST,
+  extractCheckpoints,
+  getAllStagesForSession,
+  LEVEL_STAGES,
+  LevelStage,
+} from '../level/levelData';
 import { INITIAL_SPAWN, QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
 import {
   ChainStateSnapshot,
@@ -184,6 +192,15 @@ declare global {
         surfaceDeltaY: number | null;
       }[];
       getAudioState: () => ReturnType<typeof bgmEngine.getState>;
+      getChaseState: () => {
+        gameMode: string;
+        chainDisabled: boolean;
+        aiChaseStatus: string;
+        aiChaseResult: ReturnType<typeof useGameStore.getState>['aiChaseResult'];
+        telemetry: typeof runtimeRef.chase;
+        aiDiagnostics: ReturnType<ChaserAIController['getDiagnostics']>;
+      };
+      warpLeadForChaseTest?: (x: number, y: number, z: number) => void;
     };
   }
 }
@@ -191,12 +208,19 @@ declare global {
 export function PlayerController() {
   const { rapier, world } = useRapier();
   const partySize = useGameStore((s) => s.partySize);
+  const gameMode = useGameStore((s) => s.gameMode);
   const multiplayer = useRef(onlineGame).current;
 
   const bodyRefs = useRef<(RapierRigidBody | null)[]>([null, null, null, null]);
   const aiControllers = useMemo(() => multiplayer
     ? []
     : Array.from({ length: MAX_P }, () => new CompanionAIController()), [multiplayer]);
+  const chaserAI = useMemo(() => new ChaserAIController(), []);
+  const handledAiRestartRef = useRef(-1);
+  const aiCountdownRef = useRef(0);
+  const lastOnlineRoundRef = useRef(-1);
+  const onlineGateOpenedRef = useRef(false);
+  const pendingChaseSoloRespawnRef = useRef<string | null>(null);
 
   // Reusable Rapier Ray pool (ZERO `new rapier.Ray` inside useFrame!)
   const rayRef = useRef<RAPIER.Ray | null>(null);
@@ -308,6 +332,19 @@ export function PlayerController() {
             break;
           case 'respawn':
             queueRespawn(ev.checkpointId ?? session.checkpointId, ev.elapsedMs ?? session.lastResetMs);
+            break;
+          case 'chase_respawn':
+            if (ev.targetSlot === session.slot) {
+              pendingChaseSoloRespawnRef.current = ev.checkpointId ?? (session.slot === (session.runnerSlot ?? 0) ? 'chase_lead' : 'start');
+            }
+            break;
+          case 'chase_caught':
+            soundEngine.playCrumbleRumble();
+            if (document.pointerLockElement) document.exitPointerLock();
+            break;
+          case 'chase_escaped':
+            soundEngine.playSummitFanfare();
+            if (document.pointerLockElement) document.exitPointerLock();
             break;
           case 'summit_reached':
             if (!summitSoundRef.current) soundEngine.playSummitFanfare();
@@ -475,6 +512,69 @@ export function PlayerController() {
     return allSurfacesFound;
   };
 
+  const teleportSingleSlot = (slotIdx: number, stageId: string, fallbackPos: [number, number, number]): boolean => {
+    const b = bodyRefs.current[slotIdx];
+    const stage = STAGES_BY_ID.get(stageId) ?? null;
+    const platformTopY = stage ? stage.position[1] : Math.max(0, fallbackPos[1] - 1.85);
+    const desired = stage
+      ? computePartySpawnPositions(toSpawnSpec(stage), 1)[0]
+      : { x: fallbackPos[0], z: fallbackPos[2] };
+    const safePlatformBounds = stage
+      ? { x: stage.position[0], z: stage.position[2], safeRadius: getPlatformSafeInnerRadius(toSpawnSpec(stage)) }
+      : undefined;
+    const res = findSafeSpawnPosition(
+      rapier,
+      world,
+      desired.x,
+      platformTopY,
+      desired.z,
+      b,
+      _safePosTmp,
+      safePlatformBounds,
+      []
+    );
+    const px = _safePosTmp.x;
+    const py = _safePosTmp.y;
+    const pz = _safePosTmp.z;
+    if (b) {
+      b.setTranslation({ x: px, y: py, z: pz }, true);
+      b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      b.resetForces(true);
+    }
+    const m = runtimeRef.party[slotIdx];
+    m.pos.set(px, py, pz);
+    m.vel.set(0, 0, 0);
+    m.horizAccel = 0;
+    m.turnRate = 0;
+    m.grounded = true;
+    m.dangling = false;
+    m.bracing = false;
+    m.inUpdraft = false;
+    m.inCrosswind = false;
+    m.inSpeedGlide = false;
+    m.ledgeState = 'none';
+    m.ledgeShimmyDir = 0;
+    m.mantleProgress = 0;
+    m.landImpactTimer = 0;
+    m.jumpLaunchTimer = 0;
+    m.anim = 'idle';
+    ledgeInfoRef.current[slotIdx] = null;
+    ledgeCooldownRef.current[slotIdx] = 0;
+    rimStepCooldownRef.current[slotIdx] = 0;
+    coyoteRef.current[slotIdx] = PHYSICS.COYOTE_TIME;
+    jumpBufRef.current[slotIdx] = 0;
+    jumpCutRef.current[slotIdx] = false;
+    detachRef.current[slotIdx] = 0;
+    speedGlideTimerRef.current[slotIdx] = 0;
+    prevHorizSpdRef.current[slotIdx] = 0;
+    groundNormalsRef.current[slotIdx].set(0, 1, 0);
+    groundSlopeDegRef.current[slotIdx] = 0;
+    prevGroundedRef.current[slotIdx] = true;
+    prevVyRef.current[slotIdx] = 0;
+    return res.foundSurface;
+  };
+
   useEffect(() => {
     const unlockAudio = () => {
       soundEngine.unlock();
@@ -540,13 +640,16 @@ export function PlayerController() {
             jumpBufRef.current[p2Idx] = PHYSICS.JUMP_BUFFER_TIME;
           }
         }
-        if (code === 'KeyQ') s.cycleLeadMember();
-        if (code === 'BracketRight' || code === 'Equal') s.addPartyMember();
-        if (code === 'BracketLeft' || code === 'Minus') s.removePartyMember();
-        if (code === 'KeyR') s.triggerReset(e.shiftKey);
+        if (code === 'KeyQ' && s.gameMode !== 'ai_chase') s.cycleLeadMember();
+        if ((code === 'BracketRight' || code === 'Equal') && s.gameMode !== 'ai_chase') s.addPartyMember();
+        if ((code === 'BracketLeft' || code === 'Minus') && s.gameMode !== 'ai_chase') s.removePartyMember();
+        if (code === 'KeyR') {
+          if (s.gameMode === 'ai_chase') s.restartAiChase();
+          else s.triggerReset(e.shiftKey);
+        }
         if (code === 'KeyH') s.toggleHelp();
 
-        if (!onlineGame && code.startsWith('Digit') && s.casualCheckpoints) {
+        if (!onlineGame && s.gameMode !== 'ai_chase' && code.startsWith('Digit') && s.casualCheckpoints) {
           const digit = Number.parseInt(code.slice(5), 10);
           const biomeIds = [
             'start',
@@ -709,11 +812,36 @@ export function PlayerController() {
         return out;
       },
       getAudioState: () => bgmEngine.getState(),
+      getChaseState: () => {
+        const s = useGameStore.getState();
+        return {
+          gameMode: s.gameMode,
+          chainDisabled: runtimeRef.chainDisabled,
+          aiChaseStatus: s.aiChaseStatus,
+          aiChaseResult: s.aiChaseResult,
+          telemetry: { ...runtimeRef.chase },
+          aiDiagnostics: chaserAI.getDiagnostics(),
+        };
+      },
+      warpLeadForChaseTest: (x: number, y: number, z: number) => {
+        const s = useGameStore.getState();
+        const lead = Math.min(s.activeLeadIndex, s.partySize - 1);
+        const b = bodyRefs.current[lead];
+        if (b) {
+          b.setTranslation({ x, y, z }, true);
+          b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        }
+        runtimeRef.party[lead].pos.set(x, y, z);
+        runtimeRef.party[lead].vel.set(0, 0, 0);
+        const chunk = Math.max(0, Math.floor(Math.max(0, y) / PHYSICS.CHUNK_HEIGHT));
+        runtimeRef.activeChunkIdx = chunk;
+        useGameStore.setState({ activeChunkIdx: chunk, zone: getZoneForAltitude(Math.max(0, y)) });
+      },
     };
     return () => {
       delete window.__SKYCHAIN__;
     };
-  }, []);
+  }, [chaserAI]);
 
   const probeGroundSurface = (
     pos: THREE.Vector3,
@@ -947,8 +1075,14 @@ export function PlayerController() {
     // A session change can race the final frame before the canvas unmounts.
     if (multiplayer !== onlineGame) return;
     const isOnlineRoom = multiplayer;
+    const activeSession = isOnlineRoom ? getSession() : null;
+    const isOnlineChase = isOnlineRoom && activeSession?.mode === 'chase';
+    const isAiChase = !isOnlineRoom && store.gameMode === 'ai_chase';
+    const isChaseMode = isOnlineChase || isAiChase;
+    runtimeRef.chainDisabled = isChaseMode || n <= 1;
+
     if (isOnlineRoom) {
-      const session = getSession();
+      const session = activeSession;
       if (!session || session.slot !== leadIdx || n !== session.members.length) return;
       const running = gameRunning();
       if (!running || store.pauseMenuOpen) clearInput();
@@ -957,39 +1091,98 @@ export function PlayerController() {
         hostChainRef.current = null;
       }
       runtimeRef.elapsedSec = gameSeconds();
-      if (session.checkpointId !== store.activeCheckpointId) acceptCheckpoint(session.checkpointId);
-      if (session.lastResetMs > lastResetRef.current) queueRespawn(session.checkpointId, session.lastResetMs);
-      if (pendingSpawnRef.current || (firstFrameRef.current && session.phase === 'playing' && !restoredSelfRef.current)) {
-        const id = pendingSpawnRef.current ?? session.checkpointId;
-        const cp = CHECKPOINTS_BY_ID.get(id);
-        const targetPos: [number, number, number] = session.casual && cp ? cp.spawnPos : INITIAL_SPAWN;
-        const targetChunk = Math.max(0, Math.floor(Math.max(0, targetPos[1] - 1.85) / PHYSICS.CHUNK_HEIGHT));
-        if (Math.abs(targetChunk - store.activeChunkIdx) > 1) {
-          runtimeRef.activeChunkIdx = targetChunk;
-          useGameStore.setState({ activeChunkIdx: targetChunk, zone: getZoneForAltitude(Math.max(0, targetPos[1] - 1.85)) });
-          pendingMountWaitRef.current += 1;
-          for (let i = 0; i < n; i++) {
-            const b = bodyRefs.current[i];
+
+      if (isOnlineChase) {
+        const runnerSlot = session.runnerSlot ?? 0;
+        const isLocalRunner = leadIdx === runnerSlot;
+        const leadPreset = CHASE_SPAWN_PRESETS[session.chaseLeadMeters ?? 30] ?? CHASE_SPAWN_PRESETS[30];
+        runtimeRef.chase.active = true;
+        runtimeRef.chase.isOnline = true;
+        runtimeRef.chase.localRole = isLocalRunner ? 'runner' : 'chaser';
+
+        // Trigger fresh role-based spawn whenever a new round starts (including swapAndRematch!)
+        if (session.phase === 'playing' && session.round !== lastOnlineRoundRef.current) {
+          lastOnlineRoundRef.current = session.round;
+          onlineGateOpenedRef.current = false;
+          remoteSnapshotsRef.current.clear();
+          pendingChaseSoloRespawnRef.current = isLocalRunner ? 'chase_lead' : 'start';
+          pendingMountWaitRef.current = 0;
+        }
+
+        if (pendingChaseSoloRespawnRef.current) {
+          const targetKind = pendingChaseSoloRespawnRef.current;
+          const destStageId = targetKind === 'chase_lead' ? leadPreset.stageId : 'S01';
+          const destFallback: [number, number, number] = targetKind === 'chase_lead' ? leadPreset.spawnPos : INITIAL_SPAWN;
+          const destAlt = targetKind === 'chase_lead' ? leadPreset.altitude : 0;
+          const targetChunk = Math.max(0, Math.floor(Math.max(0, destAlt) / PHYSICS.CHUNK_HEIGHT));
+          if (Math.abs(targetChunk - store.activeChunkIdx) > 1) {
+            runtimeRef.activeChunkIdx = targetChunk;
+            useGameStore.setState({ activeChunkIdx: targetChunk, zone: getZoneForAltitude(Math.max(0, destAlt)) });
+            pendingMountWaitRef.current += 1;
+            const b = bodyRefs.current[leadIdx];
             if (b) {
               b.setLinvel({ x: 0, y: 0, z: 0 }, true);
               b.setAngvel({ x: 0, y: 0, z: 0 }, true);
             }
+            firstFrameRef.current = false;
+            return;
           }
+          const ok = teleportSingleSlot(leadIdx, destStageId, destFallback);
+          if (!ok && pendingMountWaitRef.current < 15) {
+            pendingMountWaitRef.current += 1;
+            firstFrameRef.current = false;
+            return;
+          }
+          // Pre-place remote peers cleanly at their expected start positions until their first live packet arrives!
+          for (let i = 0; i < n; i++) {
+            if (i === leadIdx || remoteSnapshotsRef.current.has(i)) continue;
+            const pPos = i === runnerSlot ? leadPreset.spawnPos : INITIAL_SPAWN;
+            runtimeRef.party[i].pos.set(pPos[0], pPos[1], pPos[2]);
+            bodyRefs.current[i]?.setTranslation({ x: pPos[0], y: pPos[1], z: pPos[2] }, true);
+          }
+          runtimeRef.focusAltitudeY = Math.max(0, destAlt);
+          pendingChaseSoloRespawnRef.current = null;
+          pendingMountWaitRef.current = 0;
+          firstFrameRef.current = false;
+          settleFramesRef.current = 2;
+          return;
+        }
+      } else {
+        if (session.checkpointId !== store.activeCheckpointId) acceptCheckpoint(session.checkpointId);
+        if (session.lastResetMs > lastResetRef.current) queueRespawn(session.checkpointId, session.lastResetMs);
+        if (pendingSpawnRef.current || (firstFrameRef.current && session.phase === 'playing' && !restoredSelfRef.current)) {
+          const id = pendingSpawnRef.current ?? session.checkpointId;
+          const cp = CHECKPOINTS_BY_ID.get(id);
+          const targetPos: [number, number, number] = session.casual && cp ? cp.spawnPos : INITIAL_SPAWN;
+          const targetChunk = Math.max(0, Math.floor(Math.max(0, targetPos[1] - 1.85) / PHYSICS.CHUNK_HEIGHT));
+          if (Math.abs(targetChunk - store.activeChunkIdx) > 1) {
+            runtimeRef.activeChunkIdx = targetChunk;
+            useGameStore.setState({ activeChunkIdx: targetChunk, zone: getZoneForAltitude(Math.max(0, targetPos[1] - 1.85)) });
+            pendingMountWaitRef.current += 1;
+            for (let i = 0; i < n; i++) {
+              const b = bodyRefs.current[i];
+              if (b) {
+                b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+                b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+              }
+            }
+            firstFrameRef.current = false;
+            return;
+          }
+          const surfaceReady = teleportParty(targetPos, session.casual && cp ? cp.id : 'start');
+          if (!surfaceReady && pendingMountWaitRef.current < 15) {
+            pendingMountWaitRef.current += 1;
+            firstFrameRef.current = false;
+            return;
+          }
+          if (pendingSpawnRef.current) store.showToast('全队已返回' + (session.casual && cp ? cp.label : '起点'));
+          pendingSpawnRef.current = null;
+          pendingMountWaitRef.current = 0;
           firstFrameRef.current = false;
           return;
         }
-        const surfaceReady = teleportParty(targetPos, session.casual && cp ? cp.id : 'start');
-        if (!surfaceReady && pendingMountWaitRef.current < 15) {
-          pendingMountWaitRef.current += 1;
-          firstFrameRef.current = false;
-          return;
-        }
-        if (pendingSpawnRef.current) store.showToast('全队已返回' + (session.casual && cp ? cp.label : '起点'));
-        pendingSpawnRef.current = null;
-        pendingMountWaitRef.current = 0;
-        firstFrameRef.current = false;
-        return;
       }
+
       // An interrupted page may remount at altitude, before the corresponding
       // chunk has been rendered. Prime its colliders before resuming movement.
       const restored = restoredSelfRef.current;
@@ -1018,6 +1211,74 @@ export function PlayerController() {
       }
       firstFrameRef.current = false;
       if (!running) return;
+    }
+
+    // ==================== SINGLE-PLAYER AI CHASE INITIALIZATION / RESTART ====================
+    if (isAiChase && handledAiRestartRef.current !== store.aiChaseRestartNonce) {
+      const leadPreset = CHASE_SPAWN_PRESETS[store.aiChaseLeadMeters] ?? CHASE_SPAWN_PRESETS[30];
+      const targetChunk = Math.max(0, Math.floor(Math.max(0, leadPreset.altitude) / PHYSICS.CHUNK_HEIGHT));
+      if (Math.abs(targetChunk - store.activeChunkIdx) > 1) {
+        runtimeRef.activeChunkIdx = targetChunk;
+        useGameStore.setState({
+          activeChunkIdx: targetChunk,
+          zone: getZoneForAltitude(Math.max(0, leadPreset.altitude)),
+        });
+        for (let i = 0; i < n; i++) {
+          bodyRefs.current[i]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        }
+        return;
+      }
+
+      const ok = teleportSingleSlot(0, leadPreset.stageId, leadPreset.spawnPos);
+      if (!ok && pendingMountWaitRef.current < 15) {
+        pendingMountWaitRef.current += 1;
+        return;
+      }
+      pendingMountWaitRef.current = 0;
+
+      chaserAI.setDifficulty(store.aiChaseDifficulty);
+      chaserAI.reset('S01');
+      const aiDiag = chaserAI.getDiagnostics();
+      const chaserM = runtimeRef.party[1];
+      chaserM.pos.set(aiDiag.pos[0], aiDiag.pos[1], aiDiag.pos[2]);
+      chaserM.vel.set(0, 0, 0);
+      chaserM.grounded = true;
+      chaserM.anim = 'idle';
+      bodyRefs.current[1]?.setTranslation({ x: aiDiag.pos[0], y: aiDiag.pos[1], z: aiDiag.pos[2] }, true);
+      bodyRefs.current[1]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
+
+      aiCountdownRef.current = 3.0;
+      handledAiRestartRef.current = store.aiChaseRestartNonce;
+      runtimeRef.elapsedSec = 0;
+      runtimeRef.focusAltitudeY = Math.max(0, leadPreset.altitude);
+      runtimeRef.chase.active = true;
+      runtimeRef.chase.isOnline = false;
+      runtimeRef.chase.localRole = 'runner';
+      runtimeRef.chase.countdownSec = 3.0;
+      runtimeRef.chase.peakRunnerAltitude = leadPreset.altitude;
+      runtimeRef.chase.runnerAltitude = leadPreset.altitude;
+      runtimeRef.chase.chaserAltitude = 0;
+      runtimeRef.chase.dist3D = runtimeRef.party[0].pos.distanceTo(chaserM.pos);
+      runtimeRef.chase.altDelta = leadPreset.altitude;
+      runtimeRef.chase.dangerRatio = 0;
+      useGameStore.setState({
+        activeCheckpointId: 'start',
+        activeCheckpointLabel: leadPreset.label,
+        activeCheckpointPos: leadPreset.spawnPos,
+        unlockedCheckpoints: ['start'],
+        aiChaseStatus: 'countdown',
+        aiChaseResult: null,
+      });
+      clearInput();
+      settleFramesRef.current = 2;
+      return;
+    }
+
+    if (isAiChase && (store.aiChaseStatus === 'caught' || store.aiChaseStatus === 'escaped')) {
+      for (let i = 0; i < n; i++) {
+        bodyRefs.current[i]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      }
+      return;
     }
 
     if (!isOnlineRoom && store.resetNonce !== handledResetNonceRef.current) {
@@ -1065,12 +1326,48 @@ export function PlayerController() {
       _chainInputsPool[i].winchTarget = undefined;
     }
 
+    // Handle AI Chase 3-second start countdown (holds both Runner & AI cleanly before simultaneous takeoff!)
+    const aiChaseFrozen = isAiChase && aiCountdownRef.current > 0;
+    if (aiChaseFrozen) {
+      aiCountdownRef.current = Math.max(0, aiCountdownRef.current - dt);
+      runtimeRef.chase.countdownSec = aiCountdownRef.current;
+      if (aiCountdownRef.current <= 0) {
+        store.setAiChaseStatus('running');
+        soundEngine.playCheckpointChime();
+        store.showToast('追捕开始！冲向 679m 苍穹神殿，善用游龙横切跳板甩开追捕者！');
+      }
+    } else if (isAiChase) {
+      runtimeRef.chase.countdownSec = 0;
+    }
+
+    // Handle Online Chase 6-second Chaser start gate!
+    let onlineChaserGated = false;
+    if (isOnlineChase && activeSession) {
+      const headStartSec = (activeSession.chaseHeadStartMs ?? 6000) / 1000;
+      const gateRemain = Math.max(0, headStartSec - gameSeconds());
+      runtimeRef.chase.countdownSec = gateRemain;
+      runtimeRef.chase.remainingSec = Math.max(
+        0,
+        (activeSession.chaseDurationMs ?? 180000) / 1000 - gameSeconds()
+      );
+      const isLocalRunner = leadIdx === (activeSession.runnerSlot ?? 0);
+      if (!isLocalRunner && gateRemain > 0) {
+        onlineChaserGated = true;
+      } else if (!isLocalRunner && !onlineGateOpenedRef.current && headStartSec > 0) {
+        onlineGateOpenedRef.current = true;
+        soundEngine.playCheckpointChime();
+        store.showToast('起跑门禁解除，全速追击逃跑者！');
+      }
+    }
+
     for (let i = 0; i < n; i++) {
       const b = bodyRefs.current[i]!;
       const m = runtimeRef.party[i];
-      if (isOnlineRoom && i !== leadIdx) {
-        const entry = remoteSnapshotsRef.current.get(i);
-        _chainInputsPool[i].stale = !entry || nowPerf - entry.receivedAt > POSE_TTL_MS;
+      if ((isOnlineRoom && i !== leadIdx) || (isAiChase && i === 1)) {
+        if (isOnlineRoom && i !== leadIdx) {
+          const entry = remoteSnapshotsRef.current.get(i);
+          _chainInputsPool[i].stale = !entry || nowPerf - entry.receivedAt > POSE_TTL_MS;
+        }
         continue;
       }
       const t = b.translation();
@@ -1168,6 +1465,53 @@ export function PlayerController() {
       const m = runtimeRef.party[i];
       const b = bodyRefs.current[i]!;
 
+      // AI Chase Mode: Slot 1 is driven by real Platform-NavGraph A* Parkour ChaserAIController!
+      if (isAiChase && i === 1) {
+        const runnerM = runtimeRef.party[0];
+        const aiOut = chaserAI.update({
+          runnerPos: runnerM.pos,
+          runnerVel: runnerM.vel,
+          cameraForwardXZ: { x: _forward.x, z: _forward.z },
+          obstacles: runtimeRef.obstaclePosts.values(),
+          frozen: aiChaseFrozen,
+          dt,
+        });
+        const prevSpd = prevHorizSpdRef.current[1];
+        const nextSpd = Math.hypot(aiOut.vel.x, aiOut.vel.z);
+        m.horizAccel = THREE.MathUtils.lerp(m.horizAccel, (nextSpd - prevSpd) / Math.max(dt, 0.008), 1 - Math.exp(-12 * dt));
+        prevHorizSpdRef.current[1] = nextSpd;
+        let aiDYaw = aiOut.yaw - prevYawRef.current[1];
+        while (aiDYaw > Math.PI) aiDYaw -= Math.PI * 2;
+        while (aiDYaw < -Math.PI) aiDYaw += Math.PI * 2;
+        m.turnRate = THREE.MathUtils.lerp(m.turnRate, aiDYaw / Math.max(dt, 0.008), 1 - Math.exp(-10 * dt));
+        prevYawRef.current[1] = aiOut.yaw;
+
+        m.pos.copy(aiOut.pos);
+        m.vel.copy(aiOut.vel);
+        m.yaw = aiOut.yaw;
+        m.grounded = aiOut.grounded;
+        m.anim = aiOut.anim;
+        m.landImpactTimer = aiOut.landImpactTimer;
+        m.jumpLaunchTimer = aiOut.jumpLaunchTimer;
+        m.dangling = false;
+        m.bracing = false;
+        m.ledgeState = 'none';
+        b.setTranslation({ x: m.pos.x, y: m.pos.y, z: m.pos.z }, true);
+        b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+
+        if (aiOut.justLanded) {
+          const zNow = getZoneForAltitude(Math.max(0, m.pos.y));
+          runtimeRef.dustQueue.push({
+            x: m.pos.x,
+            y: m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET,
+            z: m.pos.z,
+            intensity: 0.65,
+            isGrass: zNow === 'tundra' || zNow === 'aqueduct',
+          });
+        }
+        continue;
+      }
+
       // Remote human peer driven by live WebSocket snapshots (smoothly interpolated into physics + chain!)
       if (isOnlineRoom && i !== leadIdx) {
         if (_chainInputsPool[i].stale) {
@@ -1222,14 +1566,19 @@ export function PlayerController() {
       _wish.set(0, 0, 0);
 
       if (i === leadIdx) {
-        const inX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-        const inZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
-        _wish.addScaledVector(_right, inX).addScaledVector(_forward, inZ);
-        if (_wish.lengthSq() > 1e-4) {
-          _wish.normalize();
-          m.yaw = Math.atan2(_wish.x, _wish.z);
+        if (aiChaseFrozen || onlineChaserGated) {
+          jumpBufRef.current[i] = 0;
+          _wantWinchArr[i] = false;
+        } else {
+          const inX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+          const inZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+          _wish.addScaledVector(_right, inX).addScaledVector(_forward, inZ);
+          if (_wish.lengthSq() > 1e-4) {
+            _wish.normalize();
+            m.yaw = Math.atan2(_wish.x, _wish.z);
+          }
+          _wantWinchArr[i] = isChaseMode ? false : userWinchInput;
         }
-        _wantWinchArr[i] = userWinchInput;
       } else if (i === localP2Idx) {
         const inX = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
         const inZ = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
@@ -1677,8 +2026,8 @@ export function PlayerController() {
       }
     }
 
-    // 3. Pairwise soft body anti-overlap separation (100% SKIPPED in Solo mode!)
-    if (n > 1) {
+    // 3. Pairwise soft body anti-overlap separation (100% SKIPPED in Solo & Chase modes!)
+    if (n > 1 && !runtimeRef.chainDisabled) {
       const minBodyDist = PHYSICS.PLAYER_RADIUS * 2.25;
       for (let i = 0; i < n; i++) {
         for (let j = i + 1; j < n; j++) {
@@ -1712,7 +2061,7 @@ export function PlayerController() {
     const graceActive = nowPerf < runtimeRef.chainGraceUntilMs;
 
     let localTarget = -1;
-    if (n > 1) {
+    if (n > 1 && !runtimeRef.chainDisabled) {
       const leader = runtimeRef.party[leadIdx];
       if (!graceActive && isOnlineRoom && _wantWinchArr[leadIdx] && leader.grounded) {
         // Select one neighboring rescue, preferring the lower dangling player.
@@ -1809,10 +2158,10 @@ export function PlayerController() {
     for (let i = 0; i < n; i++) {
       const m = runtimeRef.party[i];
       const b = bodyRefs.current[i]!;
-      const isRemotePeer = isOnlineRoom && i !== leadIdx;
+      const isRemotePeer = (isOnlineRoom && i !== leadIdx) || (isAiChase && i === 1);
       if (isRemotePeer) {
         b.setLinvel({ x: 0, y: 0, z: 0 }, true);
-        if (_chainInputsPool[i].stale) continue;
+        if (isOnlineRoom && i !== leadIdx && _chainInputsPool[i].stale) continue;
       } else {
         // Hard velocity safety clamp prevents any low-FPS/background-tab chain impulse spike while allowing Wind Cannons, Boost Rings & Launch Pads!
         const maxVyCap = m.inUpdraft || m.inSpeedGlide ? 26.0 : PHYSICS.BOUNCE_VELOCITY * 1.06;
@@ -1869,7 +2218,7 @@ export function PlayerController() {
         animState: localM.anim,
       });
 
-      if (store.roomMode !== 'host' && (localTarget >= 0 || lastPullTargetRef.current >= 0)) {
+      if (!isOnlineChase && store.roomMode !== 'host' && (localTarget >= 0 || lastPullTargetRef.current >= 0)) {
         const targetSlot = localTarget >= 0 ? localTarget : lastPullTargetRef.current;
         networkTransport.sendPullEvent({
           tick: runtimeRef.tick,
@@ -1880,9 +2229,9 @@ export function PlayerController() {
           anchorPos: { x: localM.pos.x, y: localM.pos.y, z: localM.pos.z },
         });
       }
-      lastPullTargetRef.current = localTarget;
+      lastPullTargetRef.current = isOnlineChase ? -1 : localTarget;
 
-      if (store.roomMode === 'host' && n > 1) {
+      if (!isOnlineChase && store.roomMode === 'host' && n > 1) {
         networkTransport.sendChainSnapshot({
           tick: runtimeRef.tick,
           partySize: n,
@@ -1896,6 +2245,61 @@ export function PlayerController() {
             winchingBy: seg.winchingBy,
           })),
         });
+      }
+    }
+
+    // ==================== CHASE MODE TELEMETRY, PROXIMITY ALERT & CAPTURE CHECK ====================
+    if (isChaseMode) {
+      const runnerSlot = isOnlineChase ? (activeSession?.runnerSlot ?? 0) : 0;
+      const runnerM = runtimeRef.party[runnerSlot];
+      let nearestChaser = runtimeRef.party[runnerSlot === 0 ? 1 : 0];
+      let minChaserDist = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (i === runnerSlot) continue;
+        const d = runnerM.pos.distanceTo(runtimeRef.party[i].pos);
+        if (d < minChaserDist) {
+          minChaserDist = d;
+          nearestChaser = runtimeRef.party[i];
+        }
+      }
+      if (!Number.isFinite(minChaserDist)) minChaserDist = 0;
+      const rAlt = Math.max(0, runnerM.pos.y - PHYSICS.PLAYER_FOOT_OFFSET);
+      const cAlt = Math.max(0, nearestChaser.pos.y - PHYSICS.PLAYER_FOOT_OFFSET);
+      const localRole = leadIdx === runnerSlot ? 'runner' : 'chaser';
+      const trackFrom = runtimeRef.party[leadIdx].pos;
+      const trackTo = localRole === 'runner' ? nearestChaser.pos : runnerM.pos;
+      const tx = trackTo.x - trackFrom.x;
+      const tz = trackTo.z - trackFrom.z;
+      const fwdDot = tx * _forward.x + tz * _forward.z;
+      const rightDot = tx * _right.x + tz * _right.z;
+      const relAngle = Math.atan2(rightDot, fwdDot);
+
+      runtimeRef.chase.active = true;
+      runtimeRef.chase.isOnline = isOnlineChase;
+      runtimeRef.chase.localRole = localRole;
+      runtimeRef.chase.runnerAltitude = rAlt;
+      runtimeRef.chase.chaserAltitude = cAlt;
+      runtimeRef.chase.peakRunnerAltitude = Math.max(runtimeRef.chase.peakRunnerAltitude, rAlt);
+      runtimeRef.chase.dist3D = minChaserDist;
+      runtimeRef.chase.altDelta = rAlt - cAlt;
+      runtimeRef.chase.dangerRatio =
+        localRole === 'runner' ? THREE.MathUtils.clamp((15.0 - minChaserDist) / 13.5, 0, 1) : 0;
+      runtimeRef.chase.threatAngleRad = relAngle;
+      runtimeRef.chase.threatVertical = trackTo.y - trackFrom.y > 3.0 ? 1 : trackTo.y - trackFrom.y < -3.0 ? -1 : 0;
+
+      if (isAiChase) {
+        const aiDiag = chaserAI.getDiagnostics();
+        runtimeRef.chase.aiStageId = aiDiag.currentStageId;
+        runtimeRef.chase.aiPhase = aiDiag.phase;
+        runtimeRef.chase.aiPathHops = aiDiag.pathRemainingHops;
+        runtimeRef.chase.aiJumps = aiDiag.totalJumpsExecuted;
+
+        // Authoritative single-player AI capture (< 1.35m 3D!)
+        if (!aiChaseFrozen && store.aiChaseStatus === 'running' && minChaserDist < 1.35) {
+          soundEngine.playCrumbleRumble();
+          store.finishAiChase('caught');
+          return;
+        }
       }
     }
 
@@ -1913,14 +2317,23 @@ export function PlayerController() {
     if (lead.grounded && leadSpeed > 2.4 && !lead.bracing) {
       soundEngine.playFootstep(getZoneForAltitude(Math.max(0, lead.pos.y)));
     }
-    if (n > 1 && (maxTens > 0.56 || actWinch)) {
+    if (n > 1 && !runtimeRef.chainDisabled && (maxTens > 0.56 || actWinch)) {
       soundEngine.playChainTension(maxTens, actWinch);
     }
     soundEngine.updateAmbience(Math.max(0, lead.pos.y), leadSpeed + (lead.inCrosswind ? 4.5 : 0), anyUpdraft);
 
     // The hub checks the submitted pose against the void threshold.
     if (isOnlineRoom && lead.pos.y < PHYSICS.VOID_RESET_Y) return;
-    if (!isOnlineRoom && (allBelowVoid || anyDeepFall)) {
+    if (isAiChase && lead.pos.y < PHYSICS.VOID_RESET_Y) {
+      const leadPreset = CHASE_SPAWN_PRESETS[store.aiChaseLeadMeters] ?? CHASE_SPAWN_PRESETS[30];
+      const useCp = store.activeCheckpointId !== 'start';
+      const stageId = useCp ? CHECKPOINTS_BY_ID.get(store.activeCheckpointId)?.stageId ?? leadPreset.stageId : leadPreset.stageId;
+      const fallback = useCp ? store.activeCheckpointPos : leadPreset.spawnPos;
+      teleportSingleSlot(0, stageId, fallback);
+      store.showToast('坠入云海！已返回安全点，追捕者正在逼近！');
+      return;
+    }
+    if (!isOnlineRoom && !isAiChase && (allBelowVoid || anyDeepFall)) {
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
       teleportParty(spawn, store.casualCheckpoints ? store.activeCheckpointId : 'start');
       store.showToast(
@@ -1937,7 +2350,9 @@ export function PlayerController() {
       const stepDt = hudAccumRef.current;
       hudAccumRef.current = 0;
 
-      const highestFootAlt = Math.max(0, maxPartyY - PHYSICS.PLAYER_FOOT_OFFSET);
+      const highestFootAlt = isChaseMode
+        ? Math.max(0, runtimeRef.party[leadIdx].pos.y - PHYSICS.PLAYER_FOOT_OFFSET)
+        : Math.max(0, maxPartyY - PHYSICS.PLAYER_FOOT_OFFSET);
       store.syncDiscreteTelemetry({
         altitude: highestFootAlt,
         chainDistance: maxDist,
@@ -1947,7 +2362,7 @@ export function PlayerController() {
         anyLedgeHang,
         activeWinching: actWinch,
         hoistingBy: hoistBy,
-        dt: stepDt,
+        dt: aiChaseFrozen ? 0 : stepDt,
       });
 
       // The hub awards checkpoints and victory from the party's standing positions.
@@ -1960,7 +2375,8 @@ export function PlayerController() {
         const cp = activeCheckpoints[cIdx];
         if (cp.id === 'start') continue;
         let touched = false;
-        for (let i = 0; i < n; i++) {
+        const checkCount = isAiChase ? 1 : n;
+        for (let i = 0; i < checkCount; i++) {
           const mp = runtimeRef.party[i].pos;
           const footY = mp.y - PHYSICS.PLAYER_FOOT_OFFSET;
           if (Math.hypot(mp.x - cp.spawnPos[0], mp.z - cp.spawnPos[2]) < 5.2 && Math.abs(footY - cp.altitude) < 2.8) {
@@ -1970,7 +2386,10 @@ export function PlayerController() {
         }
         if (touched) {
           if (cp.id === 'summit') {
-            if (!store.summitReached) {
+            if (isAiChase) {
+              soundEngine.playSummitFanfare();
+              store.finishAiChase('escaped');
+            } else if (!store.summitReached) {
               store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
               store.markSummit();
               soundEngine.playSummitFanfare();
@@ -2018,7 +2437,7 @@ export function PlayerController() {
         >
           <CapsuleCollider
             args={[PHYSICS.PLAYER_HALF_HEIGHT, PHYSICS.PLAYER_RADIUS]}
-            sensor={onlineGame && idx !== runtimeRef.activeLeadIndex}
+            sensor={(onlineGame && idx !== runtimeRef.activeLeadIndex) || (gameMode === 'ai_chase' && idx === 1)}
             friction={0}
             frictionCombineRule={CoefficientCombineRule.Min}
             restitution={0}

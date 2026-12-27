@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { RapierRigidBody } from '@react-three/rapier';
 import { create } from 'zustand';
 import { AltitudeZone, getZoneForAltitude, PHYSICS } from '../physics/constants';
+import type { AIDifficulty } from '../physics/chaserAI';
 import {
   MAX_ROOM_PLAYERS,
   gameRunning,
@@ -17,6 +18,18 @@ import {
 } from '../network/syncProtocol';
 
 export type QualityTier = 'low' | 'high' | 'ultra';
+export type ActiveGameMode = 'coop' | 'ai_chase' | 'online_chase';
+export type AiChaseStatus = 'idle' | 'countdown' | 'running' | 'caught' | 'escaped';
+export type ChaseLeadMeters = 20 | 30 | 40;
+
+export interface AiChaseResult {
+  outcome: 'caught' | 'escaped';
+  survivalSec: number;
+  peakAltitude: number;
+  finalAltitude: number;
+  difficulty: AIDifficulty;
+  leadMeters: ChaseLeadMeters;
+}
 
 const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v3';
 const SENSITIVITY_KEY = 'skychain_mouse_sens_v2';
@@ -202,6 +215,7 @@ export const runtimeRef = {
   partySize: initialSize,
   activeLeadIndex: initialLead,
   activeChunkIdx: 0,
+  chainDisabled: initialSession?.mode === 'chase',
   remoteSlots: new Set<number>(),
   qualityTier: initialQuality as QualityTier,
   party: createInitialParty(),
@@ -209,6 +223,29 @@ export const runtimeRef = {
   altitude: 0,
   bestAltitude: initialBestAlt,
   elapsedSec: 0,
+  chase: {
+    active: initialSession?.mode === 'chase',
+    isOnline: initialSession?.mode === 'chase',
+    localRole: (initialSession?.mode === 'chase'
+      ? initialSession.slot === (initialSession.runnerSlot ?? 0)
+        ? 'runner'
+        : 'chaser'
+      : 'runner') as 'runner' | 'chaser',
+    runnerAltitude: 0,
+    chaserAltitude: 0,
+    dist3D: 30,
+    altDelta: 30,
+    countdownSec: 0,
+    remainingSec: 180,
+    dangerRatio: 0,
+    threatAngleRad: 0,
+    threatVertical: 0,
+    aiStageId: 'S01',
+    aiPhase: 'run',
+    aiPathHops: 0,
+    aiJumps: 0,
+    peakRunnerAltitude: 0,
+  },
   maxChainDistance: 1.65,
   chainEffectiveLength: PHYSICS.CHAIN_MAX_LENGTH as number,
   maxChainTension: 0,
@@ -254,6 +291,12 @@ export const INITIAL_SPAWN: [number, number, number] = [0, 1.85, 0.8];
 
 export interface GameState {
   // Discrete / low-frequency UI state (NEVER mutated at 60Hz!)
+  gameMode: ActiveGameMode;
+  aiChaseDifficulty: AIDifficulty;
+  aiChaseLeadMeters: ChaseLeadMeters;
+  aiChaseStatus: AiChaseStatus;
+  aiChaseResult: AiChaseResult | null;
+  aiChaseRestartNonce: number;
   zone: AltitudeZone;
   activeChunkIdx: number;
   partySize: number; // 1..4
@@ -313,6 +356,10 @@ export interface GameState {
     dt: number;
   }) => void;
   syncRoomNetworkState: (room: RoomNetworkState) => void;
+  configureAiChase: (leadMeters: ChaseLeadMeters, difficulty: AIDifficulty) => void;
+  setAiChaseStatus: (status: AiChaseStatus) => void;
+  finishAiChase: (outcome: 'caught' | 'escaped') => void;
+  restartAiChase: () => void;
   addPartyMember: () => void;
   removePartyMember: () => void;
   setPartySize: (size: number) => void;
@@ -344,6 +391,12 @@ let lastBestSavedAt = 0;
 let resetRequestedAt = -Infinity;
 
 export const useGameStore = create<GameState>((set, get) => ({
+  gameMode: initialSession?.mode === 'chase' ? 'online_chase' : 'coop',
+  aiChaseDifficulty: 'pressure',
+  aiChaseLeadMeters: 30,
+  aiChaseStatus: 'idle',
+  aiChaseResult: null,
+  aiChaseRestartNonce: 0,
   zone: 'tundra',
   activeChunkIdx: 0,
   partySize: initialSize,
@@ -396,8 +449,18 @@ export const useGameStore = create<GameState>((set, get) => ({
     const session = onlineGame ? getSession() : null;
     const nextPartySize = session?.members.length || prev.partySize;
     const nextLead = session?.slot ?? prev.activeLeadIndex;
+    const isOnlineChase = session?.mode === 'chase';
     runtimeRef.partySize = nextPartySize;
     runtimeRef.activeLeadIndex = nextLead;
+    runtimeRef.chainDisabled = isOnlineChase || (!session && prev.gameMode === 'ai_chase');
+    if (isOnlineChase && session) {
+      runtimeRef.chase.active = true;
+      runtimeRef.chase.isOnline = true;
+      runtimeRef.chase.localRole = session.slot === (session.runnerSlot ?? 0) ? 'runner' : 'chaser';
+    } else if (session) {
+      runtimeRef.chase.active = false;
+      runtimeRef.chase.isOnline = false;
+    }
     runtimeRef.remoteSlots.clear();
     if (onlineGame) {
       for (let slot = 0; slot < nextPartySize; slot++) {
@@ -406,6 +469,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
 
     set({
+      gameMode: isOnlineChase ? 'online_chase' : session ? 'coop' : prev.gameMode,
       roomId: room.roomId,
       roomStatus: room.status,
       roomMode: room.mode,
@@ -420,6 +484,81 @@ export const useGameStore = create<GameState>((set, get) => ({
       controlMode: session ? 'online' : prev.controlMode,
       casualCheckpoints: session?.casual ?? prev.casualCheckpoints,
     });
+  },
+
+  configureAiChase: (leadMeters, difficulty) => {
+    runtimeRef.partySize = 2;
+    runtimeRef.activeLeadIndex = 0;
+    runtimeRef.chainDisabled = true;
+    runtimeRef.elapsedSec = 0;
+    runtimeRef.chase.active = true;
+    runtimeRef.chase.isOnline = false;
+    runtimeRef.chase.localRole = 'runner';
+    runtimeRef.chase.countdownSec = 3.0;
+    runtimeRef.chase.dangerRatio = 0;
+    runtimeRef.chase.peakRunnerAltitude = leadMeters;
+    set((s) => ({
+      gameMode: 'ai_chase',
+      partySize: 2,
+      activeLeadIndex: 0,
+      controlMode: 'ai',
+      endlessMode: false,
+      aiChaseLeadMeters: leadMeters,
+      aiChaseDifficulty: difficulty,
+      aiChaseStatus: 'countdown',
+      aiChaseResult: null,
+      aiChaseRestartNonce: s.aiChaseRestartNonce + 1,
+      pauseMenuOpen: false,
+      summitReached: false,
+      summitTimeSec: null,
+    }));
+  },
+
+  setAiChaseStatus: (status) => {
+    if (get().aiChaseStatus === status) return;
+    set({ aiChaseStatus: status });
+  },
+
+  finishAiChase: (outcome) => {
+    const s = get();
+    if (s.aiChaseStatus === 'caught' || s.aiChaseStatus === 'escaped') return;
+    if (document.pointerLockElement) document.exitPointerLock();
+    const finalAlt = Math.max(0, runtimeRef.chase.runnerAltitude);
+    const peakAlt = Math.max(finalAlt, runtimeRef.chase.peakRunnerAltitude);
+    set({
+      aiChaseStatus: outcome,
+      aiChaseResult: {
+        outcome,
+        survivalSec: runtimeRef.elapsedSec,
+        peakAltitude: peakAlt,
+        finalAltitude: finalAlt,
+        difficulty: s.aiChaseDifficulty,
+        leadMeters: s.aiChaseLeadMeters,
+      },
+      pauseMenuOpen: false,
+    });
+  },
+
+  restartAiChase: () => {
+    const s = get();
+    runtimeRef.elapsedSec = 0;
+    runtimeRef.chainDisabled = true;
+    runtimeRef.chase.active = true;
+    runtimeRef.chase.isOnline = false;
+    runtimeRef.chase.localRole = 'runner';
+    runtimeRef.chase.countdownSec = 3.0;
+    runtimeRef.chase.dangerRatio = 0;
+    runtimeRef.chase.peakRunnerAltitude = s.aiChaseLeadMeters;
+    set((prev) => ({
+      aiChaseStatus: 'countdown',
+      aiChaseResult: null,
+      aiChaseRestartNonce: prev.aiChaseRestartNonce + 1,
+      pauseMenuOpen: false,
+      summitReached: false,
+      summitTimeSec: null,
+      toastMessage: '追逐重新开始！3 秒后出发！',
+      toastNonce: prev.toastNonce + 1,
+    }));
   },
 
   syncDiscreteTelemetry: ({
@@ -781,6 +920,13 @@ export function clearPartyForMenu() {
   runtimeRef.chainDebug.maxPathRatio = 1.0;
   runtimeRef.chainDebug.snagEscapes = 0;
   runtimeRef.chainDebug.graceActive = false;
+  runtimeRef.chainDisabled = false;
+  runtimeRef.chase.active = false;
+  runtimeRef.chase.isOnline = false;
+  runtimeRef.chase.countdownSec = 0;
+  runtimeRef.chase.dangerRatio = 0;
+  runtimeRef.chase.dist3D = 30;
+  runtimeRef.chase.altDelta = 0;
   runtimeRef.dustQueue.length=0;
   runtimeRef.fovKick=0;
   resetRequestedAt = -Infinity;

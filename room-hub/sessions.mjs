@@ -1,12 +1,38 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { CRUMBLE_CYCLE_MS, VOID_RESET_Y, gamePacket, isLaterCheckpoint, standingOn } from './packets.mjs';
+import { CRUMBLE_CYCLE_MS, FOOT_OFFSET, VOID_RESET_Y, gamePacket, isLaterCheckpoint, standingOn } from './packets.mjs';
 
 const SEATS = 4;
 const GRACE_MS = 30_000;
 const RESET_VOTE_MS = 10_000;
 const SUMMIT_POSE_MAX_AGE_MS = 1500;
+const CHASE_CAPTURE_DIST = 1.45;
+const CHASE_POSE_MAX_AGE_MS = 2500;
+const CHASE_DEFAULT_LEAD = 30;
+const CHASE_DEFAULT_HEAD_START_MS = 6000;
+const CHASE_DEFAULT_DURATION_MS = 180_000;
 const MAX_MESSAGE_BYTES = 8192;
+
+function normalizeMode(raw) {
+  return raw === 'chase' ? 'chase' : 'coop';
+}
+
+function normalizeChaseLead(raw) {
+  const n = Number(raw);
+  return n === 20 || n === 30 || n === 40 ? n : CHASE_DEFAULT_LEAD;
+}
+
+function normalizeChaseHeadStartMs(raw) {
+  if (raw === null || raw === undefined || raw === '') return CHASE_DEFAULT_HEAD_START_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.min(15_000, Math.round(n))) : CHASE_DEFAULT_HEAD_START_MS;
+}
+
+function normalizeChaseDurationMs(raw) {
+  if (raw === null || raw === undefined || raw === '') return CHASE_DEFAULT_DURATION_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(1000, Math.min(600_000, Math.round(n))) : CHASE_DEFAULT_DURATION_MS;
+}
 
 function send(ws, packet) {
   if (ws?.readyState !== WebSocket.OPEN) return;
@@ -42,25 +68,69 @@ class Room {
     this.onEmpty = onEmpty;
     this.members = [];
     this.host = null;
+    this.runner = null;
+    this.mode = normalizeMode(query.get('mode'));
     this.casual = query.get('casual') !== '0';
     this.public = query.get('public') === '1';
+    this.chaseLeadMeters = normalizeChaseLead(query.get('chaseLead'));
+    this.chaseHeadStartMs = normalizeChaseHeadStartMs(query.get('chaseHeadStartMs'));
+    this.chaseDurationMs = normalizeChaseDurationMs(query.get('chaseDurationMs'));
+    this.chaseResult = null;
+    this.chaseTimer = null;
     this.round = 0;
     this.crumbles = new Map();
     this.toLobby();
   }
 
+  clearChaseTimer() {
+    clearTimeout(this.chaseTimer);
+    this.chaseTimer = null;
+  }
+
+  scheduleChaseTimer() {
+    this.clearChaseTimer();
+    if (this.mode !== 'chase' || this.phase !== 'playing' || this.runningSince === null) return;
+    const remaining = Math.max(0, this.chaseDurationMs - this.elapsedMs);
+    this.chaseTimer = setTimeout(() => {
+      this.chaseTimer = null;
+      if (this.mode !== 'chase' || this.phase !== 'playing' || this.runningSince === null) return;
+      if (this.elapsedMs < this.chaseDurationMs - 15) {
+        this.scheduleChaseTimer();
+        return;
+      }
+      const rPos = this.runner?.state?.payload?.position;
+      const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.chaseLeadMeters;
+      this.finishChase('runner', 'survived', undefined, this.elapsedMs, alt, 0);
+    }, remaining);
+    this.chaseTimer.unref?.();
+  }
+
+  ensureRunner() {
+    if (!this.members.length) {
+      this.runner = null;
+      return;
+    }
+    if (!this.runner || !this.members.includes(this.runner)) {
+      this.runner = this.host ?? this.members[0];
+    }
+  }
+
   toLobby() {
     this.clearVote();
+    this.clearChaseTimer();
     this.phase = 'lobby';
     this.accumulated = 0;
     this.runningSince = null;
     this.checkpointId = 'start';
     this.lastResetMs = -1;
+    this.chaseResult = null;
     this.crumbles.clear();
+    this.ensureRunner();
     for (const member of this.members) {
       member.ready = member === this.host;
       member.loaded = false;
       member.state = null;
+      member.stateAt = -1;
       member.summitAt = null;
     }
   }
@@ -78,6 +148,7 @@ class Room {
   // pauses the clock until the returning renderer also acknowledges loading.
   pause() {
     this.clearVote();
+    this.clearChaseTimer();
     for (const member of this.members) member.summitAt = null;
     if (this.runningSince === null) return;
     this.accumulated += performance.now() - this.runningSince;
@@ -85,10 +156,25 @@ class Room {
   }
 
   publish() {
+    this.ensureRunner();
+    const runnerSlot = this.runner ? this.runner.slot : 0;
     const session = {
       type: 'session', roomId: this.id, hostSlot: this.host.slot,
-      members: this.members.map(({ slot, name, ready, ws, loaded }) =>
-        ({ slot, name, ready, online: Boolean(ws), loaded })),
+      mode: this.mode,
+      runnerSlot,
+      chaseLeadMeters: this.chaseLeadMeters,
+      chaseHeadStartMs: this.chaseHeadStartMs,
+      chaseDurationMs: this.chaseDurationMs,
+      chaseResult: this.chaseResult,
+      members: this.members.map((m) =>
+        ({
+          slot: m.slot,
+          name: m.name,
+          ready: m.ready,
+          online: Boolean(m.ws),
+          loaded: m.loaded,
+          role: this.mode === 'chase' ? (m === this.runner ? 'runner' : 'chaser') : 'coop',
+        })),
       phase: this.phase, public: this.public, casual: this.casual, round: this.round,
       checkpointId: this.checkpointId, lastResetMs: this.lastResetMs,
       resetVote: this.resetVote,
@@ -110,9 +196,10 @@ class Room {
     while (this.members.some(m => m.slot === slot)) slot++;
     const member = {
       ws: null, slot, name: playerName(name, slot), token: randomBytes(24).toString('base64url'),
-      ready: !this.host, loaded: false, state: null, timer: null,
+      ready: !this.host, loaded: false, state: null, stateAt: -1, summitAt: null, timer: null,
     };
     this.host ??= member;
+    this.runner ??= member;
     this.members.push(member);
     this.attach(member, ws);
   }
@@ -172,9 +259,11 @@ class Room {
     else ws?.close(1000, 'Left room');
     if (!this.members.length) {
       this.clearVote();
+      this.clearChaseTimer();
       return this.onEmpty();
     }
     if (member === this.host) this.host = this.members.find(m => m.ws) ?? this.members[0];
+    if (member === this.runner) this.runner = this.host;
     this.toLobby();
     this.publish();
   }
@@ -249,21 +338,86 @@ class Room {
       case 'settings':
         if (!isHost || !inLobby) return error(ws, '只有房主能在大厅修改设置。', undefined, 'forbidden');
         if ((msg.public !== undefined && typeof msg.public !== 'boolean') ||
-            (msg.casual !== undefined && typeof msg.casual !== 'boolean')) {
+            (msg.casual !== undefined && typeof msg.casual !== 'boolean') ||
+            (msg.mode !== undefined && msg.mode !== 'coop' && msg.mode !== 'chase') ||
+            (msg.chaseLeadMeters !== undefined && ![20, 30, 40].includes(msg.chaseLeadMeters))) {
           return error(ws, '房间设置无效。', undefined, 'invalid_settings');
         }
         this.public = msg.public ?? this.public;
-        if (msg.casual !== undefined && this.casual !== msg.casual) {
-          this.casual = msg.casual;
-          for (const m of this.members) m.ready = m === this.host;
+        {
+          let rulesChanged = false;
+          if (msg.casual !== undefined && this.casual !== msg.casual) {
+            this.casual = msg.casual;
+            rulesChanged = true;
+          }
+          if (msg.mode !== undefined && this.mode !== msg.mode) {
+            this.mode = msg.mode;
+            if (this.mode === 'chase') this.ensureRunner();
+            rulesChanged = true;
+          }
+          if (msg.chaseLeadMeters !== undefined && this.chaseLeadMeters !== msg.chaseLeadMeters) {
+            this.chaseLeadMeters = msg.chaseLeadMeters;
+            rulesChanged = true;
+          }
+          if (msg.chaseDurationMs !== undefined) {
+            this.chaseDurationMs = normalizeChaseDurationMs(msg.chaseDurationMs);
+          }
+          if (rulesChanged) {
+            for (const m of this.members) m.ready = m === this.host;
+          }
         }
         break;
+      case 'assignRole': {
+        if (!isHost || !inLobby || this.mode !== 'chase') {
+          return error(ws, '只能在追逐模式大厅中指定逃跑者。', undefined, 'forbidden');
+        }
+        const target = this.members.find(m => m.slot === msg.slot);
+        if (!target) return error(ws, '未找到对应玩家槽位。', undefined, 'invalid_state');
+        this.runner = target;
+        break;
+      }
+      case 'swapAndRematch': {
+        if (!isHost || this.mode !== 'chase' || this.phase !== 'finished') {
+          return error(ws, '当前无法交换角色重开。', undefined, 'forbidden');
+        }
+        if (this.members.length < 2 || this.members.some(m => !m.ws)) {
+          return error(ws, '需要至少两位在线玩家才能重开。', undefined, 'need_two_players');
+        }
+        this.clearVote();
+        this.clearChaseTimer();
+        this.members.sort((a, b) => a.slot - b.slot);
+        this.members.forEach((m, slot) => { m.slot = slot; });
+        const curIdx = Math.max(0, this.members.indexOf(this.runner));
+        this.runner = this.members[(curIdx + 1) % this.members.length];
+        this.accumulated = 0;
+        this.runningSince = null;
+        this.checkpointId = 'start';
+        this.lastResetMs = -1;
+        this.chaseResult = null;
+        this.crumbles.clear();
+        for (const m of this.members) {
+          m.loaded = false;
+          m.state = null;
+          m.stateAt = -1;
+          m.summitAt = null;
+        }
+        this.phase = 'loading';
+        this.round++;
+        break;
+      }
       case 'start':
         if (!isHost || !inLobby) return error(ws, '请由房主在大厅开始游戏。', undefined, 'forbidden');
         if (this.members.length < 2) return error(ws, '至少需要两位玩家才能开始。', undefined, 'need_two_players');
         if (this.members.some(m => !m.ws || !m.ready)) return error(ws, '请等所有队员上线并准备。', undefined, 'members_not_ready');
         this.members.sort((a, b) => a.slot - b.slot);
         this.members.forEach((m, slot) => { m.slot = slot; });
+        this.ensureRunner();
+        this.chaseResult = null;
+        for (const m of this.members) {
+          m.state = null;
+          m.stateAt = -1;
+          m.summitAt = null;
+        }
         this.phase = 'loading';
         this.round++;
         break;
@@ -274,6 +428,7 @@ class Room {
         if (this.members.every(m => m.ws && m.loaded)) {
           this.phase = 'playing';
           this.runningSince = performance.now();
+          this.scheduleChaseTimer();
         }
         break;
       case 'lobby':
@@ -298,9 +453,40 @@ class Room {
     this.publish();
   }
 
+  finishChase(winner, reason, catcherSlot, elapsedMs, runnerAltitude, tick) {
+    if (this.phase === 'finished') return;
+    this.pause();
+    this.phase = 'finished';
+    const rSlot = this.runner ? this.runner.slot : 0;
+    const roundedAlt = Math.round(Math.max(0, runnerAltitude) * 10) / 10;
+    this.chaseResult = {
+      winner,
+      reason,
+      ...(catcherSlot !== undefined ? { catcherSlot } : {}),
+      runnerSlot: rSlot,
+      elapsedMs: this.elapsedMs,
+      runnerAltitude: roundedAlt,
+    };
+    this.broadcast({
+      type: 'event',
+      slot: catcherSlot ?? rSlot,
+      payload: {
+        type: reason === 'caught' ? 'chase_caught' : 'chase_escaped',
+        reason,
+        ...(catcherSlot !== undefined ? { catcherSlot } : {}),
+        runnerSlot: rSlot,
+        altitude: roundedAlt,
+        elapsedMs: this.elapsedMs,
+        tick,
+      },
+    });
+    this.publish();
+  }
+
   play(member, { type, payload }) {
     // A few in-flight frames may arrive after a pause or a return to lobby.
     if (this.runningSince === null) return;
+    if (this.mode === 'chase' && (type === 'chain' || type === 'pull')) return;
     if (type === 'chain' && member !== this.host) return error(member.ws, '只有房主能同步锁链。', undefined, 'forbidden');
     const { slot } = member;
     const elapsedMs = this.elapsedMs;
@@ -324,6 +510,64 @@ class Room {
 
   move(member, packet, elapsedMs) {
     const state = packet.payload;
+
+    if (this.mode === 'chase') {
+      if (state.position.y < VOID_RESET_Y) {
+        member.state = null;
+        member.stateAt = -1;
+        this.broadcast({
+          type: 'event',
+          slot: member.slot,
+          payload: {
+            type: 'chase_respawn',
+            targetSlot: member.slot,
+            checkpointId: member === this.runner ? 'chase_lead' : 'start',
+            elapsedMs,
+            tick: state.tick,
+          },
+        });
+        return;
+      }
+      member.state = packet;
+      member.stateAt = elapsedMs;
+      this.broadcast(packet, member);
+
+      if (elapsedMs >= this.chaseDurationMs) {
+        const rPos = this.runner?.state?.payload?.position;
+        const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.chaseLeadMeters;
+        return this.finishChase('runner', 'survived', undefined, elapsedMs, alt, state.tick);
+      }
+
+      if (member === this.runner) {
+        const cp = standingOn(state);
+        if (cp?.id === 'summit') {
+          return this.finishChase('runner', 'summit', undefined, elapsedMs, cp.y, state.tick);
+        }
+      }
+
+      // Authoritative capture check (any chaser within <= 1.45m 3D of runner triggers caught!)
+      if (this.runner?.state && elapsedMs - this.runner.stateAt <= CHASE_POSE_MAX_AGE_MS) {
+        const rPos = this.runner.state.payload.position;
+        for (const other of this.members) {
+          if (other === this.runner || !other.state) continue;
+          if (elapsedMs - other.stateAt > CHASE_POSE_MAX_AGE_MS) continue;
+          const cPos = other.state.payload.position;
+          const dist3D = Math.hypot(rPos.x - cPos.x, rPos.y - cPos.y, rPos.z - cPos.z);
+          if (dist3D <= CHASE_CAPTURE_DIST) {
+            return this.finishChase(
+              'chasers',
+              'caught',
+              other.slot,
+              elapsedMs,
+              Math.max(0, rPos.y - FOOT_OFFSET),
+              state.tick
+            );
+          }
+        }
+      }
+      return;
+    }
+
     if (state.position.y < VOID_RESET_Y) {
       // Several players can cross the threshold together. Do not replay the
       // falling frames or let a late one reset the entire team a second time.
@@ -378,6 +622,7 @@ export class SessionHub {
         if (!room.public || !room.joinable) continue;
         rooms.push({
           roomId: room.id, hostName: room.host.name, count: room.members.length, casual: room.casual,
+          ...(room.mode === 'chase' ? { mode: 'chase' } : {}),
         });
       }
       send(ws, { type: 'list', rooms });

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
-import { getSession } from '../network/syncProtocol';
+import { getMenu, watchSession } from '../network/syncProtocol';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PHYSICS } from '../physics/constants';
@@ -29,6 +29,23 @@ const SQUAD_PALETTES: SquadPalette[] = [
   { tunic: '#9c5a8d', cape: '#78406d', scarf: '#fff0d6', hat: '#592c50', rim: '#ffd1f2' },
 ];
 
+// High-visibility Crimson / Obsidian-Gold Hunter palette for AI & Online Chasers (reuses adventurer_rigged.glb!)
+const CHASER_PALETTE: SquadPalette = {
+  tunic: '#1c1824',
+  cape: '#c81c30',
+  scarf: '#ffb84d',
+  hat: '#26141e',
+  rim: '#ff4254',
+};
+
+const RUNNER_PALETTE: SquadPalette = {
+  tunic: '#228b6b',
+  cape: '#196f58',
+  scarf: '#ffe89c',
+  hat: '#165242',
+  rim: '#7effcf',
+};
+
 interface CharacterAvatarProps {
   memberIndex: number;
 }
@@ -41,15 +58,33 @@ interface CharacterAvatarProps {
  *   Spring-Bone cloth cape (`SoftCapeController`) attached directly to the `Chest` bone!
  */
 export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
-  const session = getSession();
-  const peer = session?.phase==='playing' && session.slot!==memberIndex
-    ? session.members.find(m=>m.slot===memberIndex) : null;
+  const { session } = useSyncExternalStore(watchSession, getMenu);
+  const gameMode = useGameStore((s) => s.gameMode);
+  const peer =
+    session?.phase === 'playing' && session.slot !== memberIndex
+      ? session.members.find((m) => m.slot === memberIndex)
+      : null;
+  const isAiChaser = gameMode === 'ai_chase' && memberIndex === 1;
+  const isOnlineChase = session?.mode === 'chase';
+  const onlineRole = isOnlineChase
+    ? memberIndex === (session?.runnerSlot ?? 0)
+      ? 'runner'
+      : 'chaser'
+    : null;
+  const isChaser = isAiChaser || onlineRole === 'chaser';
+  const isRunner = (gameMode === 'ai_chase' && memberIndex === 0) || onlineRole === 'runner';
+
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
   const { scene } = useGLTF('/assets/models/adventurer_rigged.glb', DRACO_PATH);
 
   const rootRef = useRef<THREE.Group>(null);
-  const pal = SQUAD_PALETTES[memberIndex % SQUAD_PALETTES.length];
+  const pal = isChaser
+    ? CHASER_PALETTE
+    : isRunner
+      ? RUNNER_PALETTE
+      : SQUAD_PALETTES[memberIndex % SQUAD_PALETTES.length];
+  const rimBoost = isChaser ? 0.92 : isRunner ? 0.72 : 0.58;
 
   const { rigRoot, animator, softCape } = useMemo(() => {
     const cloned = cloneSkinned(scene);
@@ -79,26 +114,26 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
 
           if (mat.name === 'TunicMat') {
             mat.color.set(pal.tunic);
-            applyGhibliRimShader(mat, { rimColor: pal.rim, rimStrength: 0.58, rimPower: 2.3 });
+            applyGhibliRimShader(mat, { rimColor: pal.rim, rimStrength: rimBoost, rimPower: isChaser ? 1.85 : 2.3 });
           } else if (mat.name === 'CapeMat') {
             mat.visible = false;
           } else if (mat.name === 'ScarfMat') {
             mat.color.set(pal.scarf);
-            applyGhibliRimShader(mat, { rimColor: '#fff5c8', rimStrength: 0.5, rimPower: 2.4 });
+            applyGhibliRimShader(mat, { rimColor: isChaser ? '#ff9944' : '#fff5c8', rimStrength: isChaser ? 0.85 : 0.5, rimPower: 2.2 });
           } else if (mat.name === 'HatMat') {
             mat.color.set(pal.hat);
-            applyGhibliRimShader(mat, { rimColor: pal.rim, rimStrength: 0.54, rimPower: 2.3 });
+            applyGhibliRimShader(mat, { rimColor: pal.rim, rimStrength: rimBoost, rimPower: isChaser ? 1.9 : 2.3 });
           } else if (mat.name === 'FaceMat' || mat.name === 'SkinMat') {
-            applyGhibliRimShader(mat, { rimColor: '#ffe7bd', rimStrength: 0.34, rimPower: 2.6 });
+            applyGhibliRimShader(mat, { rimColor: isChaser ? '#ff8a8a' : '#ffe7bd', rimStrength: isChaser ? 0.55 : 0.34, rimPower: 2.5 });
           } else if (mat.name === 'HairMat') {
             mat.roughness = 0.55;
-            applyGhibliRimShader(mat, { rimColor: '#ffda9e', rimStrength: 0.45, rimPower: 2.4 });
+            applyGhibliRimShader(mat, { rimColor: isChaser ? '#ff7070' : '#ffda9e', rimStrength: 0.45, rimPower: 2.4 });
           } else if (mat.name === 'MetalMat') {
             mat.roughness = 0.25;
             mat.metalness = 0.85;
-            applyGhibliRimShader(mat, { rimColor: '#fff4ba', rimStrength: 0.65, rimPower: 2.2 });
+            applyGhibliRimShader(mat, { rimColor: '#fff4ba', rimStrength: 0.72, rimPower: 2.1 });
           } else {
-            applyGhibliRimShader(mat, { rimColor: '#ffd796', rimStrength: 0.38, rimPower: 2.6 });
+            applyGhibliRimShader(mat, { rimColor: isChaser ? '#ff6464' : '#ffd796', rimStrength: isChaser ? 0.58 : 0.38, rimPower: 2.5 });
           }
           return mat;
         };
@@ -124,7 +159,7 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
     }
 
     return { rigRoot: cloned, animator: anim, softCape: cape };
-  }, [scene, maxAniso, pal]);
+  }, [scene, maxAniso, pal, rimBoost, isChaser]);
 
   useEffect(() => {
     return () => {
@@ -205,9 +240,28 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   return (
     <group ref={rootRef}>
       <primitive object={rigRoot} />
-      {peer && <Html center position={[0,2.04,0]} zIndexRange={[6,1]} style={{pointerEvents:'none'}}>
-        <div className="peer-tag" style={{color:pal.rim}}>#{peer.slot+1}　{peer.name}</div>
-      </Html>}
+      {isChaser && (
+        <mesh position={[0, 0.08, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.46, 0.64, 24]} />
+          <meshBasicMaterial color="#ff3b4f" transparent opacity={0.62} side={THREE.DoubleSide} depthWrite={false} />
+        </mesh>
+      )}
+      {isAiChaser && (
+        <Html center position={[0, 2.08, 0]} zIndexRange={[6, 1]} style={{ pointerEvents: 'none' }}>
+          <div className="peer-tag peer-tag-chaser">追捕者 AI</div>
+        </Html>
+      )}
+      {peer && (
+        <Html center position={[0, 2.04, 0]} zIndexRange={[6, 1]} style={{ pointerEvents: 'none' }}>
+          <div
+            className={`peer-tag ${onlineRole === 'chaser' ? 'peer-tag-chaser' : onlineRole === 'runner' ? 'peer-tag-runner' : ''}`}
+            style={{ color: pal.rim }}
+          >
+            {onlineRole === 'chaser' ? '追捕者 ' : onlineRole === 'runner' ? '逃跑者 ' : `#${peer.slot + 1} `}
+            {peer.name}
+          </div>
+        </Html>
+      )}
     </group>
   );
 }

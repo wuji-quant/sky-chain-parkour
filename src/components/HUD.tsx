@@ -1,7 +1,8 @@
-import { getActiveRoomRegion, getSession, leaveRoom, REGION_LABELS, sendAction } from '../network/syncProtocol';
-import { useEffect, useRef, useState } from 'react';
+import { getActiveRoomRegion, getMenu, leaveRoom, REGION_LABELS, sendAction, watchSession } from '../network/syncProtocol';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
 import { CHECKPOINT_LIST, LEVEL_STAGES } from '../level/levelData';
+import { AI_DIFFICULTY_PROFILES } from '../physics/chaserAI';
 import { QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
 import { bgmEngine } from '../audio/bgmEngine';
 import { soundEngine } from '../audio/soundEngine';
@@ -26,10 +27,16 @@ const QUALITY_LABELS: Record<QualityTier, string> = {
  * - Discrete state (zone, checkpoints, party size, menus, alerts, quality tier) subscribes cleanly to Zustand.
  */
 export function HUD() {
-  const session = getSession();
+  const { session } = useSyncExternalStore(watchSession, getMenu);
   const [showWarpMenu, setShowWarpMenu] = useState(false);
 
   // Discrete Zustand subscriptions ONLY (no rapid numbers!)
+  const gameMode = useGameStore((s) => s.gameMode);
+  const aiChaseDifficulty = useGameStore((s) => s.aiChaseDifficulty);
+  const aiChaseLeadMeters = useGameStore((s) => s.aiChaseLeadMeters);
+  const aiChaseStatus = useGameStore((s) => s.aiChaseStatus);
+  const aiChaseResult = useGameStore((s) => s.aiChaseResult);
+  const restartAiChase = useGameStore((s) => s.restartAiChase);
   const zone = useGameStore((s) => s.zone);
   const partySize = useGameStore((s) => s.partySize);
   const activeLeadIndex = useGameStore((s) => s.activeLeadIndex);
@@ -96,6 +103,26 @@ export function HUD() {
   const perfCallsRef = useRef<HTMLSpanElement>(null);
   const perfTrisRef = useRef<HTMLSpanElement>(null);
   const perfMemRef = useRef<HTMLSpanElement>(null);
+  const chaseDistRef = useRef<HTMLElement>(null);
+  const chaseAltDeltaRef = useRef<HTMLElement>(null);
+  const chaseTimerRef = useRef<HTMLElement>(null);
+  const chaseRunnerDotRef = useRef<HTMLDivElement>(null);
+  const chaseChaserDotRef = useRef<HTMLDivElement>(null);
+  const chaseCountdownNumRef = useRef<HTMLDivElement>(null);
+  const chaseGateTextRef = useRef<HTMLDivElement>(null);
+  const chaseVignetteRef = useRef<HTMLDivElement>(null);
+  const chaseArrowWrapRef = useRef<HTMLDivElement>(null);
+  const chaseArrowGlyphRef = useRef<HTMLSpanElement>(null);
+  const chaseArrowTextRef = useRef<HTMLSpanElement>(null);
+
+  const isAiChase = gameMode === 'ai_chase';
+  const isOnlineChase = gameMode === 'online_chase' || session?.mode === 'chase';
+  const isChaseMode = isAiChase || isOnlineChase;
+  const localChaseRole: 'runner' | 'chaser' = isOnlineChase
+    ? session?.slot === (session?.runnerSlot ?? 0)
+      ? 'runner'
+      : 'chaser'
+    : 'runner';
 
   useEffect(() => {
     const syncDom = () => {
@@ -154,12 +181,74 @@ export function HUD() {
           perfMemRef.current.textContent = `G:${p.geometries} · T:${p.textures}`;
         }
       }
+
+      if (isChaseMode) {
+        const ch = runtimeRef.chase;
+        if (chaseDistRef.current) {
+          chaseDistRef.current.textContent = `${ch.dist3D.toFixed(1)}m`;
+          chaseDistRef.current.style.color =
+            ch.dist3D < 10 ? '#ff6470' : ch.dist3D < 15 ? '#ffb85c' : '#96f7c2';
+        }
+        if (chaseAltDeltaRef.current) {
+          const sign = ch.altDelta >= 0 ? '+' : '';
+          chaseAltDeltaRef.current.textContent = `${sign}${ch.altDelta.toFixed(1)}m`;
+        }
+        if (chaseTimerRef.current) {
+          chaseTimerRef.current.textContent = ch.isOnline
+            ? `逃生剩余 ${formatTime(ch.remainingSec)}`
+            : `坚持 ${formatTime(elapsed)}`;
+        }
+        if (chaseRunnerDotRef.current) {
+          const rPct = Math.min(100, Math.max(0, (ch.runnerAltitude / PHYSICS.SUMMIT_ALTITUDE) * 100));
+          chaseRunnerDotRef.current.style.left = `${rPct.toFixed(1)}%`;
+        }
+        if (chaseChaserDotRef.current) {
+          const cPct = Math.min(100, Math.max(0, (ch.chaserAltitude / PHYSICS.SUMMIT_ALTITUDE) * 100));
+          chaseChaserDotRef.current.style.left = `${cPct.toFixed(1)}%`;
+        }
+        if (chaseCountdownNumRef.current) {
+          const showCd = !ch.isOnline && ch.countdownSec > 0.02;
+          chaseCountdownNumRef.current.style.display = showCd ? 'flex' : 'none';
+          if (showCd) {
+            chaseCountdownNumRef.current.textContent = String(Math.ceil(ch.countdownSec));
+          }
+        }
+        if (chaseGateTextRef.current) {
+          const showGate = ch.isOnline && ch.countdownSec > 0.05;
+          chaseGateTextRef.current.style.display = showGate ? 'block' : 'none';
+          if (showGate) {
+            chaseGateTextRef.current.textContent =
+              ch.localRole === 'chaser'
+                ? `起点门禁锁定中：${ch.countdownSec.toFixed(1)}s 后放行追捕！`
+                : `抢跑窗口剩余 ${ch.countdownSec.toFixed(1)}s，全速攀升拉开身位！`;
+          }
+        }
+        if (chaseVignetteRef.current) {
+          const op = ch.localRole === 'runner' && ch.dangerRatio > 0.02 ? Math.min(0.88, ch.dangerRatio * 0.85) : 0;
+          chaseVignetteRef.current.style.opacity = op.toFixed(2);
+        }
+        if (chaseArrowWrapRef.current && chaseArrowGlyphRef.current && chaseArrowTextRef.current) {
+          const showArrow =
+            (ch.localRole === 'runner' && ch.dist3D < 15.0) ||
+            (ch.isOnline && ch.localRole === 'chaser');
+          chaseArrowWrapRef.current.style.display = showArrow ? 'flex' : 'none';
+          if (showArrow) {
+            const deg = (ch.threatAngleRad * 180) / Math.PI;
+            chaseArrowGlyphRef.current.style.transform = `rotate(${deg.toFixed(0)}deg)`;
+            const vHint = ch.threatVertical > 0 ? '↑上方' : ch.threatVertical < 0 ? '↓下方' : '同层';
+            chaseArrowTextRef.current.textContent =
+              ch.localRole === 'runner'
+                ? `追捕逼近 ${ch.dist3D.toFixed(1)}m (${vHint})`
+                : `逃跑者方位 ${ch.dist3D.toFixed(1)}m (${vHint})`;
+          }
+        }
+      }
     };
 
     syncDom();
     const id = window.setInterval(syncDom, 100); // 10Hz direct DOM updates -> zero React re-renders!
     return () => window.clearInterval(id);
-  }, [endlessMode, showPerfOverlay]);
+  }, [endlessMode, showPerfOverlay, isChaseMode]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -177,6 +266,85 @@ export function HUD() {
   return (
     <div className="hud-root">
       {pointerLocked && <div className="hud-reticle" />}
+
+      {/* Chase Mode Crimson Danger Edge Vignette (activates smoothly when Chaser < 15m!) */}
+      {isChaseMode && (
+        <div
+          ref={chaseVignetteRef}
+          className="chase-danger-vignette"
+          data-testid="chase-danger-vignette"
+          style={{ opacity: 0 }}
+        />
+      )}
+
+      {/* Chase Mode Top-Center Telemetry & Dual Progress Bar */}
+      {isChaseMode && (
+        <div className="hud-card hud-chase-banner" data-testid="chase-hud">
+          <div className="hud-chase-top">
+            <span className={`hud-chase-role ${localChaseRole === 'chaser' ? 'is-chaser' : 'is-runner'}`} data-testid="chase-role-badge">
+              {localChaseRole === 'chaser' ? '追捕者' : '逃跑者'}
+            </span>
+            <span className="hud-chase-mode-tag">
+              {isOnlineChase
+                ? '多人猫鼠追逐 · 无铁链'
+                : `AI 追逐 · ${AI_DIFFICULTY_PROFILES[aiChaseDifficulty].label} · 领先 ${aiChaseLeadMeters}m`}
+            </span>
+            <strong ref={chaseTimerRef} className="hud-chase-timer">
+              坚持 00:00
+            </strong>
+          </div>
+          <div className="hud-chase-metrics">
+            <span>
+              3D 间距 <strong ref={chaseDistRef}>30.0m</strong>
+            </span>
+            <span>
+              高度差 <strong ref={chaseAltDeltaRef}>+30.0m</strong>
+            </span>
+            <span>目标 {PHYSICS.SUMMIT_ALTITUDE}m</span>
+          </div>
+          <div className="hud-chase-track">
+            <div ref={chaseChaserDotRef} className="hud-chase-marker is-chaser" style={{ left: '0%' }} title="追捕者进度" />
+            <div ref={chaseRunnerDotRef} className="hud-chase-marker is-runner" style={{ left: '5%' }} title="逃跑者进度" />
+          </div>
+        </div>
+      )}
+
+      {/* Chase Mode Direction Arrow (Runner < 15m Warning / Online Chaser Target Compass) */}
+      {isChaseMode && (
+        <div
+          ref={chaseArrowWrapRef}
+          className={`hud-chase-arrow ${localChaseRole === 'chaser' ? 'is-compass' : 'is-warning'}`}
+          data-testid="chase-direction-arrow"
+          style={{ display: 'none' }}
+        >
+          <span ref={chaseArrowGlyphRef} className="hud-chase-arrow-glyph">
+            ▲
+          </span>
+          <span ref={chaseArrowTextRef}>追捕逼近</span>
+        </div>
+      )}
+
+      {/* AI Chase 3-Second Start Countdown */}
+      {isAiChase && (
+        <div
+          ref={chaseCountdownNumRef}
+          className="chase-countdown-overlay"
+          data-testid="chase-countdown"
+          style={{ display: 'none' }}
+        >
+          3
+        </div>
+      )}
+
+      {/* Online Chase 6-Second Start Gate Banner */}
+      {isOnlineChase && (
+        <div
+          ref={chaseGateTextRef}
+          className="chase-gate-banner"
+          data-testid="chase-gate-banner"
+          style={{ display: 'none' }}
+        />
+      )}
 
       {/* Top-Left: Altitude & 6-Biome Telemetry */}
       <div className="hud-card hud-altitude">
@@ -279,7 +447,7 @@ export function HUD() {
           </button>
         )}
 
-        {!session && (
+        {!session && !isAiChase && (
           <>
             <div className="hud-party-pill" title="随时实时增减游玩人数（快捷键 [ / ]）">
               <button
@@ -357,11 +525,11 @@ export function HUD() {
         )}
         <button
           className="hud-btn"
-          onClick={() => triggerReset(false)}
-          title={session ? '投票提议全队复位 (R)' : '按 R 复位（Shift+R 回 0m）'}
+          onClick={() => (isAiChase ? restartAiChase() : triggerReset(false))}
+          title={isAiChase ? '重新开始本局 AI 追逐 (R)' : session ? '投票提议全队复位 (R)' : '按 R 复位（Shift+R 回 0m）'}
         >
           <span className="hud-kbd">R</span>
-          {session ? '提议复位' : '复位'}
+          {isAiChase ? '重开追逐' : session ? '提议复位' : '复位'}
         </button>
 
         <button
@@ -386,7 +554,7 @@ export function HUD() {
       </div>
 
       {/* Center-Top Toast */}
-      {toastMessage && <div className="hud-toast">{toastMessage}</div>}
+      {toastMessage && <div className={`hud-toast ${isChaseMode ? 'hud-toast-chase' : ''}`}>{toastMessage}</div>}
 
       {/* Dynamic Ledge Grab & Mantle Prompt */}
       {anyLedgeHang && (
@@ -397,7 +565,7 @@ export function HUD() {
       )}
 
       {/* Dynamic Pulsing Active Pull Alert whenever a teammate dangles off a cliff */}
-      {!anyLedgeHang && partySize > 1 && (anyDangling || activeWinching) && (
+      {!isChaseMode && !anyLedgeHang && partySize > 1 && (anyDangling || activeWinching) && (
         <div className={`hud-pull-alert ${activeWinching ? 'hud-pull-alert-active' : ''}`}>
           {activeWinching ? (
             <>
@@ -412,12 +580,16 @@ export function HUD() {
         </div>
       )}
 
-      {/* Bottom-Center: Chain Gauge & Active Winch Hint */}
+      {/* Bottom-Center: Chain Gauge (hidden in Chase Modes!) */}
       <div className="hud-bottom">
         <div ref={chainBarRef} className="hud-chain-bar">
           <div className="hud-chain-labels">
             <span>
-              {partySize === 1 ? (
+              {isChaseMode ? (
+                <>
+                  无铁链自由跑酷 · 善用<strong>多路径分支</strong>与<strong>游龙横切跳板</strong>
+                </>
+              ) : partySize === 1 ? (
                 <>
                   独行模式 · 点右上角 <strong>+</strong> 随时组队
                 </>
@@ -428,18 +600,20 @@ export function HUD() {
               )}
             </span>
             <span>
-              {activeWinching
-                ? '正在收链拉人（松开恢复链长）'
-                : partySize > 1
-                  ? session
-                    ? '站稳后按 F 或右键拉人 · R 复位投票'
-                    : '按住 F / 右键 拉人 · Q 切人 · F3 帧率'
-                  : pointerLocked
-                    ? 'FPS 视角已锁定 · 滚轮调距 · F3 帧率'
-                    : '单击画面锁定鼠标转向 · ESC 设置 · F3 帧率'}
+              {isChaseMode
+                ? 'WASD 移动 · 空格单段跳（强空中转向）· F3 帧率'
+                : activeWinching
+                  ? '正在收链拉人（松开恢复链长）'
+                  : partySize > 1
+                    ? session
+                      ? '站稳后按 F 或右键拉人 · R 复位投票'
+                      : '按住 F / 右键 拉人 · Q 切人 · F3 帧率'
+                    : pointerLocked
+                      ? 'FPS 视角已锁定 · 滚轮调距 · F3 帧率'
+                      : '单击画面锁定鼠标转向 · ESC 设置 · F3 帧率'}
             </span>
           </div>
-          {partySize > 1 && (
+          {!isChaseMode && partySize > 1 && (
             <div className="hud-chain-track">
               <div ref={chainFillRef} className="hud-chain-fill" style={{ width: '32%' }} />
             </div>
@@ -569,7 +743,7 @@ export function HUD() {
               <button className="hud-btn" onClick={togglePerfOverlay}>
                 F3 性能监视器：{showPerfOverlay ? '已开启' : '关闭'}
               </button>
-              {!session && (
+              {!session && !isAiChase && (
                 <>
                   <button className="hud-btn" onClick={toggleEndlessMode}>
                     无尽攀爬模式：{endlessMode ? '已开启' : '关闭'}
@@ -667,8 +841,55 @@ export function HUD() {
         </div>
       )}
 
+      {/* Single-Player AI Chase Result Modal (Caught / Escaped) */}
+      {isAiChase && (aiChaseStatus === 'caught' || aiChaseStatus === 'escaped') && aiChaseResult && (
+        <div className="hud-modal-backdrop" data-testid="ai-chase-result">
+          <div className="hud-modal hud-chase-result-modal">
+            <div className="hud-modal-eyebrow">
+              {aiChaseResult.outcome === 'escaped' ? 'ESCAPE VICTORY · 登顶成功' : 'CAPTURED · 追捕成功'}
+            </div>
+            <h2>{aiChaseResult.outcome === 'escaped' ? '成功逃脱！登顶苍穹神殿' : '被 AI 追捕者抓获！'}</h2>
+            <p className="hud-chase-result-desc">
+              {aiChaseResult.outcome === 'escaped'
+                ? '你凭借精妙的多路径身法与游龙横切成功甩开追捕者，率先登上神殿之巅！'
+                : '追捕者通过跳台图寻路贴近了你的身位（距离 < 1.35m）。试试利用横切跳板变向甩尾！'}
+            </p>
+            <div className="hud-chase-stats-grid">
+              <div>
+                <span>坚持时间</span>
+                <strong>{formatTime(aiChaseResult.survivalSec)}</strong>
+              </div>
+              <div>
+                <span>最高爬升高度</span>
+                <strong>{aiChaseResult.peakAltitude.toFixed(1)}m</strong>
+              </div>
+              <div>
+                <span>AI 强度档位</span>
+                <strong>{AI_DIFFICULTY_PROFILES[aiChaseResult.difficulty].label}</strong>
+              </div>
+              <div>
+                <span>起跑领先</span>
+                <strong>{aiChaseResult.leadMeters}m</strong>
+              </div>
+            </div>
+            <div className="hud-modal-footer">
+              <button
+                className="hud-btn hud-btn-primary"
+                data-testid="ai-chase-restart"
+                onClick={() => restartAiChase()}
+              >
+                一键重开
+              </button>
+              <button className="hud-btn" onClick={() => location.replace('/')}>
+                返回主菜单
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Summit Victory Banner */}
-      {!session && summitReached && !endlessMode && (
+      {!session && !isAiChase && summitReached && !endlessMode && (
         <div className="hud-summit-card">
           <div className="hud-summit-eyebrow">SUMMIT REACHED · {PHYSICS.SUMMIT_ALTITUDE}m</div>
           <h2>登顶苍穹金色神殿</h2>

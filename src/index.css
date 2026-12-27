@@ -395,6 +395,11 @@ body,
   font-weight: 500;
   color: #ffe8b8;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  z-index: 16;
+}
+
+.hud-toast-chase {
+  top: 112px;
 }
 
 .hud-bottom {
@@ -409,7 +414,7 @@ body,
 }
 
 .hud-chain-bar {
-  width: min(440px, 88vw);
+  width: min(500px, 90vw);
   padding: 9px 14px;
   border-radius: 12px;
   background: rgba(24, 20, 26, 0.54);
@@ -426,9 +431,11 @@ body,
 .hud-chain-labels {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 14px;
   font-size: 11.5px;
   color: rgba(255, 242, 220, 0.86);
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .hud-chain-track {
@@ -740,5 +747,225 @@ body,
   justify-content: space-between;
   font-size: 11.5px;
   color: rgba(255, 242, 220, 0.78);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ================= v13 Chase Mode HUD, Proximity Warning & Result Modal ================= */
+.chase-danger-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  box-shadow: inset 0 0 110px 38px rgba(220, 28, 52, 0.72);
+  transition: opacity 120ms ease-out;
+}
+
+.hud-chase-banner {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(326px, 36vw);
+  padding: 8px 13px 10px;
+  z-index: 12;
+}
+
+@media (max-width: 1240px) {
+  .hud-chase-banner {
+    top: 56px;
+    width: min(350px, 60vw);
+  }
+  .hud-chase-arrow {
+    top: 144px;
+  }
+  .chase-gate-banner {
+    top: 186px;
+  }
+  .hud-toast-chase {
+    top: 150px;
+  }
+}
+
+.hud-chase-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.hud-chase-role {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.hud-chase-role.is-runner {
+  background: rgba(34, 150, 108, 0.34);
+  border: 1px solid rgba(114, 240, 186, 0.72);
+  color: #a8ffd7;
+}
+
+.hud-chase-role.is-chaser {
+  background: rgba(204, 34, 58, 0.36);
+  border: 1px solid rgba(255, 108, 126, 0.76);
+  color: #ffc2c9;
+}
+
+.hud-chase-mode-tag {
+  color: rgba(255, 242, 218, 0.8);
+  font-size: 11.5px;
+}
+
+.hud-chase-timer {
+  margin-left: auto;
+  font-size: 12px;
+  color: #ffe39c;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-chase-metrics {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: rgba(255, 244, 224, 0.86);
+  margin-bottom: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-chase-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.hud-chase-marker {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  transition: left 120ms linear;
+}
+
+.hud-chase-marker.is-runner {
+  background: #5ef2b3;
+  box-shadow: 0 0 10px #5ef2b3;
+  z-index: 2;
+}
+
+.hud-chase-marker.is-chaser {
+  background: #ff3b52;
+  box-shadow: 0 0 10px #ff3b52;
+  z-index: 3;
+}
+
+.hud-chase-arrow {
+  position: absolute;
+  top: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  z-index: 12;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-chase-arrow.is-warning {
+  background: rgba(168, 22, 42, 0.86);
+  border: 1px solid rgba(255, 130, 142, 0.82);
+  color: #ffe8eb;
+  box-shadow: 0 6px 22px rgba(220, 28, 52, 0.42);
+}
+
+.hud-chase-arrow.is-compass {
+  background: rgba(30, 26, 36, 0.80);
+  border: 1px solid rgba(255, 218, 136, 0.65);
+  color: #ffe7a8;
+}
+
+.hud-chase-arrow-glyph {
+  display: inline-block;
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 90ms linear;
+}
+
+.chase-countdown-overlay {
+  position: fixed;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 62px;
+  font-weight: 900;
+  color: #ffea9f;
+  background: rgba(20, 16, 26, 0.78);
+  border: 2px solid rgba(255, 218, 130, 0.78);
+  box-shadow: 0 0 42px rgba(255, 180, 62, 0.45);
+  z-index: 25;
+}
+
+.chase-gate-banner {
+  position: absolute;
+  top: 146px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: rgba(26, 20, 32, 0.86);
+  border: 1px solid rgba(255, 214, 120, 0.72);
+  color: #ffe8a3;
+  font-size: 13.5px;
+  font-weight: 700;
+  z-index: 15;
+}
+
+.hud-chase-result-desc {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: rgba(255, 242, 220, 0.86);
+  margin-bottom: 16px;
+}
+
+.hud-chase-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.hud-chase-stats-grid > div {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 224, 168, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hud-chase-stats-grid span {
+  font-size: 11.5px;
+  color: rgba(255, 236, 204, 0.7);
+}
+
+.hud-chase-stats-grid strong {
+  font-size: 18px;
+  color: #ffe299;
   font-variant-numeric: tabular-nums;
 }

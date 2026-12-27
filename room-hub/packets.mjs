@@ -4,6 +4,8 @@ const checkpoints = route.checkpoints.map(cp => cp.id);
 const crumbleIds = new Set(route.crumbleIds);
 export const CRUMBLE_CYCLE_MS = route.crumbleCycleMs;
 export const VOID_RESET_Y = route.voidResetY;
+export const FOOT_OFFSET = route.footOffset;
+export const CHASE_SPAWNS = route.chaseSpawns || {};
 const animations = new Set([
   'idle', 'walk', 'run', 'jump_start', 'jump_ascend', 'jump_apex', 'fall',
   'land', 'ledge_hang', 'ledge_shimmy', 'ledge_mantle', 'dangle', 'brace',

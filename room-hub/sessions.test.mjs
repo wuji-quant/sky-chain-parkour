@@ -442,3 +442,168 @@ test('real 30-second grace period holds host, then returns survivors to lobby', 
   assert.equal(await b.closed, 1000);
   await denied(connect(t, 'join', { room }));
 });
+
+test('multiplayer chase mode: role assign, no-chain, individual void respawn, capture, swapAndRematch, summit & survival escape', async t => {
+  const a = connect(t, 'create', {
+    name: '逃影',
+    mode: 'chase',
+    public: '1',
+    chaseLead: '30',
+    chaseHeadStartMs: '0',
+    chaseDurationMs: '5000',
+  });
+  const s0 = await a.next('session');
+  assert.equal(s0.mode, 'chase');
+  assert.equal(s0.runnerSlot, 0);
+  assert.equal(s0.chaseLeadMeters, 30);
+  assert.equal(s0.members[0].role, 'runner');
+
+  const rooms = await list(t);
+  assert.deepEqual(rooms, [{ roomId: s0.roomId, hostName: '逃影', count: 1, casual: true, mode: 'chase' }]);
+
+  const b = connect(t, 'join', { room: s0.roomId, name: '猎手甲' });
+  const c = connect(t, 'join', { room: s0.roomId, name: '猎手乙' });
+  await sessions(a, b);
+  const [lobA] = await sessions(a, b, c);
+  assert.deepEqual(lobA.members.map(m => m.role), ['runner', 'chaser', 'chaser']);
+
+  // Non-host cannot assign role
+  b.send('assignRole', { slot: 1 });
+  await b.next('error');
+
+  // Host assigns slot 1 as runner, then assigns back to slot 0
+  a.send('assignRole', { slot: 1 });
+  const [assigned] = await sessions(a, b, c);
+  assert.equal(assigned.runnerSlot, 1);
+  assert.deepEqual(assigned.members.map(m => m.role), ['chaser', 'runner', 'chaser']);
+
+  a.send('assignRole', { slot: 0 });
+  await sessions(a, b, c);
+
+  // Ready & start chase round 1
+  b.send('ready', { ready: true });
+  await sessions(a, b, c);
+  c.send('ready', { ready: true });
+  await sessions(a, b, c);
+  a.send('start');
+  const [loading1] = await sessions(a, b, c);
+  assert.equal(loading1.phase, 'loading');
+  assert.equal(loading1.mode, 'chase');
+
+  for (const client of [a, b, c]) {
+    client.send('loaded');
+    await sessions(a, b, c);
+  }
+
+  // Chain & pull packets are ignored cleanly in no-chain chase mode (no errors, no relays)
+  a.send('chain', { payload: { tick: 1, partySize: 3, maxTension: 0, segments: [] } });
+  b.send('pull', { payload: { tick: 1, fromSlot: 1, targetSlot: 0, active: true, effectiveLength: 4, anchorPos: pose.position } });
+
+  // Crumble triggers still synchronize across chase players
+  a.send('event', { payload: crumble });
+  const crEv = await a.next('event');
+  assert.deepEqual(crEv, await b.next('event'));
+  assert.deepEqual(crEv, await c.next('event'));
+
+  // Individual void fall emits chase_respawn for ONLY that slot (does NOT reset other players!)
+  b.send('state', { payload: fall });
+  const respA = await a.next('event');
+  assert.equal(respA.payload.type, 'chase_respawn');
+  assert.equal(respA.payload.targetSlot, 1);
+  assert.equal(respA.payload.checkpointId, 'start');
+  assert.deepEqual(respA, await b.next('event'));
+  assert.deepEqual(respA, await c.next('event'));
+
+  // Runner stands at lead position (21, 32, -9); chaser C moves far first, then closes within 1.45m -> CAUGHT!
+  const runnerPose = { ...pose, position: { x: 21.0, y: 32.3, z: -9.2 } };
+  a.send('state', { payload: runnerPose });
+  await b.next('state');
+  await c.next('state');
+
+  const farChaserPose = { ...pose, position: { x: 0, y: 1.85, z: 0 } };
+  c.send('state', { payload: farChaserPose });
+  await a.next('state');
+  await b.next('state');
+
+  const closeChaserPose = { ...pose, position: { x: 21.9, y: 32.3, z: -9.2 } }; // 0.9m <= 1.45m!
+  c.send('state', { payload: closeChaserPose });
+  await a.next('state');
+  await b.next('state');
+
+  const caughtEvents = await Promise.all([a.next('event'), b.next('event'), c.next('event')]);
+  for (const ev of caughtEvents) {
+    assert.equal(ev.payload.type, 'chase_caught');
+    assert.equal(ev.payload.catcherSlot, 2);
+    assert.equal(ev.payload.runnerSlot, 0);
+  }
+  const [fin1] = await sessions(a, b, c);
+  assert.equal(fin1.phase, 'finished');
+  assert.equal(fin1.chaseResult.winner, 'chasers');
+  assert.equal(fin1.chaseResult.reason, 'caught');
+  assert.equal(fin1.chaseResult.catcherSlot, 2);
+
+  // Non-host cannot swapAndRematch
+  b.send('swapAndRematch');
+  await b.next('error');
+
+  // Host one-click swapAndRematch -> rotates runner to slot 1 directly into round 2 loading!
+  a.send('swapAndRematch');
+  const [rematch2] = await sessions(a, b, c);
+  assert.equal(rematch2.phase, 'loading');
+  assert.equal(rematch2.round, 2);
+  assert.equal(rematch2.runnerSlot, 1);
+  assert.equal(rematch2.chaseResult, null);
+  assert.deepEqual(rematch2.members.map(m => m.role), ['chaser', 'runner', 'chaser']);
+
+  for (const client of [a, b, c]) {
+    client.send('loaded');
+    await sessions(a, b, c);
+  }
+
+  // New runner (slot 1, B) reaches summit -> ESCAPED VICTORY!
+  b.send('state', { payload: onPlatform('summit') });
+  await a.next('state');
+  await c.next('state');
+  const escEvents = await Promise.all([a.next('event'), b.next('event'), c.next('event')]);
+  for (const ev of escEvents) {
+    assert.equal(ev.payload.type, 'chase_escaped');
+    assert.equal(ev.payload.reason, 'summit');
+    assert.equal(ev.payload.runnerSlot, 1);
+  }
+  const [fin2] = await sessions(a, b, c);
+  assert.equal(fin2.phase, 'finished');
+  assert.equal(fin2.chaseResult.winner, 'runner');
+  assert.equal(fin2.chaseResult.reason, 'summit');
+
+  // Round 3: swapAndRematch -> slot 2 becomes runner; test survival timeout win (1.2s)!
+  a.send('lobby');
+  await sessions(a, b, c);
+  a.send('settings', { chaseDurationMs: 1200 });
+  await sessions(a, b, c);
+  b.send('ready', { ready: true });
+  await sessions(a, b, c);
+  c.send('ready', { ready: true });
+  await sessions(a, b, c);
+  a.send('start');
+  await sessions(a, b, c);
+  for (const client of [a, b, c]) {
+    client.send('loaded');
+    await sessions(a, b, c);
+  }
+  const survEvents = await Promise.all([a.next('event', 3000), b.next('event', 3000), c.next('event', 3000)]);
+  for (const ev of survEvents) {
+    assert.equal(ev.payload.type, 'chase_escaped');
+    assert.equal(ev.payload.reason, 'survived');
+  }
+  const [fin3] = await sessions(a, b, c);
+  assert.equal(fin3.phase, 'finished');
+  assert.equal(fin3.chaseResult.winner, 'runner');
+  assert.equal(fin3.chaseResult.reason, 'survived');
+
+  for (const client of [c, b, a]) {
+    client.send('leave');
+    assert.equal(await client.closed, 1000);
+    if (client === c) await sessions(a, b);
+    if (client === b) await a.next('session');
+  }
+});

@@ -1,31 +1,32 @@
 export const PHYSICS = {
   // Crisp, punchy parkour jump feel ("爽跳": snappy launch, brief apex control, fast grounded descent)
+  DT: 1 / 60,
+  CUT_TICKS: 4,
   GRAVITY: -27.2,
   FALL_GRAVITY_MULTIPLIER: 1.34,
-  APEX_GRAVITY_MULTIPLIER: 0.72, // Subtle hang-time precision near jump crest for landing on compact pillars
-  APEX_VY_THRESHOLD: 1.85,
+  APEX_GRAVITY_MULTIPLIER: 0.78, // Subtle hang-time precision near jump crest for landing on compact pillars
+  APEX_VY_THRESHOLD: 2.2,
   JUMP_VELOCITY: 13.25,
   JUMP_CUT_MULTIPLIER: 0.54,
   FOV_BASE: 56,
   FOV_MAX_BOOST: 65,
   RUN_SPEED: 9.0,
   GROUND_ACCEL: 88.0,
-  GROUND_DECEL: 116.0,
+  GROUND_DECEL: 158.0,
   BRACED_GROUND_DECEL: 175.0, // Strong anti-slip ground anchor while holding F / RMB
   BRACED_SPEED_MULT: 0.28,
   AIR_ACCEL: 104.0, // High-authority single-jump mid-air directional control
   AIR_TURN_ACCEL: 164.0, // Snappy counter-steer & lateral curve authority for sharp 45°-125° dragon-path turns in one jump!
-  AIR_CURVE_SPEED_MULT: 1.07, // Subtle carving air-speed carry when whipping left/right mid-air
   AIR_DECEL: 22.0, // Crisp mid-air braking to stick compact v12 landings without overshooting
   MAX_FALL_SPEED: -35.0,
-  COYOTE_TIME: 0.12,
-  JUMP_BUFFER_TIME: 0.135,
+  COYOTE_TIME: 0.115,
+  JUMP_BUFFER_TIME: 0.130,
   DETACH_WINDOW: 0.15, // Forced ground-detach grace period after every jump (zero slope snap!)
   MAX_CLIMB_SLOPE_DEG: 48.0,
   AUTOSTEP_MAX_HEIGHT: 0.36,
   BUNNY_HOP_MIN_PRESERVE: 1.0, // Guarantees 100% run-speed momentum on buffered continuous jumps
   RIM_STEP_MAX_HEIGHT: 0.46, // Airborne rim-forgiveness glide-up ceiling (zero dead zone with LEDGE_MIN_HEIGHT!)
-  LEDGE_MIN_HEIGHT: 0.42, // Waist/shin overlap with rim-forgiveness -> seamless 0.02m..2.38m capture
+  LEDGE_MIN_HEIGHT: 0.45, // Waist/shin overlap with rim-forgiveness -> seamless 0.02m..2.38m capture
   LEDGE_MAX_HEIGHT: 2.38, // Extends cleanly slightly above head height for forgiving climbs
   MANTLE_FAST_DURATION: 0.19, // Snappy flow-state vault arc (relH <= 1.35m)
   MANTLE_HIGH_DURATION: 0.25, // High reach mantle arc (relH > 1.35m)

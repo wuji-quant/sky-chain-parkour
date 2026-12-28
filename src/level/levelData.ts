@@ -1,6 +1,6 @@
 import {courseOffsets} from './courseOffsets.ts';
 import { getZoneForAltitude, PHYSICS, type AltitudeZone } from '../physics/constants.ts';
-import { computeBallisticReachAtDy } from '../physics/slopePhysics.ts';
+import { computeBallisticReachAtDy } from '../physics/jumpEnvelope.ts';
 
 export type StageType =
   | 'static'
@@ -2951,6 +2951,67 @@ export interface EndlessChunkMeta {
   endCursor: CursorState;
 }
 const ENDLESS_CACHE = new Map<number, EndlessChunkMeta>();
+// E4 and E14 end on identical windmill checkpoint decks. Repeat their
+// calibrated ten-chunk circuit by translation so an unbounded session cannot
+// produce unsolved random junctions. Keep independent IDs for state and AI.
+function extendCircuit(index: number, fork: LevelStage): EndlessChunkMeta {
+  const base = 5 + ((index - 5) % 10);
+  const source = ENDLESS_CACHE.get(base)!;
+  const origin = ENDLESS_CACHE.get(base - 1)!.endCursor.prevStage.position;
+  const [dx, dy, dz] = fork.position.map((v, k) => round2(v - origin[k]));
+  const copy = structuredClone(source);
+  const rename = (id: string) =>
+    id.replace('E' + base + '_', 'E' + index + '_').replace('XW' + (101 + base) + '_', 'XW' + (101 + index) + '_');
+  for (const s of copy.stages) {
+    s.id = rename(s.id);
+    s.name = s.name.replace('#' + base, '#' + index);
+    s.index += (index - base) * (s.branch === 'main' ? source.mainStages.length : 200);
+    if (s.wingGroupId) s.wingGroupId = rename(s.wingGroupId);
+    if (s.crossLinkId) s.crossLinkId = rename(s.crossLinkId);
+    shiftStageXZ(s, dx, dz);
+    const points = [
+      s.position,
+      s.bridgeStart,
+      s.bridgeEnd,
+      s.spanStart,
+      s.spanEnd,
+      s.boostRamp?.start,
+      s.boostRamp?.end,
+      s.cantilever?.entryPoint,
+      s.cantilever?.exitPoint,
+      s.skySlide?.entryPoint,
+      s.skySlide?.exitPoint,
+      ...(s.skySlide?.segments.map((seg) => seg.center) ?? []),
+      s.ruinGauntlet?.entryPoint,
+      s.ruinGauntlet?.exitPoint,
+      s.ruinGauntlet?.highExitPoint,
+    ];
+    for (const point of new Set(points)) if (point) point[1] = round2(point[1] + dy);
+    if (s.checkpoint) {
+      s.checkpoint.id = 'cp_endless_' + index;
+      s.checkpoint.label = s.name + ' (' + Math.round(s.position[1]) + 'm)';
+    }
+  }
+  const wing = copy.wingDef;
+  if (wing) {
+    wing.id = rename(wing.id);
+    wing.label = wing.label.replace('#' + base, '#' + index);
+    wing.segmentIndex = 100 + index;
+    wing.forkStageId = fork.id;
+    wing.rejoinStageId = rename(wing.rejoinStageId);
+    wing.stageIds = wing.stageIds.map(rename);
+  }
+  for (const link of copy.crossLinks) {
+    link.id = rename(link.id);
+    link.fromStageId = rename(link.fromStageId);
+    link.toStageId = rename(link.toStageId);
+    link.stageIds = link.stageIds.map(rename);
+  }
+  const cursor = copy.endCursor;
+  [cursor.x, cursor.y, cursor.z] = cursor.prevStage.position;
+  cursor.index = cursor.prevStage.index;
+  return copy;
+}
 
 /**
  * v13 Compact Precision + Multi-Path Dragon-Web Endless Generator (Summit -> 1500m+):
@@ -2971,6 +3032,11 @@ export function generateEndlessChunk(chunkIdx: number): LevelStage[] {
   }
 
   const forkStage = prevCursor.prevStage;
+  if(chunkIdx>14){
+    const next=extendCircuit(chunkIdx,forkStage);
+    ENDLESS_CACHE.set(chunkIdx,next);
+    return next.stages;
+  }
   const biome = ENDLESS_BIOME_CYCLE[(chunkIdx - 1) % ENDLESS_BIOME_CYCLE.length];
   const tag = `无尽 #${chunkIdx}`;
   const mode = (chunkIdx - 1) % 4;

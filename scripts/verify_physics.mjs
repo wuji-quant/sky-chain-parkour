@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import {groundBrakeFactor, simulateJumpArc, stepVertical} from '../src/physics/jumpEnvelope.ts';
 import * as THREE from 'three';
 import {
   simulateRampRunAndJump,
@@ -10,6 +12,30 @@ import { solvePartyChainConstraints } from '../src/physics/chainConstraint.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
 
 console.log('=== Sky Chain Parkour Pure Single-Jump, High-Authority Air Steering, Slope, Bunny-Hop & Chain Physics Verification ===');
+
+let stoppingDistance = 0,
+  remainingSpeed = PHYSICS.RUN_SPEED;
+for (let tick = 0; tick < 60 && remainingSpeed > 0; tick++) {
+  remainingSpeed *= groundBrakeFactor(remainingSpeed);
+  stoppingDistance += remainingSpeed * PHYSICS.DT;
+}
+assert.ok(stoppingDistance <= 0.2 && remainingSpeed === 0);
+const held = simulateJumpArc(PHYSICS.RUN_SPEED, 0, 0);
+const tap = simulateJumpArc(PHYSICS.RUN_SPEED, 0, 0, { releaseTick: 1 });
+assert.ok(tap.apexY < held.apexY * 0.55 && tap.apexY > 0.6);
+assert.equal(stepVertical(-35, false), -35);
+assert.equal(PHYSICS.COYOTE_TIME, 0.115);
+assert.equal(PHYSICS.JUMP_BUFFER_TIME, 0.13);
+for (const turn of [45, 60, 90, 120, 125]) {
+  const left = simulateJumpArc(9, -turn, 2),
+    right = simulateJumpArc(9, turn, 2);
+  assert.equal(left.x, right.x);
+  assert.equal(left.z, -right.z);
+  assert.ok(left.safeEdgeGap < simulateJumpArc(9, 0, 2).safeEdgeGap);
+  assert.ok(left.samples.at(-1).y <= 2 && left.samples.at(-2).y > 2);
+}
+assert.equal(simulateJumpArc(9, 0, held.apexY + 0.01).reachable, false);
+console.log('Tap/full peak and full airtime', tap.apexY, held.apexY, held.airTime);
 
 const flat = simulateRampRunAndJump(0);
 const slope25 = simulateRampRunAndJump(25);
@@ -41,7 +67,7 @@ console.log(
   `Single-Jump Air Steering Authority (AIR_ACCEL=${PHYSICS.AIR_ACCEL}, AIR_TURN_ACCEL=${PHYSICS.AIR_TURN_ACCEL}, AIR_DECEL=${PHYSICS.AIR_DECEL}, GROUND_DECEL=${PHYSICS.GROUND_DECEL}): ` +
     `90° carve -> lateral=${airTurn90.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn90.finalAlignedSpeed.toFixed(2)} m/s | ` +
     `135° whip -> lateral=${airTurn135.lateralDisplacement.toFixed(2)}m, alignedSpd=${airTurn135.finalAlignedSpeed.toFixed(2)} m/s | ` +
-    `groundStopDist=${((PHYSICS.RUN_SPEED * PHYSICS.RUN_SPEED) / (2 * PHYSICS.GROUND_DECEL)).toFixed(2)}m`
+    `groundStopDist=${stoppingDistance.toFixed(3)}m`
 );
 
 // 5-Hop Continuous Bunny-Hop Momentum & Height Consistency Benchmark

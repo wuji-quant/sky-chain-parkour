@@ -1,7 +1,7 @@
+import {calibrate, auditFlights} from './flights.mjs';
 import {checkMeshes} from './audit_geometry.mjs';
 import {clearance,checkSpawnCeilings} from './clearance.mjs';
 import {writeFileSync} from 'node:fs';
-const jumps=[];
 
 import {
   CHASE_SPAWN_PRESETS,
@@ -17,7 +17,7 @@ import {
   measureTrueColliderTransition,
 } from '../src/level/levelData.ts';
 import { PHYSICS } from '../src/physics/constants.ts';
-import { computeBallisticReachAtDy } from '../src/physics/slopePhysics.ts';
+import { computeBallisticReachAtDy } from '../src/physics/jumpEnvelope.ts';
 import {
   auditNavGraphConnectivity,
   buildPlatformNavGraph,
@@ -31,14 +31,15 @@ import {
   MIN_SPAWN_PEER_SEPARATION,
 } from '../src/physics/spawnSafety.ts';
 
+const jumps=[];
 // STRICT v13 TRUE-3D-COLLIDER Multi-Path Dragon-Web, Equal-Difficulty, NavGraph Connectivity & Co-Op Chain Validator
-// - Validates Main Spine + ALL 24 Core Parallel Wings + ALL 60 Bidirectional Dragon Cross-Weaves + ALL 4 Shortcuts + 14 Endless Multi-Path Chunks!
+// - Validates Main Spine + ALL 24 Core Parallel Wings + ALL 69 Bidirectional Dragon Cross-Weaves + ALL 4 Shortcuts + 14 Endless Multi-Path Chunks and a circuit repeat!
 // - Verifies equal-difficulty parity across Left / Center / Right paths (~65%-78% conservative single-jump parabola ratio)!
 // - Hard-asserts ZERO moving/swinging/flipping/launch_pad/wind-tube platforms (=== 0)!
 // - Audits ALL checkpoints (13 core + 14 endless) AND all 3 Chase Lead Spawn Presets (20m/30m/40m) for obstacle-free clearance!
 // - Hard-asserts 100% Platform NavGraph connectivity (0 unreachable nodes, 0 dead-end orphan nodes)!
 
-const endlessMetas = Array.from({ length: 14 }, (_, idx) => generateEndlessChunkMeta(idx + 1)).filter(Boolean);
+const endlessMetas = Array.from({ length: process.argv.includes("--base") || process.argv.includes("--calibrate") ? 14 : 24 }, (_, idx) => generateEndlessChunkMeta(idx + 1)).filter(Boolean);
 const endlessMainAll = endlessMetas.flatMap((m) => m.mainStages);
 const endlessAll = endlessMetas.flatMap((m) => m.stages);
 const mainPlusEndless = [...MAIN_SPINE_STAGES, ...endlessMainAll];
@@ -46,6 +47,13 @@ const allStages = [...LEVEL_STAGES, ...endlessAll];
 checkMeshes(allStages);
 const stageById = new Map(allStages.map((s) => [s.id, s]));
 
+if(stageById.size!==allStages.length) throw Error('Duplicate stage ID in endless circuit');
+for (const chunk of endlessMetas) {
+ if(chunk.mainStages.some(stage=>stageById.get(stage.id)!==stage)) throw Error('Detached endless stage');
+ for(const link of chunk.crossLinks) {
+  for(const id of [link.fromStageId,...link.stageIds,link.toStageId])if(!stageById.has(id))throw Error('Missing crossing '+id);
+ }
+}
 const coreLeftCount = LEVEL_STAGES.filter((s) => s.branch === 'left').length;
 const coreRightCount = LEVEL_STAGES.filter((s) => s.branch === 'right').length;
 const coreCrossCount = LEVEL_STAGES.filter((s) => s.branch === 'cross').length;
@@ -156,7 +164,8 @@ const branchBuckets = {
   endless: makeBucket(),
 };
 
-function verifyTransition(cur, next, contextLabel, bucketKey) {
+const incoming = new Map();
+function verifyTransition(cur, next, contextLabel, bucketKey, previous) {
   const { trueEdgeGap: edgeGap, trueDy: dy } = measureTrueColliderTransition(cur, next);
   const dist3D = Math.hypot(edgeGap, dy);
   if (dist3D > max3DChainDist) max3DChainDist = dist3D;
@@ -225,7 +234,8 @@ function verifyTransition(cur, next, contextLabel, bucketKey) {
       : null;
 
   jumps.push([cur,next,Math.min(safeMaxHoriz, Math.sqrt(max3DChainCap**2-dy**2),
-    unboostedBallistic ? unboostedBallistic.maxHorizDist*.845 : Infinity)]);
+    unboostedBallistic ? unboostedBallistic.maxHorizDist*.845 : Infinity),previous??incoming.get(cur),bucketKey]);
+  if(!incoming.has(next)) incoming.set(next,cur);
   if (cur.type !== 'bounce' && cur.type !== 'boost_ramp' && cur.type !== 'sky_slide' && dy > maxObservedRegularDy) {
     maxObservedRegularDy = dy;
   }
@@ -346,7 +356,7 @@ for (const w of WING_BRANCHES) {
   }
   const chain = [fork, ...w.stageIds.map((id) => stageById.get(id)).filter(Boolean), rejoin];
   for (let k = 0; k < chain.length - 1; k++) {
-    verifyTransition(chain[k], chain[k + 1], `WING:${w.id}`, w.side);
+    verifyTransition(chain[k], chain[k + 1], `WING:${w.id}`, w.side,chain[k-1]);
   }
   recordChainTurnAngles(chain, branchBuckets[w.side].turns);
 }
@@ -359,7 +369,7 @@ for (const em of endlessMetas) {
     if (fork && rejoin) {
       const chain = [fork, ...w.stageIds.map((id) => stageById.get(id)).filter(Boolean), rejoin];
       for (let k = 0; k < chain.length - 1; k++) {
-        verifyTransition(chain[k], chain[k + 1], `ENDLESS_WING:${w.id}`, 'endless');
+        verifyTransition(chain[k], chain[k + 1], `ENDLESS_WING:${w.id}`, 'endless',chain[k-1]);
       }
     }
   }
@@ -369,8 +379,8 @@ for (const em of endlessMetas) {
     if (a && b) {
       const chain = [a, ...xw.stageIds.map((id) => stageById.get(id)).filter(Boolean), b];
       for (let k = 0; k < chain.length - 1; k++) {
-        verifyTransition(chain[k], chain[k + 1], `ENDLESS_CROSS:${xw.id}`, 'endless');
-        verifyTransition(chain[k + 1], chain[k], `ENDLESS_CROSS_REV:${xw.id}`, 'endless');
+        verifyTransition(chain[k], chain[k + 1], `ENDLESS_CROSS:${xw.id}`, 'endless',chain[k-1]);
+        verifyTransition(chain[k + 1], chain[k], `ENDLESS_CROSS_REV:${xw.id}`, 'endless',chain[k+2]);
       }
     }
   }
@@ -387,8 +397,8 @@ for (const xw of CROSS_WEAVE_LINKS) {
   }
   const chain = [a, ...xw.stageIds.map((id) => stageById.get(id)).filter(Boolean), b];
   for (let k = 0; k < chain.length - 1; k++) {
-    verifyTransition(chain[k], chain[k + 1], `CROSS:${xw.id}`, 'cross');
-    verifyTransition(chain[k + 1], chain[k], `CROSS:${xw.id}:REV`, 'cross');
+    verifyTransition(chain[k], chain[k + 1], `CROSS:${xw.id}`, 'cross',chain[k-1]);
+    verifyTransition(chain[k + 1], chain[k], `CROSS:${xw.id}:REV`, 'cross',chain[k+2]);
   }
 }
 
@@ -403,7 +413,7 @@ for (const sc of SHORTCUT_BRANCHES) {
   }
   const chain = [fork, ...sc.stageIds.map((id) => stageById.get(id)).filter(Boolean), rejoin];
   for (let k = 0; k < chain.length - 1; k++) {
-    verifyTransition(chain[k], chain[k + 1], `SHORTCUT:${sc.id}`, 'shortcut');
+    verifyTransition(chain[k], chain[k + 1], `SHORTCUT:${sc.id}`, 'shortcut',chain[k-1]);
   }
 }
 
@@ -434,14 +444,10 @@ for (const s of allStages) {
 
 // Validate platform volumes and held-jump paths including reverse crossings.
 const solve = process.argv.includes('--calibrate');
-import {courseOffsets} from '../src/level/courseOffsets.ts';
-import {shiftStageXZ} from '../src/level/levelData.ts';
-if(solve)for(const s of allStages){
-  const d=courseOffsets[s.id];
-  if(d)shiftStageXZ(s,-d[0],-d[1]);
-}
-const {errors,offsets}=clearance(allStages,jumps,solve);
-if(solve && !errors.length){
+const offsets=solve?calibrate(allStages,jumps):{};
+const {errors,plans}=clearance(allStages,jumps);
+errors.push(...auditFlights(jumps,plans));
+if(solve && !errors.length && !failures){
   writeFileSync('src/level/courseOffsets.ts','export const courseOffsets: Record<string,[number,number]> = '+JSON.stringify(offsets).replaceAll('],','],\n')+';\n');
   console.log('Saved offsets. Run verify:level to validate the calibrated course.');
   process.exit(0);
@@ -528,15 +534,25 @@ for (const [leadKey, preset] of Object.entries(CHASE_SPAWN_PRESETS)) {
     hasCheckpoint: Boolean(st.checkpoint),
     spawnOffset: st.checkpoint?.spawnOffset,
   };
-  const slot = computePartySpawnPositions(spec, 1)[0];
-  checkSpawn(st,slot);
-  const edgeM = getPlatformEdgeMargin(spec, slot.x, slot.z);
-  const obsList = getCheckpointObstacles(spec);
-  let minObs = Infinity;
-  for (const obs of obsList) minObs = Math.min(minObs, getObstacleClearance(obs, slot.x, slot.z));
-  if (edgeM < 0.24 || minObs < 0.12) {
-    console.error(`FAIL (Chase Spawn Clearance): Lead ${leadKey}m (${st.id}) edgeM=${edgeM.toFixed(3)}m, minObs=${minObs.toFixed(3)}m`);
-    failures++;
+  for (let count = 1; count <= 4; count++) {
+    const slots = computePartySpawnPositions(spec, count);
+    for (const [i, slot] of slots.entries()) {
+      for (const other of slots.slice(i + 1)) {
+        if (Math.hypot(other.x - slot.x, other.z - slot.z) < PHYSICS.PLAYER_RADIUS * 2.4)
+          throw Error('Packed chase spawn ' + st.id);
+      }
+      checkSpawn(st, slot);
+      const edgeM = getPlatformEdgeMargin(spec, slot.x, slot.z);
+      const obsList = getCheckpointObstacles(spec);
+      let minObs = Infinity;
+      for (const obs of obsList) minObs = Math.min(minObs, getObstacleClearance(obs, slot.x, slot.z));
+      if (edgeM < 0.24 || minObs < 0.12) {
+        console.error(
+          `FAIL (Chase Spawn Clearance): Lead ${leadKey}m (${st.id}) edgeM=${edgeM.toFixed(3)}m, minObs=${minObs.toFixed(3)}m`
+        );
+        failures++;
+      }
+    }
   }
 }
 

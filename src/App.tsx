@@ -1,3 +1,4 @@
+import { PHYSICS } from './physics/constants';
 import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { getMenu, gameRunning, sendAction, watchSession } from './network/syncProtocol';
 import { Canvas, useFrame } from '@react-three/fiber';
@@ -217,7 +218,7 @@ export default function App() {
           <AtmosphereController />
           <Physics
             gravity={[0, 0, 0]}
-            timeStep={1 / 60}
+            timeStep={PHYSICS.DT}
             paused={!playing || (session ? !gameRunning() : pauseMenu)}
           >
             <LevelBuilder />

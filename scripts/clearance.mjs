@@ -1,5 +1,5 @@
 import { sampleTrueColliderSurface } from '../src/level/levelData.ts';
-import { computeAirGravityMultiplier } from '../src/physics/slopePhysics.ts';
+import { planJump, fixtures } from '../src/level/jumpPlan.ts';
 import { PHYSICS as P } from '../src/physics/constants.ts';
 
 // Conservative vertical slices keep the underside of a sloping bridge local to its span.
@@ -22,6 +22,7 @@ function shapes(o) {
       bound: Math.hypot(width, length) / 2 + r,
     };
   }
+  const props = fixtures(s).map((p) => box(p.x, p.z, p.lo, p.hi, 2 * p.u, 2 * p.v, p.yaw, p.r));
   if (s.skySlide)
     return s.skySlide.segments.map((seg) => {
       const [a, b, c] = seg.center;
@@ -60,8 +61,8 @@ function shapes(o) {
     ['broken_bridge', 'narrow_beam', 'ruin_gauntlet'].includes(s.type) ||
     (s.type === 'static' && s.zone === 'celestial')
   )
-    return [box(x, z, y - h, y, w, d, s.type === 'static' ? 0 : s.rotationY)];
-  return [box(x, z, y - h, y, 0, 0, 0, Math.min(w, d) / 2)];
+    return [...props, box(x, z, y - h, y, w, d, s.type === 'static' ? 0 : s.rotationY)];
+  return [...props, box(x, z, y - h, y, 0, 0, 0, Math.min(w, d) / 2)];
 }
 
 // Signed separation along the best separating axis of two rounded rectangles.
@@ -123,17 +124,6 @@ function closest(a, b) {
     }
   return { x, z, u, v, len: Math.sqrt(min) };
 }
-function arc(vy, dy) {
-  const heights = [0];
-  let h = 0;
-  for (let i = 0; i < 150; i++) {
-    vy += (P.GRAVITY * computeAirGravityMultiplier(vy, true)) / 60;
-    h += vy / 60;
-    if (vy < 0 && h < dy) break;
-    heights.push(h);
-  }
-  return heights;
-}
 export function checkSpawnCeilings(stages) {
   const bodies = stages.flatMap((s) => shapes({ s }));
   const capsule = { u: 0, v: 0, c: 1, t: 0, r: P.PLAYER_RADIUS };
@@ -167,23 +157,29 @@ export function clearance(stages, links, solve = false) {
       if (Math.hypot(a.x - b.x, a.z - b.z) < a.bound + b.bound + 14) pairs.push([a, b]);
     }
   }
-  const edges = links.map(([from, to, max]) => {
+  let ceiling = Infinity;
+  const edges = links.map(([from, to, max, prev]) => {
     const a = map.get(from),
-      b = map.get(to),
-      dy = b.entry.topY - a.exit.topY;
-    const vy =
-      from.bounce?.power ?? P.JUMP_VELOCITY + (from.skySlide?.launchBonusVy ?? from.boostRamp?.launchBonusVy ?? 0);
-    const heights = arc(vy, dy),
-      peak = Math.max(...heights);
+      b = map.get(to);
+    const plan = planJump(from, to, prev);
+    ceiling = Math.min(ceiling, plan.headroom);
+    const points = plan.points,
+      peak = plan.apexY;
+    const budget = Math.max(-0.45, Math.min(0.55, Math.max(plan.deficit + 0.09, -plan.margin + 0.035)));
+    const desired =
+      Math.abs(plan.angle) >= 60 && Math.abs(plan.angle) <= 125 && plan.ratio > 0.78
+        ? Math.min(0.25, (plan.ratio - 0.78) * plan.gap)
+        : 0;
+    const limit = Math.min(max, closest(a, b).len - Math.max(0, budget, desired) + 0.065);
     const near = bodies.filter(
       (p) =>
         p.o !== a &&
         p.o !== b &&
         p.hi >= Math.min(a.exit.topY, b.entry.topY) - 0.05 &&
-        p.lo <= a.exit.topY + peak + 2.4 &&
-        Math.hypot(p.x - from.position[0], p.z - from.position[2]) < p.bound + 29,
+        p.lo <= a.exit.topY + peak + 14 &&
+        Math.hypot(p.x - points[0].x, p.z - points[0].z) < p.bound + 29,
     );
-    return { a, b, max, heights, near };
+    return { a, b, max: limit, points, near, plan };
   });
   const point = { u: 0, v: 0, r: P.PLAYER_RADIUS, c: 1, t: 0 };
   let errors = [];
@@ -201,28 +197,38 @@ export function clearance(stages, links, solve = false) {
         dz = b.z + b.o.z - a.z - a.o.z;
       if (dx * dx + dz * dz > (a.bound + b.bound + 0.65) ** 2) continue;
       const { gap, nx, nz } = separation(a, b, dx, dz);
-      const need = adjust ? 0.54 : 0.02;
+      const need = adjust ? 0.36 : 0.02;
       if (gap < need) {
         if (adjust) push(a.o, b.o, nx * (need - gap), nz * (need - gap));
         else errors.push(['clearance', a.o.s.id, b.o.s.id, gap]);
       }
     }
-    for (const { a, b, max, heights, near } of edges) {
+    for (const { a, b, max, points, near, plan } of edges) {
       const { x, z, u, v, len } = closest(a, b);
-      const delta = Math.min(max - 0.065, Math.max(1.22, len)) - len;
+      const delta = Math.min(max - 0.065, Math.max(1.65, len)) - len;
       if (adjust && delta) push(a, b, (u * delta) / len, (v * delta) / len);
       if (!adjust && len < 0.55) errors.push(['short', a.s.id, b.s.id, len]);
       for (const p of near) {
         const dx = p.x + p.o.x - x,
           dz = p.z + p.o.z - z;
-        if (dx * dx + dz * dz > (len + p.bound + 0.6) ** 2) continue;
+        if (dx * dx + dz * dz > (len + p.bound + 12) ** 2) continue;
         let worst = adjust ? 0.23 : 0.06,
           hit;
-        for (let i = 0; i < heights.length; i++) {
-          const y = a.exit.topY + heights[i],
-            t = i / (heights.length - 1);
-          if (y > p.hi + 0.02 || y + 2.4 < p.lo) continue;
-          const sep = separation(point, p, dx - u * t, dz - v * t);
+        for (let i = 0; i < points.length; i++) {
+          const { x: px, z: pz, y } = points[i],
+            t = i / (points.length - 1);
+          if (y > p.hi + 0.02 || (adjust && y + 2.4 < p.lo)) continue;
+          const sep = separation(
+            point,
+            p,
+            p.x + p.o.x - px - a.x * (1 - t) - b.x * t,
+            p.z + p.o.z - pz - a.z * (1 - t) - b.z * t,
+          );
+          if (!adjust && sep.gap <= 0) {
+            plan.headroom = Math.min(plan.headroom, p.lo - y);
+            ceiling = Math.min(ceiling, plan.headroom);
+          }
+          if (y + 2.4 < p.lo) continue;
           if (sep.gap < worst) {
             worst = sep.gap;
             hit = { ...sep, t };
@@ -238,10 +244,7 @@ export function clearance(stages, links, solve = false) {
     }
   }
   if (solve) {
-    // Seed the side of the span for crossings trapped in a local minimum.
-    const seed = { W08R_1: [5, 0], W09L_2: [0, 7], E6_01: [5, 0], E5_L_11: [-4, 0] };
-    for (const o of nodes) if (seed[o.s.id]) [o.x, o.z] = seed[o.s.id];
-    for (let i = 0; i < 125; i++) pass(true);
+    for (let i = 0; i < 30; i++) pass(true);
     for (let i = 0; i < 5; i++)
       for (const { a, b, max } of edges) {
         const { u, v, len } = closest(a, b);
@@ -252,6 +255,13 @@ export function clearance(stages, links, solve = false) {
       o.z = Math.round(o.z * 100) / 100;
     }
   }
-  pass(false);
-  return { errors, offsets: Object.fromEntries(nodes.filter((o) => o.x || o.z).map((o) => [o.s.id, [o.x, o.z]])) };
+  if (!solve) {
+    pass(false);
+    console.log('Minimum overhead (m)', ceiling);
+  }
+  return {
+    errors,
+    plans: edges.map((e) => e.plan),
+    offsets: Object.fromEntries(nodes.filter((o) => o.x || o.z).map((o) => [o.s.id, [o.x, o.z]])),
+  };
 }

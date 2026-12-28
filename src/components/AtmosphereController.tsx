@@ -1,3 +1,5 @@
+import {useRapier} from '@react-three/rapier';
+import {isWalkableSlopeNormal} from '../physics/slopePhysics';
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { EffectComposer, Bloom, N8AO } from '@react-three/postprocessing';
@@ -726,10 +728,13 @@ function FloatingGoldDust() {
 }
 
 /**
- * Grounded Soft Contact Shadow Blob directly beneath every traveler's boots
- * so jump landing depth on sky-island platforms reads with 100% precision!
+ * Project onto the nearest fixed walkable surface, even while airborne.
  */
 export function PlayerContactShadows() {
+  const { world, rapier } = useRapier();
+  const ray = useMemo(() => new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), [rapier]);
+  const up = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const normal = useMemo(() => new THREE.Vector3(), []);
   const refs = [
     useRef<THREE.Mesh>(null),
     useRef<THREE.Mesh>(null),
@@ -745,6 +750,9 @@ export function PlayerContactShadows() {
     const grad = ctx.createRadialGradient(32, 32, 5, 32, 32, 30);
     grad.addColorStop(0, 'rgba(20, 30, 54, 0.58)');
     grad.addColorStop(0.55, 'rgba(20, 30, 54, 0.22)');
+    grad.addColorStop(0.71, 'rgba(20,30,54,0.12)');
+    grad.addColorStop(0.78, 'rgba(255,215,133,0.62)');
+    grad.addColorStop(0.85, 'rgba(20,30,54,0.07)');
     grad.addColorStop(1, 'rgba(20, 30, 54, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
@@ -755,14 +763,14 @@ export function PlayerContactShadows() {
       transparent: true,
       depthWrite: false,
     });
-    return { geom: g, mat: m };
+    return { geom: g, mat: [m, m.clone(), m.clone(), m.clone()] };
   }, []);
 
   useEffect(() => {
     return () => {
       geom.dispose();
-      mat.map?.dispose();
-      mat.dispose();
+      mat[0].map?.dispose();
+      mat.forEach((m) => m.dispose());
     };
   }, [geom, mat]);
 
@@ -776,17 +784,34 @@ export function PlayerContactShadows() {
         continue;
       }
       const m = runtimeRef.party[i];
-      mesh.visible = m.grounded || m.ledgeState === 'mantle';
-      if (mesh.visible) {
-        mesh.position.set(m.pos.x, m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET + 0.025, m.pos.z);
-      }
+      const foot = m.pos.y - PHYSICS.PLAYER_FOOT_OFFSET;
+      ray.origin.x = m.pos.x;
+      ray.origin.y = foot + 0.12;
+      ray.origin.z = m.pos.z;
+      const hit = world.castRayAndGetNormal(
+        ray,
+        12,
+        true,
+        rapier.QueryFilterFlags.ONLY_FIXED | rapier.QueryFilterFlags.EXCLUDE_SENSORS
+      );
+      mesh.visible = !!hit && isWalkableSlopeNormal(hit.normal.y);
+      if (!hit || !mesh.visible) continue;
+      normal.copy(hit.normal);
+      mesh.quaternion.setFromUnitVectors(up, normal);
+      mesh.position.set(m.pos.x, ray.origin.y - hit.timeOfImpact + 0.018, m.pos.z);
+      const f = Math.min(1, hit.timeOfImpact / 12);
+      mesh.scale.setScalar(1 + 0.26 * f);
+      mat[i].opacity = 1 - 0.7 * f;
+      // Keep the landing cue legible through decorative meadow blades.
+      mat[i].polygonOffset = true;
+      mat[i].polygonOffsetUnits = -Math.min(16000, Math.max(0, hit.timeOfImpact - 0.2) * 16000);
     }
   });
 
   return (
     <group name="player-contact-shadows">
       {refs.map((r, i) => (
-        <mesh key={i} ref={r} geometry={geom} material={mat} visible={false} />
+        <mesh key={i} ref={r} geometry={geom} material={mat[i]} visible={false} />
       ))}
     </group>
   );

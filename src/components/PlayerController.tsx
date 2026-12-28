@@ -1,3 +1,4 @@
+import { groundBrakeFactor, stepVertical, steerAir } from '../physics/jumpEnvelope';
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import {
@@ -6,12 +7,12 @@ import {
   RapierRigidBody,
   RigidBody,
   useRapier,
+  useBeforePhysicsStep,
 } from '@react-three/rapier';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { getZoneForAltitude, PHYSICS } from '../physics/constants';
 import {
-  computeAirGravityMultiplier,
   computeSlopeJumpVelocity,
   isWalkableSlopeNormal,
   normalToSlopeDeg,
@@ -207,7 +208,7 @@ declare global {
 }
 
 export function PlayerController() {
-  const { rapier, world } = useRapier();
+  const { rapier, world, isPaused } = useRapier();
   const partySize = useGameStore((s) => s.partySize);
   const gameMode = useGameStore((s) => s.gameMode);
   const multiplayer = useRef(onlineGame).current;
@@ -231,7 +232,7 @@ export function PlayerController() {
   const coyoteRef = useRef<number[]>([0, 0, 0, 0]);
   const jumpBufRef = useRef<number[]>([0, 0, 0, 0]);
   const detachRef = useRef<number[]>([0, 0, 0, 0]);
-  const jumpCutRef = useRef<boolean[]>([false, false, false, false]);
+  const jumpCutRef = useRef([0, 0, 0, 0]);
   const speedGlideTimerRef = useRef<number[]>([0, 0, 0, 0]);
   const ledgeInfoRef = useRef<(LedgeGrabInfo | null)[]>([null, null, null, null]);
   const ledgeCooldownRef = useRef<number[]>([0, 0, 0, 0]);
@@ -253,7 +254,7 @@ export function PlayerController() {
   const groundSlopeDegRef = useRef<number[]>([0, 0, 0, 0]);
   const prevGroundedRef = useRef<boolean[]>([true, true, true, true]);
   const prevVyRef = useRef<number[]>([0, 0, 0, 0]);
-  const prevVelScaleRef = useRef(1.0);
+  const footBall = useMemo(() => new rapier.Ball(PHYSICS.PLAYER_RADIUS), [rapier]);
   const hudAccumRef = useRef(0);
   const handledResetNonceRef = useRef(0);
   const prevPartySizeRef = useRef(partySize);
@@ -274,7 +275,7 @@ export function PlayerController() {
     keysRef.current.clear();
     rmbHeldRef.current = false;
     jumpBufRef.current.fill(0);
-    jumpCutRef.current.fill(false);
+    jumpCutRef.current.fill(0);
   }
 
   function queueRespawn(id: string, elapsedMs: number) {
@@ -483,7 +484,7 @@ export function PlayerController() {
       rimStepCooldownRef.current[i] = 0;
       coyoteRef.current[i] = PHYSICS.COYOTE_TIME;
       jumpBufRef.current[i] = 0;
-      jumpCutRef.current[i] = false;
+      jumpCutRef.current[i] = 0;
       detachRef.current[i] = 0;
       speedGlideTimerRef.current[i] = 0;
       prevHorizSpdRef.current[i] = 0;
@@ -565,7 +566,7 @@ export function PlayerController() {
     rimStepCooldownRef.current[slotIdx] = 0;
     coyoteRef.current[slotIdx] = PHYSICS.COYOTE_TIME;
     jumpBufRef.current[slotIdx] = 0;
-    jumpCutRef.current[slotIdx] = false;
+    jumpCutRef.current[slotIdx] = 0;
     detachRef.current[slotIdx] = 0;
     speedGlideTimerRef.current[slotIdx] = 0;
     prevHorizSpdRef.current[slotIdx] = 0;
@@ -633,12 +634,12 @@ export function PlayerController() {
         const s = useGameStore.getState();
         const leadIdx = Math.min(s.activeLeadIndex, s.partySize - 1);
         if (code === 'Space') {
-          jumpBufRef.current[leadIdx] = PHYSICS.JUMP_BUFFER_TIME;
+          jumpBufRef.current[leadIdx] = PHYSICS.JUMP_BUFFER_TIME + PHYSICS.DT;
         }
         if (!onlineGame && (code === 'Enter' || code === 'ShiftRight' || code === 'Numpad0')) {
           const p2Idx = leadIdx === 0 ? 1 : 0;
           if (p2Idx < s.partySize) {
-            jumpBufRef.current[p2Idx] = PHYSICS.JUMP_BUFFER_TIME;
+            jumpBufRef.current[p2Idx] = PHYSICS.JUMP_BUFFER_TIME + PHYSICS.DT;
           }
         }
         if (code === 'KeyQ' && s.gameMode !== 'ai_chase') s.cycleLeadMember();
@@ -674,14 +675,6 @@ export function PlayerController() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
-      const s = useGameStore.getState();
-      const leadIdx = Math.min(s.activeLeadIndex, s.partySize - 1);
-      if (s.pauseMenuOpen || (onlineGame && !gameRunning())) return;
-      if (e.code === 'Space') jumpCutRef.current[leadIdx] = true;
-      if (!onlineGame && (e.code === 'Enter' || e.code === 'ShiftRight' || e.code === 'Numpad0')) {
-        const p2Idx = leadIdx === 0 ? 1 : 0;
-        if (p2Idx < s.partySize) jumpCutRef.current[p2Idx] = true;
-      }
     };
 
     const onBlur = clearInput;
@@ -884,6 +877,19 @@ export function PlayerController() {
       if (i === 0) break;
     }
 
+    if (!Number.isFinite(bestToi)) {
+      const hit = world.castShape(
+        {x:pos.x, y:startY+PHYSICS.PLAYER_RADIUS, z:pos.z},
+        {x:0,y:0,z:0,w:1}, {x:0,y:-1,z:0}, footBall, 0, 0.435, true,
+        undefined, undefined, undefined, selfBody, filterNonPartySolid
+      );
+      if (hit && hit.time_of_impact >= 0.26 && isWalkableSlopeNormal(hit.normal1.y)) {
+        bestToi = hit.time_of_impact;
+        bestNx = hit.normal1.x;
+        bestNy = hit.normal1.y;
+        bestNz = hit.normal1.z;
+      }
+    }
     if (bestToi <= maxToi) {
       outNormal.set(bestNx, bestNy, bestNz).normalize();
       return {
@@ -1053,13 +1059,8 @@ export function PlayerController() {
     }
   };
 
-  useFrame((state, delta) => {
-    const dt = Math.min(delta, 0.04);
-    // Keep Rapier displacement strictly equal to `dt` even if a background tab or webview throttles below 25 FPS!
-    const rawStepDt = Math.min(Math.max(delta, 0.001), 0.25);
-    const velScale = rawStepDt > 0.045 ? dt / rawStepDt : 1.0;
-    const prevVelScale = prevVelScaleRef.current;
-    prevVelScaleRef.current = velScale;
+  const stepController = () => {
+    const dt = PHYSICS.DT;
     const store = useGameStore.getState();
     const n = store.partySize;
     runtimeRef.partySize = n;
@@ -1310,13 +1311,16 @@ export function PlayerController() {
     }
 
     runtimeRef.tick += 1;
+    for (let i = 0; i < n; i++) {
+      jumpBufRef.current[i] = Math.max(0, jumpBufRef.current[i] - dt);
+    }
 
     const localP2Idx = !isOnlineRoom && store.controlMode === 'local' && n >= 2 ? (leadIdx === 0 ? 1 : 0) : -1;
     const camYaw = runtimeRef.cameraYaw;
     _forward.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
     _right.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
     const keys = keysRef.current;
-    const nowSec = state.clock.elapsedTime;
+    const nowSec = runtimeRef.tick * dt;
     const nowPerf = performance.now();
 
     for (let i = 0; i < MAX_P; i++) {
@@ -1373,8 +1377,8 @@ export function PlayerController() {
       const t = b.translation();
       const v = b.linvel();
       m.pos.set(t.x, t.y, t.z);
-      const invScale = prevVelScale < 0.99 ? 1 / prevVelScale : 1;
-      m.vel.set(v.x * invScale, v.y * invScale, v.z * invScale);
+
+      m.vel.set(v.x, v.y, v.z);
 
       detachRef.current[i] = Math.max(0, detachRef.current[i] - dt);
       ledgeCooldownRef.current[i] = Math.max(0, ledgeCooldownRef.current[i] - dt);
@@ -1421,7 +1425,7 @@ export function PlayerController() {
 
       // Clear stale jumpCut whenever grounded or already descending -> prevents phantom short hops on buffered re-jumps!
       if (grounded || m.vel.y <= 0.5) {
-        jumpCutRef.current[i] = false;
+        jumpCutRef.current[i] = 0;
       }
 
       if (grounded && !prevGroundedRef.current[i] && prevVyRef.current[i] < -2.9) {
@@ -1621,7 +1625,7 @@ export function PlayerController() {
           m.yaw = Math.atan2(_wish.x, _wish.z);
         }
         if (aiOut.wantJump) {
-          jumpBufRef.current[i] = PHYSICS.JUMP_BUFFER_TIME;
+          jumpBufRef.current[i] = PHYSICS.JUMP_BUFFER_TIME + PHYSICS.DT;
         }
       }
 
@@ -1763,7 +1767,7 @@ export function PlayerController() {
             m.jumpLaunchTimer = 0.12;
             coyoteRef.current[i] = 0;
             jumpBufRef.current[i] = 0;
-            jumpCutRef.current[i] = false;
+            jumpCutRef.current[i] = 0;
             detachRef.current[i] = PHYSICS.DETACH_WINDOW;
             ledgeInfoRef.current[i] = null;
             ledgeCooldownRef.current[i] = 0.2;
@@ -1845,21 +1849,15 @@ export function PlayerController() {
         coyoteRef.current[i] = 0;
         jumpBufRef.current[i] = 0;
         detachRef.current[i] = PHYSICS.DETACH_WINDOW;
-        jumpCutRef.current[i] = false;
+        jumpCutRef.current[i] = -1;
         _justJumped[i] = true;
         if (onBoostRamp && _boostSample.isSkySlide) {
           speedGlideTimerRef.current[i] = Math.max(speedGlideTimerRef.current[i], 0.95);
           if (i === leadIdx) runtimeRef.fovKick = Math.max(runtimeRef.fovKick, 4.8);
         }
         if (i === leadIdx) soundEngine.playJump();
-      } else if (jumpCutRef.current[i]) {
-        jumpCutRef.current[i] = false;
-        if ((i === leadIdx || i === localP2Idx) && m.vel.y > 4.5 && !inUp) {
-          m.vel.y *= PHYSICS.JUMP_CUT_MULTIPLIER;
-        }
       }
 
-      jumpBufRef.current[i] = Math.max(0, jumpBufRef.current[i] - dt);
       const isBracingGround = m.grounded && _wantWinchArr[i] && n > 1;
       const effectiveSpeed =
         PHYSICS.RUN_SPEED *
@@ -1898,41 +1896,10 @@ export function PlayerController() {
           if (proj.slopeVy < -0.15) m.vel.y -= 0.65;
           trySmoothAutostep(b, m.pos, _wish.x, _wish.z, dt);
         } else {
-          const brakeRate = isBracingGround ? PHYSICS.BRACED_GROUND_DECEL : PHYSICS.GROUND_DECEL;
-          const maxStep = brakeRate * dt;
-          const curSpeed = m.vel.length();
-          if (curSpeed <= maxStep) {
-            m.vel.set(0, 0, 0);
-          } else if (curSpeed > 1e-5) {
-            m.vel.multiplyScalar((curSpeed - maxStep) / curSpeed);
-          }
+          m.vel.multiplyScalar(groundBrakeFactor(m.vel.length(), isBracingGround));
         }
       } else {
-        // High-authority single-jump mid-air steering & lateral curve authority:
-        // Enables crisp wide left/right carving & 90°-150° aerial whipping inside ONE pure jump!
-        const nearApex = Math.abs(m.vel.y) < PHYSICS.APEX_VY_THRESHOLD;
-        const curAirSpd = Math.hypot(m.vel.x, m.vel.z);
-        const alignDot =
-          hasInput && curAirSpd > 0.25 ? (m.vel.x * _wish.x + m.vel.z * _wish.z) / curAirSpd : 1.0;
-        const isTurning = hasInput && alignDot < 0.82;
-        const baseAirSpeed = isTurning ? effectiveSpeed * PHYSICS.AIR_CURVE_SPEED_MULT : effectiveSpeed;
-        const overspeedCap = m.inSpeedGlide ? PHYSICS.RUN_SPEED * 2.35 : PHYSICS.RUN_SPEED * 1.62;
-        const airTargetSpeed = hasInput ? Math.max(baseAirSpeed, Math.min(curAirSpd, overspeedCap)) : 0;
-        const targetVx = hasInput ? _wish.x * airTargetSpeed : 0;
-        const targetVz = hasInput ? _wish.z * airTargetSpeed : 0;
-        const baseRate = hasInput ? (isTurning ? PHYSICS.AIR_TURN_ACCEL : PHYSICS.AIR_ACCEL) : PHYSICS.AIR_DECEL;
-        const rate = _justJumped[i] && !hasInput ? 0 : baseRate * (nearApex ? 1.18 : 1.0);
-        const maxStep = rate * dt;
-        const dvx = targetVx - m.vel.x;
-        const dvz = targetVz - m.vel.z;
-        const dvLen = Math.hypot(dvx, dvz);
-        if (dvLen <= maxStep) {
-          m.vel.x = targetVx;
-          m.vel.z = targetVz;
-        } else if (dvLen > 1e-5) {
-          m.vel.x += (dvx / dvLen) * maxStep;
-          m.vel.z += (dvz / dvLen) * maxStep;
-        }
+        steerAir(m.vel, _wish.x, _wish.z, PHYSICS.RUN_SPEED * speedScale, _justJumped[i], m.inSpeedGlide);
       }
 
       const inCW = sampleCrosswind(m.pos, _windVec);
@@ -1954,8 +1921,12 @@ export function PlayerController() {
         const diff = PHYSICS.UPDRAFT_TARGET_VY - m.vel.y;
         m.vel.y += Math.sign(diff) * Math.min(Math.abs(diff), PHYSICS.UPDRAFT_ACCEL * dt);
       } else if (!m.grounded || detachRef.current[i] > 0) {
-        const gMult = computeAirGravityMultiplier(m.vel.y, holdingJump);
-        m.vel.y = Math.max(PHYSICS.MAX_FALL_SPEED, m.vel.y + PHYSICS.GRAVITY * gMult * dt);
+        // -1 arms a normal jump. A release, including a tap between two ticks,
+        // starts a single four-step cut. Bounce pads never arm this state.
+        if (!holdingJump && jumpCutRef.current[i] === -1) jumpCutRef.current[i] = PHYSICS.CUT_TICKS;
+        const cutting = jumpCutRef.current[i] > 0;
+        m.vel.y = stepVertical(m.vel.y, holdingJump, cutting);
+        if (cutting) jumpCutRef.current[i]--;
       }
 
       // Tier 1: Airborne Rim Forgiveness (`0.02m .. 0.46m` below top rim) -> glides onto pillar/island lip without bonking!
@@ -1981,7 +1952,7 @@ export function PlayerController() {
       // Tier 2: Cylindrical-Friendly Auto-Mantle / Ledge Grab (`0.42m .. 2.38m` -> ZERO dead zone with Rim Forgiveness!)
       if (!m.grounded && ledgeCooldownRef.current[i] <= 0 && detachRef.current[i] <= 0.04 && !inUp) {
         const beingHoistedNearEdge = m.dangling || rescuer !== null;
-        if (m.vel.y < 6.0 || beingHoistedNearEdge) {
+        if (m.vel.y <= 0.5 || beingHoistedNearEdge) {
           let px = _wish.lengthSq() > 0.04 ? _wish.x : Math.hypot(m.vel.x, m.vel.z) > 1.0 ? m.vel.x : Math.sin(m.yaw);
           let pz = _wish.lengthSq() > 0.04 ? _wish.z : Math.hypot(m.vel.x, m.vel.z) > 1.0 ? m.vel.z : Math.cos(m.yaw);
           if (rescuer !== null || (beingHoistedNearEdge && i !== leadIdx)) {
@@ -2082,7 +2053,7 @@ export function PlayerController() {
       const chainRes = solvePartyChainConstraints(
         _chainInputsPool.slice(0, n),
         runtimeRef.segments,
-        delta,
+        dt,
         isOnlineRoom && store.roomMode !== 'host' ? fromHost : undefined,
         graceActive
       );
@@ -2169,7 +2140,7 @@ export function PlayerController() {
           m.vel.x *= s;
           m.vel.z *= s;
         }
-        b.setLinvel({ x: m.vel.x * velScale, y: m.vel.y * velScale, z: m.vel.z * velScale }, true);
+        b.setLinvel(m.vel, true);
       }
 
       if (m.ledgeState === 'hang') anyLedgeHang = true;
@@ -2397,6 +2368,10 @@ export function PlayerController() {
         }
       }
     }
+  };
+  useBeforePhysicsStep(stepController);
+  useFrame(() => {
+    if (isPaused && onlineGame && !gameRunning()) stepController();
   });
 
   const initialSlots = useMemo(() => {

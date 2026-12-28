@@ -1,3 +1,5 @@
+import { simulateJumpArc, stepVertical, steerAir } from './jumpEnvelope.ts';
+export { computeAirGravityMultiplier, computeBallisticReachAtDy } from './jumpEnvelope.ts';
 import { PHYSICS } from './constants.ts';
 
 export interface Vec3Like {
@@ -23,16 +25,6 @@ export function isWalkableSlopeNormal(ny: number): boolean {
 export function normalToSlopeDeg(ny: number): number {
   const clamped = Math.min(1, Math.max(-1, ny));
   return (Math.acos(clamped) * 180) / Math.PI;
-}
-
-/**
- * Computes effective vertical gravity multiplier with crisp apex hang control and punchy fall descent.
- */
-export function computeAirGravityMultiplier(vy: number, holdingJump: boolean): number {
-  if (holdingJump && Math.abs(vy) < PHYSICS.APEX_VY_THRESHOLD) {
-    return PHYSICS.APEX_GRAVITY_MULTIPLIER;
-  }
-  return vy < 0 ? PHYSICS.FALL_GRAVITY_MULTIPLIER : 1.0;
 }
 
 /**
@@ -78,7 +70,7 @@ export function projectVelocityOntoSlope(
  * Computes direct velocity overwrite on Jump takeoff (NEVER uses addImpulse!).
  * Guarantees zero-speed-loss continuous bunny-hop:
  * - Always clears downward velocity residue (`baseVy = Math.max(0, curVy)`).
- * - Preserves 97%–100% of run-speed horizontal momentum along wish direction on buffered takeoffs,
+ * - Preserves incoming horizontal momentum on buffered takeoffs,
  *   preventing any landing-frame friction hesitation or momentum drop!
  */
 export function computeSlopeJumpVelocity(
@@ -108,12 +100,10 @@ export function computeSlopeJumpVelocity(
     const minHopSpeed = runSpeed * PHYSICS.BUNNY_HOP_MIN_PRESERVE;
 
     if (curSpd >= runSpeed * 0.35) {
-      // Preserve full bunny-hop momentum & cleanly align takeoff toward wish direction (capped at 1.03x runSpeed)
-      const preservedSpeed = Math.min(runSpeed * 1.03, Math.max(curSpd, minHopSpeed));
-      if (curHorizAlong < preservedSpeed) {
-        vx = dx * preservedSpeed;
-        vz = dz * preservedSpeed;
-      }
+      // Steering costs time even when the player buffers a jump.
+      const scale = Math.min(runSpeed * 1.03, Math.max(curSpd, minHopSpeed)) / curSpd;
+      vx *= scale;
+      vz *= scale;
     } else if (curHorizAlong < runSpeed * 0.55) {
       // Standing-start jump with direction held gets crisp immediate launch responsiveness
       vx += dx * (runSpeed * 0.45);
@@ -149,11 +139,9 @@ export interface BunnyHopChainResult {
  * when Jump Buffer fires immediately on touchdown (even after a brief landing impact frame!).
  */
 export function simulateBunnyHopChain(hops = 5): BunnyHopChainResult {
-  const dt = 1 / 60;
   let vx: number = PHYSICS.RUN_SPEED;
   let vy = 0;
   let x = 0;
-  let y = 0;
 
   let minRetention = Infinity;
   let minPeak = Infinity;
@@ -171,20 +159,8 @@ export function simulateBunnyHopChain(hops = 5): BunnyHopChainResult {
     vy = jv.y;
     minRetention = Math.min(minRetention, vx / PHYSICS.RUN_SPEED);
 
-    let peak = 0;
-    for (let step = 0; step < 180; step++) {
-      const dvx = PHYSICS.RUN_SPEED - vx;
-      vx += Math.sign(dvx) * Math.min(Math.abs(dvx), PHYSICS.AIR_ACCEL * dt);
-      const gMult = computeAirGravityMultiplier(vy, false);
-      vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
-      x += vx * dt;
-      y += vy * dt;
-      if (y > peak) peak = y;
-      if (y <= 0 && step > 1) {
-        y = 0;
-        break;
-      }
-    }
+    const { apexY: peak, x: travel } = simulateJumpArc(vx, 0, 0, { launchVy: vy });
+    x += travel;
     minPeak = Math.min(minPeak, peak);
     maxPeak = Math.max(maxPeak, peak);
   }
@@ -208,104 +184,18 @@ export interface AirTurnBenchmarkResult {
 
 /**
  * Deterministic 60Hz pure single-jump mid-air steering benchmark:
- * Launches straight along +Z (`vz = -RUN_SPEED`), then immediately steers at `turnAngleDeg`
+ * Launches straight along -Z (`vz = -RUN_SPEED`), then immediately steers at `turnAngleDeg`
  * (e.g. 90° sharp lateral carve or 135° air whip) using our upgraded single-jump `AIR_ACCEL`
  * and `AIR_TURN_ACCEL` (ZERO double jump!).
  */
 export function simulateSingleJumpAirTurn(turnAngleDeg = 90): AirTurnBenchmarkResult {
-  const dt = 1 / 60;
   const rad = (turnAngleDeg * Math.PI) / 180;
-  const wishX = Math.sin(rad);
-  const wishZ = -Math.cos(rad);
-
-  let vx = 0;
-  let vz = -PHYSICS.RUN_SPEED;
-  let vy: number = PHYSICS.JUMP_VELOCITY;
-  let x = 0;
-  let y = 0;
-  let z = 0;
-  let t = 0;
-
-  for (let step = 0; step < 180; step++) {
-    t += dt;
-    const curSpd = Math.hypot(vx, vz);
-    const alignDot = curSpd > 0.2 ? (vx * wishX + vz * wishZ) / curSpd : 1;
-    const isTurning = alignDot < 0.82;
-    const targetSpd = PHYSICS.RUN_SPEED * (isTurning ? PHYSICS.AIR_CURVE_SPEED_MULT : 1.0);
-    const targetVx = wishX * targetSpd;
-    const targetVz = wishZ * targetSpd;
-    const rate = isTurning ? PHYSICS.AIR_TURN_ACCEL : PHYSICS.AIR_ACCEL;
-    const maxStep = rate * dt;
-    const dvx = targetVx - vx;
-    const dvz = targetVz - vz;
-    const dvLen = Math.hypot(dvx, dvz);
-    if (dvLen <= maxStep) {
-      vx = targetVx;
-      vz = targetVz;
-    } else if (dvLen > 1e-5) {
-      vx += (dvx / dvLen) * maxStep;
-      vz += (dvz / dvLen) * maxStep;
-    }
-
-    const gMult = computeAirGravityMultiplier(vy, false);
-    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
-    x += vx * dt;
-    y += vy * dt;
-    z += vz * dt;
-    if (y <= 0 && step > 1) {
-      y = 0;
-      break;
-    }
-  }
-
+  const arc = simulateJumpArc(PHYSICS.RUN_SPEED, turnAngleDeg, 0);
   return {
     turnAngleDeg,
-    lateralDisplacement: Math.abs(x),
-    finalAlignedSpeed: vx * wishX + vz * wishZ,
-    airtimeSec: t,
-  };
-}
-
-/**
- * Simulates a conservative 60Hz jump trajectory (WITHOUT apex hold cheat, so even brief taps clear it!)
- * to determine exact maximum horizontal reach (edge-to-edge) at a given vertical step `targetDy`.
- */
-export function computeBallisticReachAtDy(
-  targetDy: number,
-  jumpVelocity: number = PHYSICS.JUMP_VELOCITY,
-  runSpeed: number = PHYSICS.RUN_SPEED,
-  holdingJump = false
-): { reachable: boolean; peakY: number; maxHorizDist: number; airtimeSec: number } {
-  const dt = 1 / 60;
-  let y = 0;
-  let vy = jumpVelocity;
-  let x = 0;
-  let peakY = 0;
-  let lastValidX = 0;
-  let lastValidT = 0;
-  let crossedTarget = targetDy <= 0;
-
-  for (let step = 1; step <= 240; step++) {
-    const gMult = computeAirGravityMultiplier(vy, holdingJump);
-    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
-    y += vy * dt;
-    x += runSpeed * dt;
-    if (y > peakY) peakY = y;
-
-    if (y >= targetDy) {
-      crossedTarget = true;
-      lastValidX = x;
-      lastValidT = step * dt;
-    } else if (vy < 0 && crossedTarget) {
-      break;
-    }
-  }
-
-  return {
-    reachable: crossedTarget && peakY >= targetDy + 0.12,
-    peakY,
-    maxHorizDist: lastValidX,
-    airtimeSec: lastValidT,
+    lateralDisplacement: Math.abs(arc.x * Math.sin(rad) - arc.z * Math.cos(rad)),
+    finalAlignedSpeed: arc.finalSpeed,
+    airtimeSec: arc.airTime,
   };
 }
 
@@ -324,7 +214,7 @@ export interface JumpBenchmarkResult {
  * Deterministic 60Hz kinematic simulation benchmarking flat ground (0°) vs steep inclined ramp (e.g. 35°).
  */
 export function simulateRampRunAndJump(slopeDeg: number): JumpBenchmarkResult {
-  const dt = 1 / 60;
+  const dt = PHYSICS.DT;
   const rad = (slopeDeg * Math.PI) / 180;
   const nx = -Math.sin(rad);
   const ny = Math.cos(rad);
@@ -374,12 +264,10 @@ export function simulateRampRunAndJump(slopeDeg: number): JumpBenchmarkResult {
     airtime += dt;
     detachTimer = Math.max(0, detachTimer - dt);
 
-    const targetAirVx = PHYSICS.RUN_SPEED;
-    const dvx = targetAirVx - vx;
-    vx += Math.sign(dvx) * Math.min(Math.abs(dvx), PHYSICS.AIR_ACCEL * dt);
-
-    const gMult = computeAirGravityMultiplier(vy, true);
-    vy = Math.max(PHYSICS.MAX_FALL_SPEED, vy + PHYSICS.GRAVITY * gMult * dt);
+    const vel={x:vx,y:vy,z:0};
+    steerAir(vel,1,0,PHYSICS.RUN_SPEED,step===0);
+    vx=vel.x;
+    vy=stepVertical(vy,true);
 
     x += vx * dt;
     y += vy * dt;

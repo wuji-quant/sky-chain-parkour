@@ -525,11 +525,11 @@ export function HUD() {
         )}
         <button
           className="hud-btn"
-          onClick={() => (isAiChase ? restartAiChase() : triggerReset(false))}
-          title={isAiChase ? '重新开始本局 AI 追逐 (R)' : session ? '投票提议全队复位 (R)' : '按 R 复位（Shift+R 回 0m）'}
+          onClick={() => triggerReset(false)}
+          title={isAiChase ? '返回当前存档点，追逐继续 (R / 手柄 R2)' : session ? '投票提议全队复位 (R)' : '按 R 复位（Shift+R 回 0m）'}
         >
           <span className="hud-kbd">R</span>
-          {isAiChase ? '重开追逐' : session ? '提议复位' : '复位'}
+          {isAiChase ? '回存档点' : session ? '提议复位' : '复位'}
         </button>
 
         <button
@@ -600,7 +600,7 @@ export function HUD() {
               )}
             </span>
             <span>
-              {isChaseMode
+              {isAiChase ? 'WASD 移动 · 空格跳跃 · R / 手柄 R2 回存档点' : isChaseMode
                 ? 'WASD 移动 · 空格单段跳（强空中转向）· F3 帧率'
                 : activeWinching
                   ? '正在收链拉人（松开恢复链长）'

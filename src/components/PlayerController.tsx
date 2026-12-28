@@ -645,10 +645,7 @@ export function PlayerController() {
         if (code === 'KeyQ' && s.gameMode !== 'ai_chase') s.cycleLeadMember();
         if ((code === 'BracketRight' || code === 'Equal') && s.gameMode !== 'ai_chase') s.addPartyMember();
         if ((code === 'BracketLeft' || code === 'Minus') && s.gameMode !== 'ai_chase') s.removePartyMember();
-        if (code === 'KeyR') {
-          if (s.gameMode === 'ai_chase') s.restartAiChase();
-          else s.triggerReset(e.shiftKey);
-        }
+        if (code === 'KeyR') s.triggerReset(e.shiftKey);
         if (code === 'KeyH') s.toggleHelp();
 
         if (!onlineGame && s.gameMode !== 'ai_chase' && code.startsWith('Digit') && s.casualCheckpoints) {
@@ -1251,6 +1248,7 @@ export function PlayerController() {
 
       aiCountdownRef.current = 3.0;
       handledAiRestartRef.current = store.aiChaseRestartNonce;
+      handledResetNonceRef.current = store.resetNonce;
       runtimeRef.elapsedSec = 0;
       runtimeRef.focusAltitudeY = Math.max(0, leadPreset.altitude);
       runtimeRef.chase.active = true;
@@ -1284,6 +1282,19 @@ export function PlayerController() {
     }
 
     if (!isOnlineRoom && store.resetNonce !== handledResetNonceRef.current) {
+      if (isAiChase) {
+        const preset = CHASE_SPAWN_PRESETS[store.aiChaseLeadMeters] ?? CHASE_SPAWN_PRESETS[30];
+        const cp = store.activeCheckpointId === 'start' ? undefined : CHECKPOINTS_BY_ID.get(store.activeCheckpointId);
+        const ready = teleportSingleSlot(0, cp?.stageId ?? preset.stageId, cp?.spawnPos ?? preset.spawnPos);
+        if (!ready && pendingMountWaitRef.current < 15) {
+          pendingMountWaitRef.current++;
+          return;
+        }
+        pendingMountWaitRef.current = 0;
+        handledResetNonceRef.current = store.resetNonce;
+        runtimeRef.focusAltitudeY = runtimeRef.party[0].pos.y;
+        return;
+      }
       handledResetNonceRef.current = store.resetNonce;
       const isHard = store.hardResetRequested || !store.casualCheckpoints;
       const spawn = isHard ? INITIAL_SPAWN : store.activeCheckpointPos;
@@ -2292,12 +2303,7 @@ export function PlayerController() {
     // The hub checks the submitted pose against the void threshold.
     if (isOnlineRoom && lead.pos.y < PHYSICS.VOID_RESET_Y) return;
     if (isAiChase && lead.pos.y < PHYSICS.VOID_RESET_Y) {
-      const leadPreset = CHASE_SPAWN_PRESETS[store.aiChaseLeadMeters] ?? CHASE_SPAWN_PRESETS[30];
-      const useCp = store.activeCheckpointId !== 'start';
-      const stageId = useCp ? CHECKPOINTS_BY_ID.get(store.activeCheckpointId)?.stageId ?? leadPreset.stageId : leadPreset.stageId;
-      const fallback = useCp ? store.activeCheckpointPos : leadPreset.spawnPos;
-      teleportSingleSlot(0, stageId, fallback);
-      store.showToast('坠入云海！已返回安全点，追捕者正在逼近！');
+      store.triggerReset(false);
       return;
     }
     if (!isOnlineRoom && !isAiChase && (allBelowVoid || anyDeepFall)) {
@@ -2361,7 +2367,10 @@ export function PlayerController() {
               store.markSummit();
               soundEngine.playSummitFanfare();
             }
-          } else if (store.casualCheckpoints && store.activeCheckpointId !== cp.id) {
+          } else if ((isAiChase || store.casualCheckpoints) && store.activeCheckpointId !== cp.id) {
+            // Falling past a lower checkpoint must not overwrite the runner's save.
+            if (isAiChase && (!runtimeRef.party[0].grounded ||
+                cp.altitude < (CHECKPOINTS_BY_ID.get(store.activeCheckpointId)?.altitude ?? 0))) continue;
             store.activateCheckpoint(cp.id, cp.spawnPos, cp.label);
             soundEngine.playCheckpointChime();
           }
@@ -2369,9 +2378,28 @@ export function PlayerController() {
       }
     }
   };
+  const r2Held = useRef(false);
+  const gamepadBlocked = useRef(false);
   useBeforePhysicsStep(stepController);
   useFrame(() => {
     if (isPaused && onlineGame && !gameRunning()) stepController();
+    if (onlineGame || gameMode !== 'ai_chase' || gamepadBlocked.current || !navigator.getGamepads) return;
+    // Standard Gamepad button 7 is the right trigger (R2 / RT). Fire once per press.
+    let pressed = false;
+    try {
+      for (const pad of navigator.getGamepads()) {
+        if (pad?.mapping === 'standard' && pad.buttons[7]?.pressed) {
+          pressed = true;
+          break;
+        }
+      }
+    } catch {
+      // Embedded browsers may deny the Gamepad API.
+      gamepadBlocked.current = true;
+      return;
+    }
+    if (pressed && !r2Held.current && !isPaused) useGameStore.getState().triggerReset(false);
+    r2Held.current = pressed;
   });
 
   const initialSlots = useMemo(() => {

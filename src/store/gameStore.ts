@@ -784,7 +784,10 @@ export const useGameStore = create<GameState>((set, get) => ({
       return;
     }
     const state = get();
-    const shouldHardReset = hard || !state.casualCheckpoints;
+    // AI chase only respawns the runner. Restart is an explicit result-screen action.
+    const runnerReset = state.gameMode === 'ai_chase';
+    if (runnerReset && (state.aiChaseStatus === 'caught' || state.aiChaseStatus === 'escaped')) return;
+    const shouldHardReset = !runnerReset && (hard || !state.casualCheckpoints);
     const destPos = shouldHardReset ? INITIAL_SPAWN : state.activeCheckpointPos;
     const destAlt = Math.max(0, destPos[1]);
     const destChunk = Math.max(0, Math.floor(destAlt / PHYSICS.CHUNK_HEIGHT));

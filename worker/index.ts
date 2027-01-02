@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import routeData from '../room-hub/route.json';
 import { AccountDO } from './auth';
-import { DISCORD_ORIGIN_RE, handleDiscordTokenRequest, stripProxyPrefix } from './discord';
+import { handleDiscordTokenRequest, stripProxyPrefix } from './discord';
 import { checkProfanity, sanitizeRoomName, sanitizeText } from './moderation';
 
 export { AccountDO };
@@ -19,15 +19,36 @@ const CHASE_DEFAULT_DURATION_MS = 180_000;
 const DIRECTORY_TTL_MS = 2 * 60 * 60 * 1000;
 const ROOM_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 const V2_ROOM_ID_RE = /^[a-z0-9]{1,32}$/i;
-const ALLOWED_ORIGINS = new Set([
+const DEFAULT_ALLOWED_ORIGINS = [
+  // Official web
   'https://play.wzdong.xyz',
+  // Steam & Android native containers
+  'app://skychain',
   'https://app.skychain.local',
   'http://app.skychain.local',
-  'https://localhost',
   'capacitor://localhost',
-  'app://skychain',
-]);
+  'https://localhost',
+  // itch.io
+  'https://*.itch.zone',
+  'https://*.itch.io',
+  'https://*.ssl.hwcdn.net',
+  // CrazyGames
+  'https://*.crazygames.com',
+  'https://*.1001juegos.com',
+  // Discord Activities
+  'https://*.discordsays.com',
+  // TapTap CN H5 containers
+  'https://*.taptap.cn',
+  'https://*.taptap.com',
+  'https://*.taptap.io',
+  'https://*.tapimg.com',
+  'https://*.taptapdada.com',
+  'https://*.xindong.com',
+];
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
+const WILDCARD_ORIGIN_PATTERN_RE =
+  /^(https?):\/\/\*\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(:\d{1,5})?$/i;
+const MAX_ORIGIN_LENGTH = 512;
 
 const CF_PREFIX = 'c'; // Distinct namespace: Cloudflare fallback rooms always start with 'c'
 const BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -133,29 +154,94 @@ interface ResetVote {
   untilMs: number;
 }
 
-function isAllowedOrigin(origin: string | null): boolean {
-  if (!origin) return true;
-  if (ALLOWED_ORIGINS.has(origin)) return true;
-  if (DISCORD_ORIGIN_RE.test(origin)) return true;
-  return LOCAL_ORIGIN_RE.test(origin);
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function corsHeaders(origin: string | null): Headers {
+function compileOriginWildcard(pattern: string): RegExp | null {
+  const match = WILDCARD_ORIGIN_PATTERN_RE.exec(pattern);
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  const suffix = match[2].toLowerCase();
+  const port = match[3] || '';
+  return new RegExp(
+    `^${escapeRegExp(scheme)}:\\/\\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+${escapeRegExp(suffix)}${escapeRegExp(port)}$`,
+    'i'
+  );
+}
+
+type OriginMatcher = (origin: string | null) => boolean;
+
+function buildOriginMatcher(entries: readonly string[]): OriginMatcher {
+  const exact = new Set<string>();
+  const wildcardSources = new Set<string>();
+  const wildcards: RegExp[] = [];
+
+  for (const raw of entries) {
+    const entry = raw.trim().replace(/\/+$/, '');
+    if (!entry || entry.length > MAX_ORIGIN_LENGTH) continue;
+    if (entry.includes('*')) {
+      const normalized = entry.toLowerCase();
+      if (wildcardSources.has(normalized)) continue;
+      const re = compileOriginWildcard(normalized);
+      if (re) {
+        wildcardSources.add(normalized);
+        wildcards.push(re);
+      }
+    } else {
+      exact.add(entry.toLowerCase());
+    }
+  }
+
+  return (origin: string | null): boolean => {
+    if (!origin) return true;
+    if (origin.length > MAX_ORIGIN_LENGTH) return false;
+    if (exact.has(origin.toLowerCase())) return true;
+    for (const re of wildcards) {
+      if (re.test(origin)) return true;
+    }
+    return LOCAL_ORIGIN_RE.test(origin);
+  };
+}
+
+const DEFAULT_ORIGIN_MATCHER = buildOriginMatcher(DEFAULT_ALLOWED_ORIGINS);
+let cachedExtraRaw = '';
+let cachedOriginMatcher: OriginMatcher = DEFAULT_ORIGIN_MATCHER;
+
+function getOriginMatcher(extraOrigins?: string): OriginMatcher {
+  const raw = (extraOrigins || '').trim();
+  if (!raw) return DEFAULT_ORIGIN_MATCHER;
+  if (raw !== cachedExtraRaw) {
+    const extras = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    cachedExtraRaw = raw;
+    cachedOriginMatcher = buildOriginMatcher([...DEFAULT_ALLOWED_ORIGINS, ...extras]);
+  }
+  return cachedOriginMatcher;
+}
+
+function isAllowedOrigin(origin: string | null, extraOrigins?: string): boolean {
+  return getOriginMatcher(extraOrigins)(origin);
+}
+
+function corsHeaders(origin: string | null, extraOrigins?: string): Headers {
   const headers = new Headers();
-  if (origin && isAllowedOrigin(origin)) {
+  headers.set('Vary', 'Origin');
+  if (origin && isAllowedOrigin(origin, extraOrigins)) {
     headers.set('Access-Control-Allow-Origin', origin);
-    headers.set('Vary', 'Origin');
   } else if (!origin) {
     headers.set('Access-Control-Allow-Origin', '*');
   }
-  headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+  headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   return headers;
 }
 
-function withCors(response: Response, origin: string | null): Response {
+function withCors(response: Response, origin: string | null, extraOrigins?: string): Response {
   const headers = new Headers(response.headers);
-  const cors = corsHeaders(origin);
+  const cors = corsHeaders(origin, extraOrigins);
   cors.forEach((value, key) => headers.set(key, value));
   return new Response(response.body, {
     status: response.status,
@@ -1707,7 +1793,13 @@ export default {
     const origin = request.headers.get('Origin');
 
     if (url.pathname === '/healthz' || url.pathname === '/health') {
-      const headers = corsHeaders(origin);
+      const headers = corsHeaders(origin, env.ALLOWED_ORIGINS);
+      if (!isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) {
+        return Response.json(
+          { error: 'origin_forbidden', message: 'Origin not allowed' },
+          { status: 403, headers }
+        );
+      }
       if (request.method === 'OPTIONS') {
         return new Response(null, { status: 204, headers });
       }
@@ -1729,19 +1821,19 @@ export default {
     }
 
     if (url.pathname.startsWith('/api/')) {
-      const headers = corsHeaders(origin);
-      if (request.method === 'OPTIONS') {
-        return new Response(null, { status: 204, headers });
-      }
-      if (!isAllowedOrigin(origin)) {
+      const headers = corsHeaders(origin, env.ALLOWED_ORIGINS);
+      if (!isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) {
         return Response.json(
           { error: 'origin_forbidden', message: 'Origin not allowed' },
           { status: 403, headers }
         );
       }
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers });
+      }
       if (url.pathname === '/api/discord/token') {
         const resp = await handleDiscordTokenRequest(effectiveRequest, env);
-        return withCors(resp, origin);
+        return withCors(resp, origin, env.ALLOWED_ORIGINS);
       }
       if (url.pathname === '/api/rooms' && request.method === 'GET') {
         const dirUrl = new URL('https://dir/list');
@@ -1750,24 +1842,29 @@ export default {
         if (mode) dirUrl.searchParams.set('mode', mode);
         if (includePassword) dirUrl.searchParams.set('includePassword', includePassword);
         const resp = await env.DIRECTORY.getByName('global').fetch(dirUrl.toString());
-        return withCors(resp, origin);
+        return withCors(resp, origin, env.ALLOWED_ORIGINS);
       }
       const accountResp = await env.ACCOUNTS.getByName('global').fetch(effectiveRequest);
-      return withCors(accountResp, origin);
+      return withCors(accountResp, origin, env.ALLOWED_ORIGINS);
     }
 
     if (url.pathname === '/ws' || url.pathname === '/ws/') {
-      if (!isAllowedOrigin(origin)) {
+      const headers = corsHeaders(origin, env.ALLOWED_ORIGINS);
+      if (!isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) {
         return Response.json(
           { error: 'origin_forbidden', message: 'Origin not allowed' },
-          { status: 403 }
+          { status: 403, headers }
         );
+      }
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers });
       }
       const upgradeHeader = request.headers.get('Upgrade');
       if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
+        headers.set('Upgrade', 'websocket');
         return new Response('Expected Upgrade: websocket', {
           status: 426,
-          headers: { Upgrade: 'websocket' },
+          headers,
         });
       }
 

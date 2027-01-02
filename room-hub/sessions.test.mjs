@@ -13,7 +13,17 @@ let base, httpBase, server;
 before(async () => {
   server = spawn(process.execPath, ['server.mjs'], {
     cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', TLS_CERT: '', TLS_KEY: '', ACCOUNT_STORE_PATH: ':memory:' },
+    env: {
+      ...process.env,
+      PORT: '0',
+      HOST: '127.0.0.1',
+      TLS_CERT: '',
+      TLS_KEY: '',
+      ACCOUNT_STORE_PATH: ':memory:',
+      ALLOWED_ORIGINS: '',
+      HUB_REGION: '',
+      HUB_NODE: '',
+    },
   });
   const [line] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(5000) });
   const port = line.toString().match(/127\.0\.0\.1:(\d+)/)?.[1];
@@ -1222,4 +1232,236 @@ test('discord activities: join_or_create auto-room, mode toggle, in_progress/roo
   await p1.next('session');
   p1.send('leave');
   assert.equal(await p1.closed, 1000);
+});
+
+async function probeWsOrigin(wsUrl, origin) {
+  return await new Promise((resolve) => {
+    const headers = origin !== undefined ? { Origin: origin } : {};
+    const ws = new WebSocket(`${wsUrl}?v=2&action=list`, { headers });
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      ws.terminate();
+      done({ ok: false, status: -2 });
+    }, 3000);
+    ws.once('unexpected-response', (_req, res) => {
+      done({ ok: false, status: res.statusCode ?? -1 });
+    });
+    ws.once('message', (data) => {
+      const parsed = JSON.parse(data.toString());
+      ws.close();
+      done({ ok: parsed.type === 'list', status: 101 });
+    });
+    ws.once('error', () => done({ ok: false, status: -1 }));
+  });
+}
+
+test('multi-platform built-in origins succeed on /healthz CORS & /ws upgrade while spoofed lookalikes get 403', async () => {
+  // Default /healthz without Origin: region=cn, node omitted, ACAO=* and Vary=Origin
+  const plainHealth = await fetch(`${httpBase}/healthz`);
+  assert.equal(plainHealth.status, 200);
+  assert.equal(plainHealth.headers.get('access-control-allow-origin'), '*');
+  assert.match(plainHealth.headers.get('vary') || '', /Origin/i);
+  assert.equal(
+    plainHealth.headers.get('access-control-allow-methods'),
+    'GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS'
+  );
+  assert.equal(
+    plainHealth.headers.get('access-control-allow-headers'),
+    'Content-Type, Authorization'
+  );
+  const plainData = await plainHealth.json();
+  assert.equal(plainData.ok, true);
+  assert.equal(plainData.region, 'cn');
+  assert.equal('node' in plainData, false);
+
+  const allowedPlatformOrigins = [
+    // Official web
+    'https://play.wzdong.xyz',
+    // Steam & Android native
+    'app://skychain',
+    'https://app.skychain.local',
+    'http://app.skychain.local',
+    'capacitor://localhost',
+    'https://localhost',
+    // itch.io
+    'https://html-classic.itch.zone',
+    'https://v6.sub.itch.zone',
+    'https://skychain.itch.io',
+    'https://v6p9d9t4.ssl.hwcdn.net',
+    // CrazyGames
+    'https://games.crazygames.com',
+    'https://play.1001juegos.com',
+    // Discord Activities
+    'https://123456.discordsays.com',
+    // TapTap CN H5 containers
+    'https://h5.taptap.cn',
+    'https://web.taptap.com',
+    'https://play.taptap.io',
+    'https://cdn.tapimg.com',
+    'https://static.taptapdada.com',
+    'https://game.xindong.com',
+    // Local loopback
+    'http://localhost:5173',
+    'http://127.0.0.1:4173',
+    'http://[::1]:5173',
+  ];
+
+  for (const origin of allowedPlatformOrigins) {
+    const healthRes = await fetch(`${httpBase}/healthz`, { headers: { Origin: origin } });
+    assert.equal(healthRes.status, 200, `Expected /healthz 200 for ${origin}`);
+    assert.equal(healthRes.headers.get('access-control-allow-origin'), origin);
+    assert.match(healthRes.headers.get('vary') || '', /Origin/i);
+    assert.equal(
+      healthRes.headers.get('access-control-allow-methods'),
+      'GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS'
+    );
+    assert.equal(
+      healthRes.headers.get('access-control-allow-headers'),
+      'Content-Type, Authorization'
+    );
+
+    const optRes = await fetch(`${httpBase}/healthz`, {
+      method: 'OPTIONS',
+      headers: { Origin: origin },
+    });
+    assert.equal(optRes.status, 204, `Expected OPTIONS /healthz 204 for ${origin}`);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), origin);
+
+    const wsRes = await probeWsOrigin(base, origin);
+    assert.equal(wsRes.ok, true, `Expected WS /ws upgrade success for ${origin}, got status=${wsRes.status}`);
+  }
+
+  const spoofedOrigins = [
+    'https://itch.zone.evil.com',
+    'https://evil-itch.zone.attacker.com',
+    'https://evilitch.zone',
+    'https://itch.zone',
+    'http://foo.itch.zone',
+    'https://foo.itchXzone',
+    'https://taptap.cn.attacker.org',
+    'http://games.crazygames.com',
+    'https://evil.example.com',
+    'https://play.wzdong.xyz.evil.com',
+    'http://play.wzdong.xyz',
+    'https://localhost.evil.com',
+    'https://-bad.itch.zone',
+    'https://foo..itch.zone',
+    'null',
+  ];
+
+  for (const badOrigin of spoofedOrigins) {
+    for (const path of ['/healthz', '/api/rooms', '/ws']) {
+      const res = await fetch(`${httpBase}${path}`, { headers: { Origin: badOrigin } });
+      assert.equal(res.status, 403, `Expected HTTP 403 on ${path} for spoofed origin ${badOrigin}`);
+      assert.equal(res.headers.get('access-control-allow-origin'), null);
+      assert.match(res.headers.get('vary') || '', /Origin/i);
+    }
+
+    const optRes = await fetch(`${httpBase}/healthz`, {
+      method: 'OPTIONS',
+      headers: { Origin: badOrigin },
+    });
+    assert.equal(optRes.status, 403, `Expected OPTIONS 403 for spoofed origin ${badOrigin}`);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), null);
+
+    const wsRes = await probeWsOrigin(base, badOrigin);
+    assert.equal(wsRes.ok, false, `Expected WS rejection for spoofed origin ${badOrigin}`);
+    assert.equal(wsRes.status, 403, `Expected WS HTTP 403 for spoofed origin ${badOrigin}`);
+  }
+});
+
+test('custom ALLOWED_ORIGINS env (exact + safe wildcards, unsafe wildcards ignored) and HUB_REGION/HUB_NODE /healthz fields', async (t) => {
+  const customServer = spawn(process.execPath, ['server.mjs'], {
+    cwd,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: {
+      ...process.env,
+      PORT: '0',
+      HOST: '127.0.0.1',
+      TLS_CERT: '',
+      TLS_KEY: '',
+      ACCOUNT_STORE_PATH: ':memory:',
+      HUB_REGION: 'cn-north',
+      HUB_NODE: 'aliyun-beijing',
+      ALLOWED_ORIGINS: [
+        'https://partner.example.org/',
+        'https://*.custom-arcade.example',
+        'https://*.staging.example.net:8443',
+        // Unsafe wildcard patterns that MUST be ignored
+        '*',
+        'https://*',
+        'https://*.com',
+        'https://*evil.org',
+      ].join(', '),
+    },
+  });
+  t.after(async () => {
+    if (customServer.exitCode === null) {
+      const stopped = once(customServer, 'exit');
+      customServer.kill();
+      await stopped;
+    }
+  });
+
+  const [line] = await once(customServer.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+  const customPort = line.toString().match(/127\.0\.0\.1:(\d+)/)?.[1];
+  assert.ok(customPort);
+  const customHttp = `http://127.0.0.1:${customPort}`;
+  const customWs = `ws://127.0.0.1:${customPort}/ws`;
+
+  // Verify HUB_REGION & HUB_NODE in /healthz and /api/rooms
+  const healthRes = await fetch(`${customHttp}/healthz`);
+  assert.equal(healthRes.status, 200);
+  const healthData = await healthRes.json();
+  assert.equal(healthData.ok, true);
+  assert.equal(healthData.service, 'sky-room-hub');
+  assert.equal(healthData.region, 'cn-north');
+  assert.equal(healthData.node, 'aliyun-beijing');
+  assert.deepEqual(healthData.protocols, [1, 2]);
+
+  const roomsRes = await fetch(`${customHttp}/api/rooms`);
+  assert.equal(roomsRes.status, 200);
+  assert.equal((await roomsRes.json()).region, 'cn-north');
+
+  // Custom exact + custom wildcards + built-in defaults all succeed on /healthz and /ws
+  for (const okOrigin of [
+    'https://partner.example.org',
+    'https://play.custom-arcade.example',
+    'https://v2.eu.custom-arcade.example',
+    'https://qa.staging.example.net:8443',
+    'https://play.wzdong.xyz',
+    'https://html-classic.itch.zone',
+    'https://h5.taptap.cn',
+  ]) {
+    const res = await fetch(`${customHttp}/healthz`, { headers: { Origin: okOrigin } });
+    assert.equal(res.status, 200, `Expected /healthz 200 for ${okOrigin}`);
+    assert.equal(res.headers.get('access-control-allow-origin'), okOrigin);
+    const wsRes = await probeWsOrigin(customWs, okOrigin);
+    assert.equal(wsRes.ok, true, `Expected WS upgrade success for ${okOrigin}`);
+  }
+
+  // Spoofed variants & targets of ignored unsafe wildcards are strictly 403
+  for (const badOrigin of [
+    'https://custom-arcade.example.evil.com',
+    'https://evil-custom-arcade.example',
+    'http://play.custom-arcade.example',
+    'https://qa.staging.example.net',
+    'https://evil.com',
+    'https://anything.com',
+    'https://xevil.org',
+  ]) {
+    const res = await fetch(`${customHttp}/healthz`, { headers: { Origin: badOrigin } });
+    assert.equal(res.status, 403, `Expected /healthz 403 for ${badOrigin}`);
+    assert.equal(res.headers.get('access-control-allow-origin'), null);
+    const wsRes = await probeWsOrigin(customWs, badOrigin);
+    assert.equal(wsRes.ok, false, `Expected WS reject for ${badOrigin}`);
+    assert.equal(wsRes.status, 403, `Expected WS 403 for ${badOrigin}`);
+  }
 });

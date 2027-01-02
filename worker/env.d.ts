@@ -3,6 +3,7 @@ declare global {
     ACCOUNTS: DurableObjectNamespace<import('./auth').AccountDO>;
     JWT_SECRET?: string;
     REVIEWER_PASSWORD?: string;
+    ALLOWED_ORIGINS?: string;
   }
 }
 

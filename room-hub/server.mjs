@@ -9,6 +9,8 @@ import route from './route.json' with { type: 'json' };
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
+const HUB_REGION = (process.env.HUB_REGION || '').trim() || 'cn';
+const HUB_NODE = (process.env.HUB_NODE || '').trim() || undefined;
 const TLS_CERT = process.env.TLS_CERT || '';
 const TLS_KEY = process.env.TLS_KEY || '';
 const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
@@ -16,17 +18,36 @@ const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
   .map((s) => s.trim())
   .filter(Boolean);
 
-const ALLOWED_ORIGINS = new Set([
+const DEFAULT_ALLOWED_ORIGINS = [
+  // Official web
   'https://play.wzdong.xyz',
+  // Steam & Android native containers
+  'app://skychain',
   'https://app.skychain.local',
   'http://app.skychain.local',
-  'https://localhost',
   'capacitor://localhost',
-  'app://skychain',
-  ...EXTRA_ORIGINS,
-]);
+  'https://localhost',
+  // itch.io
+  'https://*.itch.zone',
+  'https://*.itch.io',
+  'https://*.ssl.hwcdn.net',
+  // CrazyGames
+  'https://*.crazygames.com',
+  'https://*.1001juegos.com',
+  // Discord Activities
+  'https://*.discordsays.com',
+  // TapTap CN H5 containers
+  'https://*.taptap.cn',
+  'https://*.taptap.com',
+  'https://*.taptap.io',
+  'https://*.tapimg.com',
+  'https://*.taptapdada.com',
+  'https://*.xindong.com',
+];
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
-const DISCORD_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)+discordsays\.com$/i;
+const WILDCARD_ORIGIN_PATTERN_RE =
+  /^(https?):\/\/\*\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(:\d{1,5})?$/i;
+const MAX_ORIGIN_LENGTH = 512;
 const MAX_TOKEN_BODY_BYTES = 16 * 1024;
 const MAX_DISCORD_CODE_LENGTH = 512;
 
@@ -36,12 +57,56 @@ const ROOM_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 const HEARTBEAT_MS = 5000;
 const MAX_MISSED_PONGS = 2;
 
-function isAllowedOrigin(origin) {
-  if (!origin) return true; // Non-browser probes / curl / CLI smoke tests
-  if (ALLOWED_ORIGINS.has(origin)) return true;
-  if (DISCORD_ORIGIN_RE.test(origin)) return true;
-  return LOCAL_ORIGIN_RE.test(origin);
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+function compileOriginWildcard(pattern) {
+  const match = WILDCARD_ORIGIN_PATTERN_RE.exec(pattern);
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  const suffix = match[2].toLowerCase();
+  const port = match[3] || '';
+  return new RegExp(
+    `^${escapeRegExp(scheme)}:\\/\\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+${escapeRegExp(suffix)}${escapeRegExp(port)}$`,
+    'i'
+  );
+}
+
+function buildOriginMatcher(entries) {
+  const exact = new Set();
+  const wildcardSources = new Set();
+  const wildcards = [];
+
+  for (const raw of entries) {
+    if (typeof raw !== 'string') continue;
+    const entry = raw.trim().replace(/\/+$/, '');
+    if (!entry || entry.length > MAX_ORIGIN_LENGTH) continue;
+    if (entry.includes('*')) {
+      const normalized = entry.toLowerCase();
+      if (wildcardSources.has(normalized)) continue;
+      const re = compileOriginWildcard(normalized);
+      if (re) {
+        wildcardSources.add(normalized);
+        wildcards.push(re);
+      }
+    } else {
+      exact.add(entry.toLowerCase());
+    }
+  }
+
+  return function matchOrigin(origin) {
+    if (!origin) return true; // Non-browser probes / curl / CLI smoke tests
+    if (typeof origin !== 'string' || origin.length > MAX_ORIGIN_LENGTH) return false;
+    if (exact.has(origin.toLowerCase())) return true;
+    for (const re of wildcards) {
+      if (re.test(origin)) return true;
+    }
+    return LOCAL_ORIGIN_RE.test(origin);
+  };
+}
+
+const isAllowedOrigin = buildOriginMatcher([...DEFAULT_ALLOWED_ORIGINS, ...EXTRA_ORIGINS]);
 
 function stripProxyPrefix(pathname) {
   if (pathname === '/.proxy' || pathname === '/.proxy/') return '/';
@@ -225,13 +290,13 @@ async function handleDiscordTokenHttp(req, res) {
 
 function applyCors(req, res) {
   const origin = req.headers.origin;
+  res.setHeader('Vary', 'Origin');
   if (origin && isAllowedOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
   } else if (!origin) {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
@@ -274,6 +339,7 @@ function rejectUpgrade(socket, statusLine, body) {
   socket.end(
     `HTTP/1.1 ${statusLine}\r\n` +
     'Content-Type: application/json; charset=utf-8\r\n' +
+    'Vary: Origin\r\n' +
     `Content-Length: ${payload.length}\r\n` +
     'Connection: close\r\n' +
     '\r\n' +
@@ -311,6 +377,11 @@ server.on('request', (req, res) => {
 
   if (url.pathname === '/healthz' || url.pathname === '/health') {
     applyCors(req, res);
+    if (!isAllowedOrigin(req.headers.origin)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'origin_forbidden', message: 'Origin not allowed' }));
+      return;
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -324,7 +395,8 @@ server.on('request', (req, res) => {
     const body = JSON.stringify({
       ok: true,
       service: 'sky-room-hub',
-      region: 'cn',
+      region: HUB_REGION,
+      ...(HUB_NODE ? { node: HUB_NODE } : {}),
       rooms: rooms.size + sessions.size,
       connections: totalConnections() + sessions.onlineCount,
       protocols: [1, 2],
@@ -343,14 +415,14 @@ server.on('request', (req, res) => {
 
   if (url.pathname.startsWith('/api/')) {
     applyCors(req, res);
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
     if (!isAllowedOrigin(req.headers.origin)) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'origin_forbidden', message: 'Origin not allowed' }));
+      return;
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
       return;
     }
     if (url.pathname === '/api/discord/token') {
@@ -361,7 +433,7 @@ server.on('request', (req, res) => {
       const modeFilter = url.searchParams.get('mode') || 'any';
       const includePassword = url.searchParams.get('includePassword') !== '0';
       const body = JSON.stringify({
-        region: 'cn',
+        region: HUB_REGION,
         rooms: sessions.listPublicRooms(modeFilter, includePassword),
       });
       res.writeHead(200, {
@@ -376,6 +448,17 @@ server.on('request', (req, res) => {
   }
 
   if (url.pathname === '/ws' || url.pathname === '/ws/') {
+    applyCors(req, res);
+    if (!isAllowedOrigin(req.headers.origin)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'origin_forbidden', message: 'Origin not allowed' }));
+      return;
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     res.writeHead(426, {
       'Content-Type': 'text/plain; charset=utf-8',
       Upgrade: 'websocket',

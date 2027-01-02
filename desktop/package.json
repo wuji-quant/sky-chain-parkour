@@ -1,0 +1,73 @@
+{
+  "name": "sky-chain-parkour-desktop",
+  "productName": "Sky Chain Parkour",
+  "version": "1.0.0",
+  "description": "Sky Chain Parkour (云链浮迹) — Steam Desktop Edition",
+  "author": "wzdong",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "verify:offline": "electron . --verify-offline-assets",
+    "pack:win-dir": "electron-builder --win dir --x64",
+    "pack:win-portable": "electron-builder --win portable --x64",
+    "pack:win-all": "electron-builder --win dir portable --x64"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.7.5",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "xyz.wzdong.skychainparkour",
+    "productName": "Sky Chain Parkour",
+    "copyright": "Copyright © 2026 wzdong",
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "steamBridgeMain.cjs",
+      "icons/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist",
+        "to": "web-dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "icons",
+        "to": "icons",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "steam_appid.txt.example",
+        "to": "steam_appid.txt.example"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icons/icon.ico",
+      "executableName": "Sky Chain Parkour"
+    },
+    "portable": {
+      "artifactName": "SkyChainParkour-${version}-win-x64-portable.exe"
+    }
+  }
+}

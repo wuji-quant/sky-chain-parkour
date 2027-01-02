@@ -1,5 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import routeData from '../room-hub/route.json';
+import { AccountDO } from './auth';
+import { checkProfanity, sanitizeRoomName, sanitizeText } from './moderation';
+
+export { AccountDO };
 
 const MAX_ROOM_PLAYERS = 4;
 const MAX_MESSAGE_BYTES = 8192;
@@ -14,7 +18,14 @@ const CHASE_DEFAULT_DURATION_MS = 180_000;
 const DIRECTORY_TTL_MS = 2 * 60 * 60 * 1000;
 const ROOM_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 const V2_ROOM_ID_RE = /^[a-z0-9]{1,32}$/i;
-const ALLOWED_ORIGINS = new Set(['https://play.wzdong.xyz']);
+const ALLOWED_ORIGINS = new Set([
+  'https://play.wzdong.xyz',
+  'https://app.skychain.local',
+  'http://app.skychain.local',
+  'https://localhost',
+  'capacitor://localhost',
+  'app://skychain',
+]);
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
 
 const CF_PREFIX = 'c'; // Distinct namespace: Cloudflare fallback rooms always start with 'c'
@@ -48,15 +59,22 @@ interface IncomingClientMessage {
   mode?: unknown;
   chaseLeadMeters?: unknown;
   chaseDurationMs?: unknown;
+  roomName?: unknown;
+  password?: unknown;
   slot?: unknown;
 }
 
 interface PublicRoomEntry {
   roomId: string;
+  roomName: string;
   hostName: string;
   count: number;
+  maxPlayers: number;
   casual: boolean;
-  mode?: 'coop' | 'chase';
+  mode: 'coop' | 'chase';
+  region: 'cf';
+  hasPassword: boolean;
+  chaseLeadMeters: 20 | 30 | 40;
   updatedAt: number;
 }
 
@@ -128,9 +146,54 @@ function corsHeaders(origin: string | null): Headers {
   } else if (!origin) {
     headers.set('Access-Control-Allow-Origin', '*');
   }
-  headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-  headers.set('Access-Control-Allow-Headers', 'Content-Type');
+  headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+  headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   return headers;
+}
+
+function withCors(response: Response, origin: string | null): Response {
+  const headers = new Headers(response.headers);
+  const cors = corsHeaders(origin);
+  cors.forEach((value, key) => headers.set(key, value));
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function hashRoomPassword(raw: string): Promise<string | null> {
+  const clean = raw.trim().slice(0, 32);
+  if (!clean) return null;
+  const saltBytes = new Uint8Array(8);
+  crypto.getRandomValues(saltBytes);
+  let salt = '';
+  for (let i = 0; i < saltBytes.length; i++) salt += saltBytes[i].toString(16).padStart(2, '0');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${clean}`));
+  const arr = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < arr.length; i++) hex += arr[i].toString(16).padStart(2, '0');
+  return `${salt}:${hex}`;
+}
+
+async function verifyRoomPassword(raw: string | null, stored: string | null): Promise<boolean> {
+  if (!stored) return true;
+  if (!raw) return false;
+  const idx = stored.indexOf(':');
+  if (idx <= 0) return false;
+  const salt = stored.slice(0, idx);
+  const expected = stored.slice(idx + 1);
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${salt}:${raw.trim().slice(0, 32)}`)
+  );
+  const arr = new Uint8Array(digest);
+  let actual = '';
+  for (let i = 0; i < arr.length; i++) actual += arr[i].toString(16).padStart(2, '0');
+  if (actual.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actual.length; i++) diff |= actual.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
 }
 
 function sanitizeRoomId(raw: string | null): string | null {
@@ -156,12 +219,7 @@ function randomToken(): string {
 }
 
 function playerName(raw: string | null, slot: number): string {
-  const text = (raw || '')
-    .normalize('NFC')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim();
-  return Array.from(text).slice(0, 16).join('') || '旅人' + (slot + 1);
+  return sanitizeText(raw, 16) || '旅人' + (slot + 1);
 }
 
 function bounded(value: unknown, min: number, max: number): value is number {
@@ -372,22 +430,39 @@ export class DirectoryDO extends DurableObject<Env> {
     }
   }
 
+  private serializeRooms(modeFilter?: string | null, includePassword = true) {
+    this.prune();
+    const list: Array<Omit<PublicRoomEntry, 'updatedAt'>> = [];
+    for (const e of this.entries.values()) {
+      if (modeFilter === 'coop' && e.mode !== 'coop') continue;
+      if (modeFilter === 'chase' && e.mode !== 'chase') continue;
+      if (!includePassword && e.hasPassword) continue;
+      list.push({
+        roomId: e.roomId,
+        roomName: e.roomName,
+        hostName: e.hostName,
+        count: e.count,
+        maxPlayers: e.maxPlayers,
+        casual: e.casual,
+        mode: e.mode,
+        region: 'cf',
+        hasPassword: e.hasPassword,
+        chaseLeadMeters: e.chaseLeadMeters,
+      });
+    }
+    return list;
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
-      this.prune();
+      const modeFilter = url.searchParams.get('mode');
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
       server.accept();
-      const rooms = [...this.entries.values()].map(({ roomId, hostName, count, casual, mode }) => ({
-        roomId,
-        hostName,
-        count,
-        casual,
-        ...(mode === 'chase' ? { mode: 'chase' as const } : {}),
-      }));
+      const rooms = this.serializeRooms(modeFilter, true);
       sendJson(server, { type: 'list', rooms });
       try {
         server.close(1000, 'Listed');
@@ -397,20 +472,54 @@ export class DirectoryDO extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    if (url.pathname === '/list' && request.method === 'GET') {
+      const modeFilter = url.searchParams.get('mode');
+      const includePassword = url.searchParams.get('includePassword') !== '0';
+      return Response.json(
+        { region: 'cf', rooms: this.serializeRooms(modeFilter, includePassword) },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (url.pathname === '/quickmatch-pick' && request.method === 'GET') {
+      this.prune();
+      const modeFilter = url.searchParams.get('mode') || 'any';
+      const candidates = [...this.entries.values()]
+        .filter((e) => {
+          if (e.hasPassword) return false;
+          if (e.count >= e.maxPlayers) return false;
+          if (modeFilter === 'coop' && e.mode !== 'coop') return false;
+          if (modeFilter === 'chase' && e.mode !== 'chase') return false;
+          return true;
+        })
+        .sort((a, b) => b.count - a.count || b.updatedAt - a.updatedAt)
+        .map((e) => e.roomId);
+      return Response.json({ candidates });
+    }
+
     if (url.pathname === '/upsert' && request.method === 'POST') {
       const body = (await request.json()) as {
         roomId: string;
+        roomName?: string;
         hostName: string;
         count: number;
+        maxPlayers?: number;
         casual: boolean;
         mode?: 'coop' | 'chase';
+        hasPassword?: boolean;
+        chaseLeadMeters?: 20 | 30 | 40;
       };
       this.entries.set(body.roomId, {
         roomId: body.roomId,
+        roomName: body.roomName || `${body.hostName}的房间`,
         hostName: body.hostName,
         count: body.count,
+        maxPlayers: body.maxPlayers ?? MAX_ROOM_PLAYERS,
         casual: body.casual,
-        mode: body.mode,
+        mode: body.mode === 'chase' ? 'chase' : 'coop',
+        region: 'cf',
+        hasPassword: Boolean(body.hasPassword),
+        chaseLeadMeters: normalizeChaseLead(body.chaseLeadMeters),
         updatedAt: Date.now(),
       });
       return new Response('ok');
@@ -443,6 +552,8 @@ export class RoomDO extends DurableObject<Env> {
   private v2Phase: 'lobby' | 'loading' | 'playing' | 'finished' = 'lobby';
   private v2Casual = true;
   private v2Public = false;
+  private v2RoomName = '';
+  private v2PasswordHash: string | null = null;
   private v2ChaseLeadMeters: 20 | 30 | 40 = CHASE_DEFAULT_LEAD;
   private v2ChaseHeadStartMs = CHASE_DEFAULT_HEAD_START_MS;
   private v2ChaseDurationMs = CHASE_DEFAULT_DURATION_MS;
@@ -514,10 +625,14 @@ export class RoomDO extends DurableObject<Env> {
           method: 'POST',
           body: JSON.stringify({
             roomId,
+            roomName: this.v2RoomName || `${this.v2Host!.name}的房间`,
             hostName: this.v2Host!.name,
             count: this.v2Members.length,
+            maxPlayers: MAX_ROOM_PLAYERS,
             casual: this.v2Casual,
             mode: this.v2Mode,
+            hasPassword: Boolean(this.v2PasswordHash),
+            chaseLeadMeters: this.v2ChaseLeadMeters,
           }),
         })
       : dir.fetch('https://dir/delete', {
@@ -571,6 +686,8 @@ export class RoomDO extends DurableObject<Env> {
     const session = {
       type: 'session',
       roomId: this.v2Id,
+      roomName: this.v2RoomName || `${this.v2Host.name}的房间`,
+      hasPassword: Boolean(this.v2PasswordHash),
       hostSlot: this.v2Host.slot,
       mode: this.v2Mode,
       runnerSlot,
@@ -691,6 +808,8 @@ export class RoomDO extends DurableObject<Env> {
       this.v2Id = null;
       this.v2Host = null;
       this.v2Runner = null;
+      this.v2RoomName = '';
+      this.v2PasswordHash = null;
       if (oldId) {
         this.ctx.waitUntil(
           this.env.DIRECTORY.getByName('global')
@@ -798,10 +917,20 @@ export class RoomDO extends DurableObject<Env> {
           (msg.public !== undefined && typeof msg.public !== 'boolean') ||
           (msg.casual !== undefined && typeof msg.casual !== 'boolean') ||
           (msg.mode !== undefined && msg.mode !== 'coop' && msg.mode !== 'chase') ||
-          (msg.chaseLeadMeters !== undefined && ![20, 30, 40].includes(Number(msg.chaseLeadMeters)))
+          (msg.chaseLeadMeters !== undefined && ![20, 30, 40].includes(Number(msg.chaseLeadMeters))) ||
+          (msg.roomName !== undefined && typeof msg.roomName !== 'string') ||
+          (msg.password !== undefined && typeof msg.password !== 'string')
         ) {
           this.v2Error(ws, '房间设置无效。', undefined, 'invalid_settings');
           return;
+        }
+        if (typeof msg.roomName === 'string') {
+          const nameCheck = sanitizeRoomName(msg.roomName);
+          if (!nameCheck.ok) {
+            this.v2Error(ws, nameCheck.reason || '房间名称包含敏感词。', undefined, 'profanity_rejected');
+            return;
+          }
+          this.v2RoomName = nameCheck.value;
         }
         if (msg.public !== undefined) this.v2Public = msg.public;
         {
@@ -828,6 +957,16 @@ export class RoomDO extends DurableObject<Env> {
           if (rulesChanged) {
             for (const m of this.v2Members) m.ready = m === this.v2Host;
           }
+        }
+        if (typeof msg.password === 'string') {
+          const rawPw = msg.password;
+          this.ctx.waitUntil(
+            hashRoomPassword(rawPw).then((hashed) => {
+              this.v2PasswordHash = hashed;
+              this.v2Publish();
+            })
+          );
+          return;
         }
         break;
       case 'assignRole': {
@@ -1120,14 +1259,25 @@ export class RoomDO extends DurableObject<Env> {
     this.v2Publish();
   }
 
-  private handleV2Fetch(url: URL): Response {
+  private async handleV2Fetch(url: URL): Promise<Response> {
     const action = url.searchParams.get('action');
     const roomId = url.searchParams.get('room')?.trim().toLowerCase() ?? '';
+    const quickmatchTry = url.searchParams.get('quickmatchTry') === '1';
 
     if (action === 'create') {
       if (this.v2Id !== null && this.v2Members.length > 0) {
         return new Response('room_exists', { status: 409 });
       }
+      const rawName = url.searchParams.get('name');
+      if (rawName && !checkProfanity(rawName).ok) {
+        return rejectWsUpgrade(4000, 'profanity_rejected', '昵称包含敏感词，请修改后重试。');
+      }
+      const roomNameCheck = sanitizeRoomName(url.searchParams.get('roomName'));
+      if (!roomNameCheck.ok) {
+        return rejectWsUpgrade(4000, 'profanity_rejected', roomNameCheck.reason || '房间名称包含敏感词。');
+      }
+      const passwordHash = await hashRoomPassword(url.searchParams.get('password') ?? '');
+
       this.v2Id = roomId;
       this.v2Members = [];
       this.v2Host = null;
@@ -1135,6 +1285,8 @@ export class RoomDO extends DurableObject<Env> {
       this.v2Mode = normalizeMode(url.searchParams.get('mode'));
       this.v2Casual = url.searchParams.get('casual') !== '0';
       this.v2Public = url.searchParams.get('public') === '1';
+      this.v2RoomName = roomNameCheck.value;
+      this.v2PasswordHash = passwordHash;
       this.v2ChaseLeadMeters = normalizeChaseLead(url.searchParams.get('chaseLead'));
       this.v2ChaseHeadStartMs = normalizeChaseHeadStartMs(url.searchParams.get('chaseHeadStartMs'));
       this.v2ChaseDurationMs = normalizeChaseDurationMs(url.searchParams.get('chaseDurationMs'));
@@ -1151,7 +1303,7 @@ export class RoomDO extends DurableObject<Env> {
       const member: V2Member = {
         ws: null,
         slot: 0,
-        name: playerName(url.searchParams.get('name'), 0),
+        name: playerName(rawName, 0),
         token: randomToken(),
         ready: true,
         loaded: false,
@@ -1172,6 +1324,7 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     if (!this.v2Id || this.v2Members.length === 0) {
+      if (quickmatchTry) return new Response('unavailable', { status: 409 });
       return rejectWsUpgrade(4000, 'room_not_found', '房间不存在或已解散，请检查房间号。');
     }
 
@@ -1206,6 +1359,15 @@ export class RoomDO extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    const rawName = url.searchParams.get('name');
+    if (rawName && !checkProfanity(rawName).ok) {
+      return rejectWsUpgrade(4000, 'profanity_rejected', '昵称包含敏感词，请修改后重试。');
+    }
+
+    if (quickmatchTry && (!this.v2Public || Boolean(this.v2PasswordHash) || !this.v2Joinable)) {
+      return new Response('unavailable', { status: 409 });
+    }
+
     if (this.v2Phase !== 'lobby') {
       return rejectWsUpgrade(4000, 'room_started', '游戏已开始，请等待队伍回到大厅。');
     }
@@ -1214,6 +1376,15 @@ export class RoomDO extends DurableObject<Env> {
     }
     if (!this.v2Joinable) {
       return rejectWsUpgrade(4000, 'host_reconnecting', '房主正在重连，请稍后再试。');
+    }
+    if (this.v2PasswordHash) {
+      const provided = url.searchParams.get('password');
+      if (!provided) {
+        return rejectWsUpgrade(4001, 'password_required', '该房间需要密码才能加入。');
+      }
+      if (!(await verifyRoomPassword(provided, this.v2PasswordHash))) {
+        return rejectWsUpgrade(4001, 'wrong_password', '房间密码错误，请重试。');
+      }
     }
 
     const pair = new WebSocketPair();
@@ -1226,7 +1397,7 @@ export class RoomDO extends DurableObject<Env> {
     const member: V2Member = {
       ws: null,
       slot,
-      name: playerName(url.searchParams.get('name'), slot),
+      name: playerName(rawName, slot),
       token: randomToken(),
       ready: false,
       loaded: false,
@@ -1274,7 +1445,7 @@ export class RoomDO extends DurableObject<Env> {
 
     const url = new URL(request.url);
     if (url.searchParams.get('v') === '2') {
-      return this.handleV2Fetch(url);
+      return await this.handleV2Fetch(url);
     }
 
     const roomId = sanitizeRoomId(url.searchParams.get('room')) ?? 'default';
@@ -1445,6 +1616,30 @@ export default {
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
     }
 
+    if (url.pathname.startsWith('/api/')) {
+      const headers = corsHeaders(origin);
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers });
+      }
+      if (!isAllowedOrigin(origin)) {
+        return Response.json(
+          { error: 'origin_forbidden', message: 'Origin not allowed' },
+          { status: 403, headers }
+        );
+      }
+      if (url.pathname === '/api/rooms' && request.method === 'GET') {
+        const dirUrl = new URL('https://dir/list');
+        const mode = url.searchParams.get('mode');
+        const includePassword = url.searchParams.get('includePassword');
+        if (mode) dirUrl.searchParams.set('mode', mode);
+        if (includePassword) dirUrl.searchParams.set('includePassword', includePassword);
+        const resp = await env.DIRECTORY.getByName('global').fetch(dirUrl.toString());
+        return withCors(resp, origin);
+      }
+      const accountResp = await env.ACCOUNTS.getByName('global').fetch(request);
+      return withCors(accountResp, origin);
+    }
+
     if (url.pathname === '/ws' || url.pathname === '/ws/') {
       if (!isAllowedOrigin(origin)) {
         return Response.json(
@@ -1464,6 +1659,45 @@ export default {
         const action = url.searchParams.get('action');
         if (action === 'list') {
           return env.DIRECTORY.getByName('global').fetch(request);
+        }
+        if (action === 'quickmatch') {
+          const rawName = url.searchParams.get('name');
+          if (rawName && !checkProfanity(rawName).ok) {
+            return rejectWsUpgrade(4000, 'profanity_rejected', '昵称包含敏感词，请修改后重试。');
+          }
+          const rawRoomName = url.searchParams.get('roomName');
+          if (rawRoomName && !sanitizeRoomName(rawRoomName).ok) {
+            return rejectWsUpgrade(4000, 'profanity_rejected', '房间名称包含敏感词，请修改后重试。');
+          }
+          const modePref = url.searchParams.get('mode') || 'any';
+          const dir = env.DIRECTORY.getByName('global');
+          const pickResp = await dir.fetch(
+            `https://dir/quickmatch-pick?mode=${encodeURIComponent(modePref)}`
+          );
+          const { candidates = [] } = (await pickResp.json()) as { candidates?: string[] };
+          for (const candidateId of candidates) {
+            const joinUrl = new URL(request.url);
+            joinUrl.searchParams.set('action', 'join');
+            joinUrl.searchParams.set('room', candidateId);
+            joinUrl.searchParams.set('quickmatchTry', '1');
+            const stub = env.ROOMS.getByName(`v2:${candidateId}`);
+            const resp = await stub.fetch(new Request(joinUrl.toString(), request));
+            if (resp.status !== 409) return resp;
+          }
+          // No open matching public room found -> auto-create a public room and make caller host
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const roomId = generateCfRoomId();
+            const createUrl = new URL(request.url);
+            createUrl.searchParams.set('action', 'create');
+            createUrl.searchParams.set('room', roomId);
+            createUrl.searchParams.set('public', '1');
+            createUrl.searchParams.set('mode', modePref === 'chase' ? 'chase' : 'coop');
+            createUrl.searchParams.delete('password');
+            const stub = env.ROOMS.getByName(`v2:${roomId}`);
+            const resp = await stub.fetch(new Request(createUrl.toString(), request));
+            if (resp.status !== 409) return resp;
+          }
+          return rejectWsUpgrade(4000, 'create_failed', '无法分配空闲房间号，请重试。');
         }
         if (action === 'create') {
           for (let attempt = 0; attempt < 5; attempt++) {

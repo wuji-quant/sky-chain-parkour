@@ -1,23 +1,66 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { runtimeRef, useGameStore } from '../store/gameStore';
+import { runtimeRef, useGameStore, type FpsCap } from '../store/gameStore';
 
 /**
- * Zero-GC WebGL Performance Sampler & Startup Shader Precompiler:
+ * Exposes live Render Scale for Canvas DPR & external consumers.
+ */
+export function useRenderScale(): number {
+  return useGameStore((s) => s.renderScale);
+}
+
+/**
+ * Exposes active FPS cap (`30 | 60 | 120 | 0`, where 0 = uncapped).
+ */
+export function useFpsCap(): FpsCap {
+  return useGameStore((s) => s.fpsCap);
+}
+
+/**
+ * Zero-GC WebGL Performance Sampler, Live DPR Sync, Optional Demand Frame Pacer & Shader Precompiler:
  * 1. Pre-compiles active scene shaders (`gl.compile(scene, camera)`) right after initial mount
  *    so the Loading Screen fades out into a silky hitch-free first frame!
- * 2. Disables `gl.info.autoReset` and calls `gl.info.reset()` once per frame BEFORE render passes
- *    so `runtimeRef.perf.drawCalls` and `triangles` report the TRUE cumulative totals across
- *    Shadow + Main Scene + EffectComposer passes on ALL quality tiers (Low / High / Ultra)!
+ * 2. Syncs `renderScale` live onto R3F's renderer DPR via `setDpr()` so slider changes apply immediately.
+ * 3. When Canvas runs with `frameloop="demand"` (for `fpsCap > 0`), drives `invalidate()` smoothly
+ *    at the exact target cadence (`30 / 60 / 120 FPS`).
+ * 4. Disables `gl.info.autoReset` and resets once per frame so `runtimeRef.perf.drawCalls` and
+ *    `triangles` report TRUE cumulative totals across Shadow + Main + EffectComposer passes!
  */
 export function PerformanceMonitor() {
-  const { gl, scene, camera } = useThree();
+  const { gl, scene, camera, setDpr, invalidate, frameloop } = useThree();
+  const renderScale = useGameStore((s) => s.renderScale);
+  const fpsCap = useGameStore((s) => s.fpsCap);
   const warmedRef = useRef(false);
   const frameCountRef = useRef(0);
   const accumTimeRef = useRef(0);
   const smoothFpsRef = useRef(60);
   const lastCallsRef = useRef(0);
   const lastTrisRef = useRef(0);
+
+  // Sync live render scale to R3F DPR
+  useEffect(() => {
+    setDpr(renderScale);
+  }, [renderScale, setDpr]);
+
+  // Smooth frame pacer whenever Canvas opts into frameloop="demand" with fpsCap > 0
+  useEffect(() => {
+    if (frameloop !== 'demand') return;
+    let rafId = 0;
+    let lastRenderAt = performance.now();
+    const minIntervalMs = fpsCap > 0 ? 1000 / fpsCap : 0;
+
+    const tick = (now: number) => {
+      if (minIntervalMs <= 0 || now - lastRenderAt >= minIntervalMs - 0.75) {
+        lastRenderAt = now;
+        invalidate();
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    invalidate();
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [frameloop, fpsCap, invalidate]);
 
   // Manage gl.info.autoReset cleanly so EffectComposer passes don't wipe draw-call telemetry
   useEffect(() => {

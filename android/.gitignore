@@ -1,0 +1,19 @@
+# Signing secrets — NEVER commit keystores or signing credentials!
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pepk
+
+# Local machine SDK path & Gradle build outputs
+local.properties
+.gradle/
+build/
+app/build/
+.cxx/
+captures/
+.idea/
+*.iml
+
+# Generated web bundle synced from repo root dist/
+app/src/main/assets/public/

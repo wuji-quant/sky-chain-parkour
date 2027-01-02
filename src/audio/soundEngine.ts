@@ -21,6 +21,8 @@ class ProceduralSoundEngine {
   private unlocked = false;
   private lastChainSoundTime = 0;
   private lastStepTime = 0;
+  private lastHeartbeatTime = 0;
+  private lastUiClickTime = 0;
 
   unlock(): void {
     if (this.unlocked && this.ctx) {
@@ -340,18 +342,147 @@ class ProceduralSoundEngine {
     const chord = [392.0, 523.25, 659.25, 783.99, 987.77, 1318.51]; // Warm Ghibli Cmaj9 arpeggio
     chord.forEach((freq, idx) => {
       if (!this.ctx || !this.masterGain) return;
-      const t = now + idx * 0.11;
+      const t = now + idx * 0.105;
+      const osc = this.ctx.createOscillator();
+      const shimmer = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const shimmerGain = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      shimmer.type = 'sine';
+      shimmer.frequency.setValueAtTime(freq * 2, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 1.85);
+
+      shimmerGain.gain.setValueAtTime(0.0001, t);
+      shimmerGain.gain.linearRampToValueAtTime(0.032, t + 0.06);
+      shimmerGain.gain.exponentialRampToValueAtTime(0.0005, t + 1.45);
+
+      osc.connect(gain);
+      shimmer.connect(shimmerGain);
+      gain.connect(this.masterGain);
+      shimmerGain.connect(this.masterGain);
+
+      osc.start(t);
+      shimmer.start(t);
+      osc.stop(t + 1.9);
+      shimmer.stop(t + 1.5);
+    });
+  }
+
+  playUiClick(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastUiClickTime < 0.035) return;
+    this.lastUiClickTime = now;
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(920, now + 0.038);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.065, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.046);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.05);
+  }
+
+  playCountdownTick(final = false): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (final) {
+      const notes = [880, 1318.51];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const start = now + idx * 0.055;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.11, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.36);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(start);
+        osc.stop(start + 0.38);
+      });
+      return;
+    }
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  playChaseHeartbeat(intensity: number): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(intensity) ? intensity : 0));
+    if (clamped < 0.08) return;
+
+    const now = this.ctx.currentTime;
+    const interval = 0.92 - clamped * 0.52; // 0.92s -> 0.40s as threat closes in
+    if (now - this.lastHeartbeatTime < interval) return;
+    this.lastHeartbeatTime = now;
+
+    const triggerBeat = (offset: number, peakGain: number, startHz: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + offset;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(38, t0 + 0.11);
+      gain.gain.setValueAtTime(0.0008, t0);
+      gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.14);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.15);
+    };
+
+    const strength = 0.055 + clamped * 0.125;
+    triggerBeat(0, strength, 72);
+    triggerBeat(0.135, strength * 0.72, 62);
+  }
+
+  playMatchFound(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = [659.25, 830.61, 987.77, 1318.51]; // E5 G#5 B5 E6 luminous chime
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + idx * 0.075;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t);
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.linearRampToValueAtTime(0.11, t + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t + 1.8);
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0008, t0);
+      gain.gain.linearRampToValueAtTime(0.095, t0 + 0.016);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.48);
       osc.connect(gain);
       gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 1.85);
+      osc.start(t0);
+      osc.stop(t0 + 0.5);
     });
   }
 }

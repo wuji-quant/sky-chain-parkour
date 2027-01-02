@@ -3,9 +3,21 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
 import { CHECKPOINT_LIST, LEVEL_STAGES } from '../level/levelData';
 import { AI_DIFFICULTY_PROFILES } from '../physics/chaserAI';
-import { QualityTier, runtimeRef, useGameStore } from '../store/gameStore';
+import {
+  normalizeQualityTier,
+  QUALITY_PRESETS,
+  runtimeRef,
+  useGameStore,
+  type FpsCap,
+  type QualityPreset,
+  type ShadowQuality,
+  type TouchControlsMode,
+} from '../store/gameStore';
 import { bgmEngine } from '../audio/bgmEngine';
 import { soundEngine } from '../audio/soundEngine';
+import { useActiveInputDevice } from '../input/inputState';
+import { detectTouchCapable } from '../input/touchState';
+import { useI18n, type TranslationKey } from '../i18n';
 
 function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -13,22 +25,53 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-const QUALITY_LABELS: Record<QualityTier, string> = {
-  low: '流畅',
-  high: '高清',
-  ultra: '极致',
+const QUALITY_LABEL_KEYS: Record<QualityPreset, TranslationKey> = {
+  battery: 'settings.tierBattery',
+  smooth: 'settings.tierSmooth',
+  high: 'settings.tierHigh',
+  ultra: 'settings.tierUltra',
 };
 
+const QUALITY_DESC_KEYS: Record<QualityPreset, TranslationKey> = {
+  battery: 'settings.tierBatteryDesc',
+  smooth: 'settings.tierSmoothDesc',
+  high: 'settings.tierHighDesc',
+  ultra: 'settings.tierUltraDesc',
+};
+
+const SHADOW_OPTIONS: readonly { value: ShadowQuality; key: TranslationKey }[] = [
+  { value: 'off', key: 'settings.shadowOff' },
+  { value: 'low', key: 'settings.shadowLow' },
+  { value: 'medium', key: 'settings.shadowMedium' },
+  { value: 'high', key: 'settings.shadowHigh' },
+];
+
+const FPS_CAP_OPTIONS: readonly FpsCap[] = [30, 60, 120, 0];
+
+const TOUCH_MODE_OPTIONS: readonly { value: TouchControlsMode; key: TranslationKey }[] = [
+  { value: 'auto', key: 'settings.touchAuto' },
+  { value: 'on', key: 'settings.touchOn' },
+  { value: 'off', key: 'settings.touchOff' },
+];
+
+const HINT_AUTO_FADE_MS = 5000;
+
 /**
- * Zero-Re-Render Production HUD:
- * - High-frequency numeric telemetry (altitude, timer, best record, progress bar, chain distance,
- *   chain tension gauge, and F3 perf metrics) writes straight to DOM refs at 10Hz from `runtimeRef`
- *   -> ZERO per-frame React re-renders during gameplay!
- * - Discrete state (zone, checkpoints, party size, menus, alerts, quality tier) subscribes cleanly to Zustand.
+ * Zero-Re-Render Production Commercial HUD:
+ * - High-frequency numeric telemetry writes directly to DOM refs at 10Hz from `runtimeRef`.
+ * - Lower-center viewport is 100% CLEAR & UNOBSTRUCTED so the airborne foot landing projection ring
+ *   remains razor-sharp even at full-jump apex!
+ * - Auto-fading bottom-right corner control hint pill (fades 5s after start, recalled via H / Help)
+ *   adapts glyphs live to KBM / Gamepad (Xbox & PlayStation) / Touch.
+ * - Full 4-language i18n (`zh-CN`, `zh-TW`, `en`, `ja`) + 4-Tier granular graphics settings.
  */
 export function HUD() {
+  const { locale, setLocale, t, locales, localeNames } = useI18n();
   const { session } = useSyncExternalStore(watchSession, getMenu);
+  const inputDevice = useActiveInputDevice();
   const [showWarpMenu, setShowWarpMenu] = useState(false);
+  const [hintsVisible, setHintsVisible] = useState(true);
+  const [isTouchCapable, setIsTouchCapable] = useState<boolean>(() => detectTouchCapable());
 
   // Discrete Zustand subscriptions ONLY (no rapid numbers!)
   const gameMode = useGameStore((s) => s.gameMode);
@@ -56,6 +99,13 @@ export function HUD() {
   const showHelp = useGameStore((s) => s.showHelp);
   const showPerfOverlay = useGameStore((s) => s.showPerfOverlay);
   const qualityTier = useGameStore((s) => s.qualityTier);
+  const renderScale = useGameStore((s) => s.renderScale);
+  const shadowQuality = useGameStore((s) => s.shadowQuality);
+  const bloomEnabled = useGameStore((s) => s.bloomEnabled);
+  const grassDensity = useGameStore((s) => s.grassDensity);
+  const fpsCap = useGameStore((s) => s.fpsCap);
+  const touchControlsMode = useGameStore((s) => s.touchControlsMode);
+  const hintRevealNonce = useGameStore((s) => s.hintRevealNonce);
   const pointerLocked = useGameStore((s) => s.pointerLocked);
   const pauseMenuOpen = useGameStore((s) => s.pauseMenuOpen);
   const mouseSensitivity = useGameStore((s) => s.mouseSensitivity);
@@ -76,6 +126,14 @@ export function HUD() {
   const toggleCasualCheckpoints = useGameStore((s) => s.toggleCasualCheckpoints);
   const toggleEndlessMode = useGameStore((s) => s.toggleEndlessMode);
   const setQualityTier = useGameStore((s) => s.setQualityTier);
+  const setRenderScale = useGameStore((s) => s.setRenderScale);
+  const setShadowQuality = useGameStore((s) => s.setShadowQuality);
+  const setBloomEnabled = useGameStore((s) => s.setBloomEnabled);
+  const setGrassDensity = useGameStore((s) => s.setGrassDensity);
+  const setFpsCap = useGameStore((s) => s.setFpsCap);
+  const setTouchControlsMode = useGameStore((s) => s.setTouchControlsMode);
+  const replayOnboarding = useGameStore((s) => s.replayOnboarding);
+  const revealControlHints = useGameStore((s) => s.revealControlHints);
   const togglePerfOverlay = useGameStore((s) => s.togglePerfOverlay);
   const triggerReset = useGameStore((s) => s.triggerReset);
   const requestWarp = useGameStore((s) => s.requestWarp);
@@ -115,6 +173,7 @@ export function HUD() {
   const chaseArrowGlyphRef = useRef<HTMLSpanElement>(null);
   const chaseArrowTextRef = useRef<HTMLSpanElement>(null);
 
+  const normalizedTier = normalizeQualityTier(qualityTier);
   const isAiChase = gameMode === 'ai_chase';
   const isOnlineChase = gameMode === 'online_chase' || session?.mode === 'chase';
   const isChaseMode = isAiChase || isOnlineChase;
@@ -123,6 +182,27 @@ export function HUD() {
       ? 'runner'
       : 'chaser'
     : 'runner';
+
+  const touchOverlayActive =
+    touchControlsMode === 'on' || (touchControlsMode === 'auto' && isTouchCapable);
+
+  useEffect(() => {
+    const update = () => setIsTouchCapable(detectTouchCapable());
+    window.addEventListener('resize', update);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      mq?.removeEventListener?.('change', update);
+    };
+  }, []);
+
+  // Auto-fade bottom-right control hint pill 5s after gameplay starts (re-show on H or device switch!)
+  useEffect(() => {
+    setHintsVisible(true);
+    const id = window.setTimeout(() => setHintsVisible(false), HINT_AUTO_FADE_MS);
+    return () => window.clearTimeout(id);
+  }, [hintRevealNonce, inputDevice.activeDevice]);
 
   useEffect(() => {
     const syncDom = () => {
@@ -195,8 +275,8 @@ export function HUD() {
         }
         if (chaseTimerRef.current) {
           chaseTimerRef.current.textContent = ch.isOnline
-            ? `逃生剩余 ${formatTime(ch.remainingSec)}`
-            : `坚持 ${formatTime(elapsed)}`;
+            ? t('hud.chaseRemaining', { time: formatTime(ch.remainingSec) })
+            : t('hud.chaseSurvived', { time: formatTime(elapsed) });
         }
         if (chaseRunnerDotRef.current) {
           const rPct = Math.min(100, Math.max(0, (ch.runnerAltitude / PHYSICS.SUMMIT_ALTITUDE) * 100));
@@ -219,12 +299,13 @@ export function HUD() {
           if (showGate) {
             chaseGateTextRef.current.textContent =
               ch.localRole === 'chaser'
-                ? `起点门禁锁定中：${ch.countdownSec.toFixed(1)}s 后放行追捕！`
-                : `抢跑窗口剩余 ${ch.countdownSec.toFixed(1)}s，全速攀升拉开身位！`;
+                ? t('hud.chaseGateLocked', { sec: ch.countdownSec.toFixed(1) })
+                : t('hud.chaseHeadStart', { sec: ch.countdownSec.toFixed(1) });
           }
         }
         if (chaseVignetteRef.current) {
-          const op = ch.localRole === 'runner' && ch.dangerRatio > 0.02 ? Math.min(0.88, ch.dangerRatio * 0.85) : 0;
+          const op =
+            ch.localRole === 'runner' && ch.dangerRatio > 0.02 ? Math.min(0.88, ch.dangerRatio * 0.85) : 0;
           chaseVignetteRef.current.style.opacity = op.toFixed(2);
         }
         if (chaseArrowWrapRef.current && chaseArrowGlyphRef.current && chaseArrowTextRef.current) {
@@ -235,20 +316,25 @@ export function HUD() {
           if (showArrow) {
             const deg = (ch.threatAngleRad * 180) / Math.PI;
             chaseArrowGlyphRef.current.style.transform = `rotate(${deg.toFixed(0)}deg)`;
-            const vHint = ch.threatVertical > 0 ? '↑上方' : ch.threatVertical < 0 ? '↓下方' : '同层';
+            const vHint =
+              ch.threatVertical > 0
+                ? t('hud.chaseDirAbove')
+                : ch.threatVertical < 0
+                  ? t('hud.chaseDirBelow')
+                  : t('hud.chaseDirSame');
             chaseArrowTextRef.current.textContent =
               ch.localRole === 'runner'
-                ? `追捕逼近 ${ch.dist3D.toFixed(1)}m (${vHint})`
-                : `逃跑者方位 ${ch.dist3D.toFixed(1)}m (${vHint})`;
+                ? t('hud.chaseApproaching', { dist: ch.dist3D.toFixed(1), dir: vHint })
+                : t('hud.chaseTargetCompass', { dist: ch.dist3D.toFixed(1), dir: vHint });
           }
         }
       }
     };
 
     syncDom();
-    const id = window.setInterval(syncDom, 100); // 10Hz direct DOM updates -> zero React re-renders!
+    const id = window.setInterval(syncDom, 100);
     return () => window.clearInterval(id);
-  }, [endlessMode, showPerfOverlay, isChaseMode]);
+  }, [endlessMode, showPerfOverlay, isChaseMode, t]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -257,17 +343,42 @@ export function HUD() {
   }, [toastNonce, toastMessage, clearToast]);
 
   const resumePointerLock = () => {
+    soundEngine.playUiClick();
     setPauseMenuOpen(false);
-    window.dispatchEvent(new Event('skychain:lock-pointer'));
+    if (!touchOverlayActive) {
+      window.dispatchEvent(new Event('skychain:lock-pointer'));
+    }
   };
 
-  const zoneInfo = ZONE_LABELS[zone];
+  const zoneColor = ZONE_LABELS[zone].color;
+  const zoneName = t(`zone.${zone}` as TranslationKey);
+  const aiDiffLabel =
+    aiChaseDifficulty === 'standard'
+      ? t('menu.aiDiffStandard')
+      : aiChaseDifficulty === 'hunter'
+        ? t('menu.aiDiffHunter')
+        : t('menu.aiDiffPressure');
+
+  const isGamepad = inputDevice.activeDevice === 'gamepad';
+  const isPlayStation = inputDevice.gamepadStyle === 'playstation';
+  const gpJumpGlyph = isPlayStation ? '✕' : 'A';
+  const gpResetGlyph = isPlayStation ? '○' : 'B';
+  const gpWinchGlyph = isPlayStation ? '□ / L2' : 'X / LT';
+  const resetGlyph = isGamepad ? gpResetGlyph : 'R';
+  const pauseGlyph = isGamepad ? (isPlayStation ? 'OPT' : 'START') : 'ESC';
+  const climbGlyph = isGamepad ? `(${gpJumpGlyph})` : 'Space / W';
+  const shimmyGlyph = isGamepad ? 'LS' : 'A / D';
+  const dropGlyph = isGamepad ? 'LS ↓' : 'S';
+  const winchGlyph = isGamepad ? `(${gpWinchGlyph})` : 'F / RMB';
+
+  const displayCheckpoint =
+    activeCheckpointId === 'start' ? t('hud.startCheckpoint') : activeCheckpointLabel;
 
   return (
     <div className="hud-root">
-      {pointerLocked && <div className="hud-reticle" />}
+      {pointerLocked && !touchOverlayActive && <div className="hud-reticle" />}
 
-      {/* Chase Mode Crimson Danger Edge Vignette (activates smoothly when Chaser < 15m!) */}
+      {/* Chase Mode Crimson Danger Edge Vignette */}
       {isChaseMode && (
         <div
           ref={chaseVignetteRef}
@@ -281,35 +392,38 @@ export function HUD() {
       {isChaseMode && (
         <div className="hud-card hud-chase-banner" data-testid="chase-hud">
           <div className="hud-chase-top">
-            <span className={`hud-chase-role ${localChaseRole === 'chaser' ? 'is-chaser' : 'is-runner'}`} data-testid="chase-role-badge">
-              {localChaseRole === 'chaser' ? '追捕者' : '逃跑者'}
+            <span
+              className={`hud-chase-role ${localChaseRole === 'chaser' ? 'is-chaser' : 'is-runner'}`}
+              data-testid="chase-role-badge"
+            >
+              {localChaseRole === 'chaser' ? t('hud.chaseRoleChaser') : t('hud.chaseRoleRunner')}
             </span>
             <span className="hud-chase-mode-tag">
               {isOnlineChase
-                ? '多人猫鼠追逐 · 无铁链'
-                : `AI 追逐 · ${AI_DIFFICULTY_PROFILES[aiChaseDifficulty].label} · 领先 ${aiChaseLeadMeters}m`}
+                ? t('hud.chaseOnlineTag')
+                : t('hud.chaseAiTag', { diff: aiDiffLabel, lead: aiChaseLeadMeters })}
             </span>
             <strong ref={chaseTimerRef} className="hud-chase-timer">
-              坚持 00:00
+              {t('hud.chaseSurvived', { time: '00:00' })}
             </strong>
           </div>
           <div className="hud-chase-metrics">
             <span>
-              3D 间距 <strong ref={chaseDistRef}>30.0m</strong>
+              {t('hud.chaseDist3d')} <strong ref={chaseDistRef}>30.0m</strong>
             </span>
             <span>
-              高度差 <strong ref={chaseAltDeltaRef}>+30.0m</strong>
+              {t('hud.chaseAltDiff')} <strong ref={chaseAltDeltaRef}>+30.0m</strong>
             </span>
-            <span>目标 {PHYSICS.SUMMIT_ALTITUDE}m</span>
+            <span>{t('hud.chaseTarget', { alt: PHYSICS.SUMMIT_ALTITUDE })}</span>
           </div>
           <div className="hud-chase-track">
-            <div ref={chaseChaserDotRef} className="hud-chase-marker is-chaser" style={{ left: '0%' }} title="追捕者进度" />
-            <div ref={chaseRunnerDotRef} className="hud-chase-marker is-runner" style={{ left: '5%' }} title="逃跑者进度" />
+            <div ref={chaseChaserDotRef} className="hud-chase-marker is-chaser" style={{ left: '0%' }} />
+            <div ref={chaseRunnerDotRef} className="hud-chase-marker is-runner" style={{ left: '5%' }} />
           </div>
         </div>
       )}
 
-      {/* Chase Mode Direction Arrow (Runner < 15m Warning / Online Chaser Target Compass) */}
+      {/* Chase Mode Direction Arrow */}
       {isChaseMode && (
         <div
           ref={chaseArrowWrapRef}
@@ -320,7 +434,7 @@ export function HUD() {
           <span ref={chaseArrowGlyphRef} className="hud-chase-arrow-glyph">
             ▲
           </span>
-          <span ref={chaseArrowTextRef}>追捕逼近</span>
+          <span ref={chaseArrowTextRef}>{t('hud.chaseRoleChaser')}</span>
         </div>
       )}
 
@@ -336,7 +450,7 @@ export function HUD() {
         </div>
       )}
 
-      {/* Online Chase 6-Second Start Gate Banner */}
+      {/* Online Chase Start Gate Banner */}
       {isOnlineChase && (
         <div
           ref={chaseGateTextRef}
@@ -346,71 +460,96 @@ export function HUD() {
         />
       )}
 
-      {/* Top-Left: Altitude & 6-Biome Telemetry */}
-      <div className="hud-card hud-altitude">
-        <div className="hud-zone-row">
-          <span className="hud-zone-dot" style={{ backgroundColor: zoneInfo.color }} />
-          <span className="hud-zone-name">{zoneInfo.zh}</span>
-          {endlessMode && <span className="hud-endless-pill">无尽</span>}
-          <span ref={timerRef} className="hud-timer">
-            00:00
-          </span>
+      {/* Top-Left Stack: Altitude Telemetry + Compact Coop Chain Gauge (keeps bottom-center 100% unobstructed!) */}
+      <div className="hud-left-stack">
+        <div className="hud-card hud-altitude">
+          <div className="hud-zone-row">
+            <span className="hud-zone-dot" style={{ backgroundColor: zoneColor }} />
+            <span className="hud-zone-name">{zoneName}</span>
+            {endlessMode && <span className="hud-endless-pill">{t('hud.endlessBadge')}</span>}
+            <span ref={timerRef} className="hud-timer">
+              00:00
+            </span>
+          </div>
+
+          <div className="hud-alt-main">
+            <span ref={altNumRef} className="hud-alt-num">
+              0.0
+            </span>
+            <span className="hud-alt-unit">m</span>
+            <span ref={altTargetRef} className="hud-alt-target">
+              / {PHYSICS.SUMMIT_ALTITUDE}m
+            </span>
+          </div>
+
+          <div className="hud-progress-track">
+            <div
+              ref={progressFillRef}
+              className="hud-progress-fill"
+              style={{ width: '0%', backgroundColor: zoneColor }}
+            />
+          </div>
+
+          <div className="hud-alt-meta">
+            <span>
+              {t('hud.bestRecord')}: <strong ref={bestAltRef}>{runtimeRef.bestAltitude.toFixed(1)}m</strong> ·{' '}
+              {t('hud.leadLabel')} <strong>#{activeLeadIndex + 1}</strong>
+            </span>
+            <span className="hud-cp-text">
+              {t('hud.checkpointLabel')}: {displayCheckpoint}
+            </span>
+          </div>
         </div>
 
-        <div className="hud-alt-main">
-          <span ref={altNumRef} className="hud-alt-num">
-            0.0
-          </span>
-          <span className="hud-alt-unit">m</span>
-          <span ref={altTargetRef} className="hud-alt-target">
-            / {PHYSICS.SUMMIT_ALTITUDE}m
-          </span>
-        </div>
-
-        <div className="hud-progress-track">
-          <div
-            ref={progressFillRef}
-            className="hud-progress-fill"
-            style={{ width: '0%', backgroundColor: zoneInfo.color }}
-          />
-        </div>
-
-        <div className="hud-alt-meta">
-          <span>
-            最高纪录: <strong ref={bestAltRef}>{runtimeRef.bestAltitude.toFixed(1)}m</strong> · 主控{' '}
-            <strong>#{activeLeadIndex + 1}</strong>
-          </span>
-          <span className="hud-cp-text">当前点: {activeCheckpointLabel}</span>
-        </div>
+        {/* Compact Top-Left Chain Tension Bar (only in 2-4 player Co-op -> ZERO bottom-center overlap!) */}
+        {!isChaseMode && partySize > 1 && (
+          <div ref={chainBarRef} className="hud-chain-bar-compact" data-testid="hud-chain-gauge">
+            <div className="hud-chain-labels">
+              <span>{t('hud.chainMax')}</span>
+              <span>
+                <strong ref={chainDistRef}>1.7m</strong> / <span ref={chainMaxRef}>5.0m</span>
+              </span>
+            </div>
+            <div className="hud-chain-track">
+              <div ref={chainFillRef} className="hud-chain-fill" style={{ width: '32%' }} />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom-Left: Minimal F3 Performance Monitor Overlay */}
       {showPerfOverlay && (
         <div className="hud-card hud-perf-overlay" data-testid="perf-overlay">
           <div className="hud-perf-header">
-            <span>PERF MONITOR (F3)</span>
-            <span className="hud-perf-tier">{QUALITY_LABELS[qualityTier]}</span>
+            <span>{t('hud.perfHeader')}</span>
+            <span className="hud-perf-tier">{t(QUALITY_LABEL_KEYS[normalizedTier])}</span>
           </div>
           <div className="hud-perf-row">
-            <span>帧率</span>
+            <span>{t('hud.perfFps')}</span>
             <span ref={perfFpsRef} className="hud-perf-val">
               60 FPS (16.6ms)
             </span>
           </div>
           <div className="hud-perf-row">
-            <span>Draw Calls</span>
+            <span>{t('hud.perfCap')}</span>
+            <span className="hud-perf-val">
+              {fpsCap > 0 ? `${fpsCap} FPS` : t('settings.fpsUncapped')} · {Math.round(renderScale * 100)}%
+            </span>
+          </div>
+          <div className="hud-perf-row">
+            <span>{t('hud.perfDrawCalls')}</span>
             <span ref={perfCallsRef} className="hud-perf-val">
               0
             </span>
           </div>
           <div className="hud-perf-row">
-            <span>三角面</span>
+            <span>{t('hud.perfTriangles')}</span>
             <span ref={perfTrisRef} className="hud-perf-val">
               0.0K
             </span>
           </div>
           <div className="hud-perf-row">
-            <span>显存对象</span>
+            <span>{t('hud.perfMemory')}</span>
             <span ref={perfMemRef} className="hud-perf-val">
               G:0 · T:0
             </span>
@@ -418,261 +557,413 @@ export function HUD() {
         </div>
       )}
 
-      {/* Top-Right: Online Room Pill (when ?room= present), Live Party Resize (+ / -), Modes, Warp & Settings */}
-      <div className="hud-actions">
-        {roomId && (
-          <button
-            className={`hud-btn hud-room-pill hud-room-${roomStatus}`}
-            onClick={() => {
-              const rLabel = REGION_LABELS[getActiveRoomRegion()];
-              const roster = session?.members.map((m) => '#' + (m.slot + 1) + ' ' + m.name).join(' · ') || '';
-              showToast(`${rLabel} · ${roster}`);
-            }}
-            title={`线路：${REGION_LABELS[getActiveRoomRegion()]}（点击查看队员）`}
-            data-testid="room-badge"
-          >
-            <span className="hud-room-dot" />
-            <span>
-              房间 <strong>{roomId.toUpperCase()}</strong>
-            </span>
-            <span className="hud-room-meta">
-              {roomStatus === 'connected'
-                ? `${roomOnlineCount}/${roomMaxPlayers} 在线 · #${roomLocalSlot + 1}${roomMode === 'host' ? '房主' : ''}`
-                : roomStatus === 'connecting'
-                  ? '连接中…'
-                  : roomStatus === 'reconnecting'
-                    ? '重连中…'
-                    : '离线回退'}
-            </span>
-          </button>
-        )}
-
-        {!session && !isAiChase && (
-          <>
-            <div className="hud-party-pill" title="随时实时增减游玩人数（快捷键 [ / ]）">
-              <button
-                className="hud-party-btn"
-                onClick={removePartyMember}
-                disabled={partySize <= 1}
-                title="减少队尾队友 ([)"
-              >
-                −
-              </button>
-              <span className="hud-party-label">
-                <strong>{partySize}</strong> 人串链
+      {/* Top-Right Action Bar (streamlined automatically when TouchControls owns mobile action cluster) */}
+      {!touchOverlayActive && (
+        <div className="hud-actions">
+          {roomId && (
+            <button
+              className={`hud-btn hud-room-pill hud-room-${roomStatus}`}
+              onClick={() => {
+                soundEngine.playUiClick();
+                const rLabel = REGION_LABELS[getActiveRoomRegion()];
+                const roster = session?.members.map((m) => '#' + (m.slot + 1) + ' ' + m.name).join(' · ') || '';
+                showToast(`${rLabel} · ${roster}`);
+              }}
+              data-testid="room-badge"
+            >
+              <span className="hud-room-dot" />
+              <span>
+                {t('hud.roomLabel')} <strong>{roomId.toUpperCase()}</strong>
               </span>
-              <button
-                className="hud-party-btn"
-                onClick={addPartyMember}
-                disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}
-                title="增加串链队友 (])"
-              >
-                +
-              </button>
-            </div>
-
-            <button className="hud-btn" onClick={toggleControlMode} title="按 Tab 切换 AI 协同 / 本地双控">
-              <span className="hud-kbd">Tab</span>
-              {partySize === 1 ? '独行' : controlMode === 'ai' ? 'AI 协同' : '本地双控'}
+              <span className="hud-room-meta">
+                {roomStatus === 'connected'
+                  ? `${t('hud.roomOnline', { count: roomOnlineCount, max: roomMaxPlayers })} · #${roomLocalSlot + 1}${roomMode === 'host' ? ` ${t('hud.roomHost')}` : ''}`
+                  : roomStatus === 'connecting'
+                    ? t('hud.roomConnecting')
+                    : roomStatus === 'reconnecting'
+                      ? t('hud.roomReconnecting')
+                      : t('hud.roomFallback')}
+              </span>
             </button>
+          )}
 
-            <button
-              className={`hud-btn ${endlessMode ? 'hud-btn-active' : ''}`}
-              onClick={toggleEndlessMode}
-              title={`开启后 ${PHYSICS.SUMMIT_ALTITUDE}m 神殿之上持续生成无尽攀爬路线`}
-            >
-              无尽: {endlessMode ? '开' : '关'}
-            </button>
-
-            <button
-              className={`hud-btn ${casualCheckpoints ? 'hud-btn-active' : ''}`}
-              onClick={toggleCasualCheckpoints}
-              title="切换休闲存档点 / 硬核模式"
-            >
-              存档: {casualCheckpoints ? '开' : '关'}
-            </button>
-
-            {casualCheckpoints && (
-              <div className="hud-warp-wrap">
+          {!session && !isAiChase && (
+            <>
+              <div className="hud-party-pill">
                 <button
-                  className={`hud-btn ${showWarpMenu ? 'hud-btn-active' : ''}`}
-                  onClick={() => setShowWarpMenu((v) => !v)}
-                  title="直达 6 大生态区段打卡点（数字键 1-9）"
+                  className="hud-party-btn"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    removePartyMember();
+                  }}
+                  disabled={partySize <= 1}
+                  title={t('hud.removeMemberTip')}
                 >
-                  云途传送 ▾
+                  −
                 </button>
-                {showWarpMenu && (
-                  <div className="hud-warp-menu">
-                    {CHECKPOINT_LIST.map((cp, idx) => (
-                      <button
-                        key={cp.id}
-                        className={`hud-warp-item ${activeCheckpointId === cp.id ? 'hud-warp-current' : ''}`}
-                        onClick={() => {
-                          soundEngine.unlock();
-                          requestWarp(cp.spawnPos, cp.label, cp.id);
-                          setShowWarpMenu(false);
-                        }}
-                      >
-                        <span className="hud-kbd">{idx < 9 ? idx + 1 : '★'}</span>
-                        <span>{cp.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <span className="hud-party-label">
+                  {t('hud.partyChain', { count: partySize })}
+                </span>
+                <button
+                  className="hud-party-btn"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    addPartyMember();
+                  }}
+                  disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}
+                  title={t('hud.addMemberTip')}
+                >
+                  +
+                </button>
               </div>
-            )}
-          </>
-        )}
-        <button
-          className="hud-btn"
-          onClick={() => triggerReset(false)}
-          title={isAiChase ? '返回当前存档点，追逐继续 (R / 手柄 R2)' : session ? '投票提议全队复位 (R)' : '按 R 复位（Shift+R 回 0m）'}
-        >
-          <span className="hud-kbd">R</span>
-          {isAiChase ? '回存档点' : session ? '提议复位' : '复位'}
-        </button>
 
-        <button
-          className="hud-btn"
-          data-testid="hud-mute-btn"
-          aria-pressed={muted}
-          onClick={() => {
-            bgmEngine.unlock();
-            soundEngine.unlock();
-            toggleMuted();
-          }}
-          title="按 M 开关音乐与音效"
-        >
-          <span className="hud-kbd">M</span>
-          {muted ? '静音' : '音效'}
-        </button>
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  toggleControlMode();
+                }}
+              >
+                <span className="hud-kbd">Tab</span>
+                {partySize === 1
+                  ? t('hud.modeSolo')
+                  : controlMode === 'ai'
+                    ? t('hud.modeAiCoop')
+                    : t('hud.modeLocalDual')}
+              </button>
 
-        <button className="hud-btn" onClick={() => setPauseMenuOpen(!pauseMenuOpen)} title="设置与暂停 (ESC)">
-          <span className="hud-kbd">ESC</span>
-          设置
-        </button>
-      </div>
+              <button
+                className={`hud-btn ${endlessMode ? 'hud-btn-active' : ''}`}
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  toggleEndlessMode();
+                }}
+              >
+                {t('hud.endlessLabel')}: {endlessMode ? t('common.on') : t('common.off')}
+              </button>
+
+              <button
+                className={`hud-btn ${casualCheckpoints ? 'hud-btn-active' : ''}`}
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  toggleCasualCheckpoints();
+                }}
+              >
+                {t('hud.checkpointsLabel')}: {casualCheckpoints ? t('common.on') : t('common.off')}
+              </button>
+
+              {casualCheckpoints && (
+                <div className="hud-warp-wrap">
+                  <button
+                    className={`hud-btn ${showWarpMenu ? 'hud-btn-active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setShowWarpMenu((v) => !v);
+                    }}
+                  >
+                    {t('hud.warpLabel')} ▾
+                  </button>
+                  {showWarpMenu && (
+                    <div className="hud-warp-menu">
+                      {CHECKPOINT_LIST.map((cp, idx) => (
+                        <button
+                          key={cp.id}
+                          className={`hud-warp-item ${activeCheckpointId === cp.id ? 'hud-warp-current' : ''}`}
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.playUiClick();
+                            requestWarp(cp.spawnPos, cp.label, cp.id);
+                            setShowWarpMenu(false);
+                          }}
+                        >
+                          <span className="hud-kbd">{idx < 9 ? idx + 1 : '★'}</span>
+                          <span>{cp.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          <button
+            className="hud-btn"
+            onClick={() => {
+              soundEngine.playUiClick();
+              triggerReset(false);
+            }}
+          >
+            <span className="hud-kbd">{resetGlyph}</span>
+            {isAiChase ? t('hud.returnCheckpoint') : session ? t('hud.proposeReset') : t('hud.resetLabel')}
+          </button>
+
+          <button
+            className="hud-btn"
+            data-testid="hud-mute-btn"
+            aria-pressed={muted}
+            onClick={() => {
+              bgmEngine.unlock();
+              soundEngine.unlock();
+              toggleMuted();
+            }}
+          >
+            <span className="hud-kbd">M</span>
+            {muted ? t('hud.muted') : t('hud.sound')}
+          </button>
+
+          <button
+            className="hud-btn"
+            data-testid="hud-settings-btn"
+            onClick={() => {
+              soundEngine.playUiClick();
+              setPauseMenuOpen(!pauseMenuOpen);
+            }}
+          >
+            <span className="hud-kbd">{pauseGlyph}</span>
+            {t('hud.settings')}
+          </button>
+        </div>
+      )}
 
       {/* Center-Top Toast */}
       {toastMessage && <div className={`hud-toast ${isChaseMode ? 'hud-toast-chase' : ''}`}>{toastMessage}</div>}
 
-      {/* Dynamic Ledge Grab & Mantle Prompt */}
+      {/* Upper-Center Ledge Grab Prompt (kept strictly out of lower-center landing zone!) */}
       {anyLedgeHang && (
-        <div className="hud-ledge-alert">
-          抓稳台沿！按 <span className="hud-kbd">空格</span> / <span className="hud-kbd">W</span> 翻爬上去 ·{' '}
-          <span className="hud-kbd">A/D</span> 沿边挪动 · <span className="hud-kbd">S</span> 松手
+        <div className={`hud-ledge-alert ${isChaseMode ? 'is-chase' : ''}`}>
+          {t('hud.ledgePrompt', { climb: climbGlyph, shimmy: shimmyGlyph, drop: dropGlyph })}
         </div>
       )}
 
-      {/* Dynamic Pulsing Active Pull Alert whenever a teammate dangles off a cliff */}
+      {/* Upper-Center Active Teammate Pull Alert (kept strictly out of lower-center landing zone!) */}
       {!isChaseMode && !anyLedgeHang && partySize > 1 && (anyDangling || activeWinching) && (
         <div className={`hud-pull-alert ${activeWinching ? 'hud-pull-alert-active' : ''}`}>
           {activeWinching ? (
-            <>
-              正在扎稳下盘收链拉起队友…（有效链长 <span ref={winchLenRef}>5.0m</span>）
-            </>
+            (() => {
+              const parts = t('hud.winchActive', { len: '__LEN__' }).split('__LEN__');
+              return (
+                <>
+                  {parts[0]}
+                  <span ref={winchLenRef}>5.0m</span>
+                  {parts[1] ?? ''}
+                </>
+              );
+            })()
           ) : (
-            <>
-              队友悬空！按住 <span className="hud-kbd">F</span> 或 <span className="hud-kbd">鼠标右键</span>{' '}
-              拉起队友
-            </>
+            t('hud.winchPrompt', { key: winchGlyph })
           )}
         </div>
       )}
 
-      {/* Bottom-Center: Chain Gauge (hidden in Chase Modes!) */}
-      <div className="hud-bottom">
-        <div ref={chainBarRef} className="hud-chain-bar">
-          <div className="hud-chain-labels">
-            <span>
-              {isChaseMode ? (
-                <>
-                  无铁链自由跑酷 · 善用<strong>多路径分支</strong>与<strong>游龙横切跳板</strong>
-                </>
-              ) : partySize === 1 ? (
-                <>
-                  独行模式 · 点右上角 <strong>+</strong> 随时组队
-                </>
-              ) : (
-                <>
-                  最长链距 <strong ref={chainDistRef}>1.7m</strong> / <span ref={chainMaxRef}>5.0m</span>
-                </>
-              )}
+      {/* Bottom-Right Minimal Auto-Fading Corner Control Hint Pill (fades after 5s, recalls with H!) */}
+      {!touchOverlayActive && (
+        <div className="hud-hint-corner" data-testid="hud-control-hints-wrap">
+          <div
+            className={`hud-hint-pill ${hintsVisible ? 'is-visible' : 'is-faded'}`}
+            data-testid="hud-control-hints"
+            data-device={inputDevice.activeDevice}
+          >
+            <span className="hud-hint-device">
+              {isGamepad ? t('hud.deviceGamepad') : t('hud.deviceKbm')}
             </span>
-            <span>
-              {isAiChase ? 'WASD 移动 · 空格跳跃 · R / 手柄 R2 回存档点' : isChaseMode
-                ? 'WASD 移动 · 空格单段跳（强空中转向）· F3 帧率'
-                : activeWinching
-                  ? '正在收链拉人（松开恢复链长）'
-                  : partySize > 1
-                    ? session
-                      ? '站稳后按 F 或右键拉人 · R 复位投票'
-                      : '按住 F / 右键 拉人 · Q 切人 · F3 帧率'
-                    : pointerLocked
-                      ? 'FPS 视角已锁定 · 滚轮调距 · F3 帧率'
-                      : '单击画面锁定鼠标转向 · ESC 设置 · F3 帧率'}
-            </span>
+            {isGamepad ? (
+              <>
+                <span>{t('hud.hintGamepadMove')}</span>
+                <span>{t('hud.hintGamepadJump', { btn: `(${gpJumpGlyph})` })}</span>
+                <span>{t('hud.hintGamepadReset', { btn: `(${gpResetGlyph})` })}</span>
+                <span>{t('hud.hintGamepadCam')}</span>
+                {!isChaseMode && partySize > 1 && <span>{t('hud.hintGamepadWinch')}</span>}
+              </>
+            ) : (
+              <>
+                <span>{t('hud.hintKbmMove')}</span>
+                <span>{t('hud.hintKbmJump')}</span>
+                {!isChaseMode && partySize > 1 && <span>{t('hud.hintKbmWinch')}</span>}
+                <span>{t('hud.hintKbmReset')}</span>
+                <span>{t('hud.hintKbmHelp')}</span>
+              </>
+            )}
           </div>
-          {!isChaseMode && partySize > 1 && (
-            <div className="hud-chain-track">
-              <div ref={chainFillRef} className="hud-chain-fill" style={{ width: '32%' }} />
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* ESC Pause, Quality & Settings Menu */}
+          <button
+            type="button"
+            className={`hud-hint-recall ${hintsVisible ? 'is-subtle' : ''}`}
+            data-testid="hud-hint-recall-btn"
+            title={t('hud.hintRecallTip')}
+            onClick={() => {
+              soundEngine.playUiClick();
+              revealControlHints();
+            }}
+          >
+            <span className="hud-kbd">{isGamepad ? 'BACK' : 'H'}</span>
+            <span>?</span>
+          </button>
+        </div>
+      )}
+
+      {/* ESC Pause, 4-Tier Quality, Granular Graphics, Language & Controls Settings Modal */}
       {pauseMenuOpen && (
         <div className="hud-modal-backdrop" onClick={() => setPauseMenuOpen(false)}>
-          <div className="hud-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="hud-modal hud-settings-modal" data-testid="hud-settings-modal" onClick={(e) => e.stopPropagation()}>
             <div className="hud-modal-eyebrow">
-              {session ? '在线合作 · 游戏仍在继续' : '暂停 · ESC 设置菜单'}
+              {session ? t('settings.eyebrowOnline') : t('settings.eyebrowOffline')}
             </div>
-            <h2>云链浮迹 · 画质与操控设置</h2>
+            <h2>{t('settings.title')}</h2>
             {session && (
-              <p>
-                {session.casual ? '存档点复活' : '硬核模式'} ·{' '}
+              <p className="hud-modal-sub">
+                {session.casual ? t('menu.ruleCheckpoints') : t('menu.ruleHardcore')} ·{' '}
                 {session.members.map((m) => m.name).join(' / ')}
               </p>
             )}
 
-            {/* Quality Preset Selector (流畅 / 高清 / 极致) */}
+            {/* 4-Tier Graphics Preset Selector (Battery / Smooth / High / Ultra) */}
             <div className="hud-quality-group">
               <div className="hud-quality-head">
-                <span>画面品质预设</span>
-                <span className="hud-quality-desc">
-                  {qualityTier === 'low'
-                    ? '无后处理 + 轻草海 · 低配极限流畅'
-                    : qualityTier === 'ultra'
-                      ? 'N8AO 遮蔽 + 2K 阴影 + 超密草海'
-                      : '推荐默认 · 轻 Bloom + 立体草海稳 60 FPS'}
-                </span>
+                <span>{t('settings.graphicsPreset')}</span>
+                <span className="hud-quality-desc">{t(QUALITY_DESC_KEYS[normalizedTier])}</span>
               </div>
-              <div className="hud-quality-pills">
-                {(['low', 'high', 'ultra'] as QualityTier[]).map((tier) => (
+              <div className="hud-quality-pills hud-quality-pills-4">
+                {QUALITY_PRESETS.map((tier) => (
                   <button
                     key={tier}
-                    className={`hud-quality-pill ${qualityTier === tier ? 'hud-quality-pill-active' : ''}`}
-                    onClick={() => setQualityTier(tier)}
+                    type="button"
+                    data-testid={`quality-pill-${tier}`}
+                    className={`hud-quality-pill ${normalizedTier === tier ? 'hud-quality-pill-active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setQualityTier(tier);
+                    }}
                   >
-                    {QUALITY_LABELS[tier]}
+                    {t(QUALITY_LABEL_KEYS[tier])}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                columnGap: 16,
-                rowGap: 10,
-                marginBottom: 14,
-              }}
-            >
-              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+            {/* Granular Graphics Overrides */}
+            <div className="hud-settings-grid">
+              <div className="hud-slider-group">
                 <label>
-                  <span>鼠标转向灵敏度</span>
+                  <span>{t('settings.renderScale')}</span>
+                  <strong>{Math.round(renderScale * 100)}%</strong>
+                </label>
+                <input
+                  type="range"
+                  data-testid="render-scale-slider"
+                  min={0.65}
+                  max={1.5}
+                  step={0.05}
+                  value={renderScale}
+                  onChange={(e) => setRenderScale(Number.parseFloat(e.target.value))}
+                />
+              </div>
+
+              <div className="hud-slider-group">
+                <label>
+                  <span>{t('settings.grassDensity')}</span>
+                  <strong>{Math.round(grassDensity * 100)}%</strong>
+                </label>
+                <input
+                  type="range"
+                  data-testid="grass-density-slider"
+                  min={0.25}
+                  max={1.0}
+                  step={0.05}
+                  value={grassDensity}
+                  onChange={(e) => setGrassDensity(Number.parseFloat(e.target.value))}
+                />
+              </div>
+
+              <div className="hud-seg-group">
+                <span className="hud-seg-label">{t('settings.shadowQuality')}</span>
+                <div className="hud-seg-pills" data-testid="shadow-quality-select">
+                  {SHADOW_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`hud-seg-btn ${shadowQuality === opt.value ? 'is-active' : ''}`}
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        setShadowQuality(opt.value);
+                      }}
+                    >
+                      {t(opt.key)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="hud-seg-group">
+                <span className="hud-seg-label">{t('settings.fpsCap')}</span>
+                <div className="hud-seg-pills" data-testid="fps-cap-select">
+                  {FPS_CAP_OPTIONS.map((cap) => (
+                    <button
+                      key={cap}
+                      type="button"
+                      className={`hud-seg-btn ${fpsCap === cap ? 'is-active' : ''}`}
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        setFpsCap(cap);
+                      }}
+                    >
+                      {cap === 0 ? t('settings.fpsUncapped') : String(cap)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="hud-seg-group">
+                <span className="hud-seg-label">{t('settings.bloom')}</span>
+                <div className="hud-seg-pills" data-testid="bloom-toggle">
+                  <button
+                    type="button"
+                    className={`hud-seg-btn ${bloomEnabled ? 'is-active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setBloomEnabled(true);
+                    }}
+                  >
+                    {t('common.on')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`hud-seg-btn ${!bloomEnabled ? 'is-active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setBloomEnabled(false);
+                    }}
+                  >
+                    {t('common.off')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="hud-seg-group">
+                <span className="hud-seg-label">{t('settings.touchControls')}</span>
+                <div className="hud-seg-pills" data-testid="touch-mode-select">
+                  {TOUCH_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`hud-seg-btn ${touchControlsMode === opt.value ? 'is-active' : ''}`}
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        setTouchControlsMode(opt.value);
+                      }}
+                    >
+                      {t(opt.key)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Sensitivity, Camera & Audio Sliders */}
+            <div className="hud-settings-grid">
+              <div className="hud-slider-group">
+                <label>
+                  <span>{t('settings.mouseSensitivity')}</span>
                   <strong>{mouseSensitivity.toFixed(2)}x</strong>
                 </label>
                 <input
@@ -685,9 +976,9 @@ export function HUD() {
                 />
               </div>
 
-              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+              <div className="hud-slider-group">
                 <label>
-                  <span>第三人称镜头视距</span>
+                  <span>{t('settings.cameraDistance')}</span>
                   <strong>{cameraDistance.toFixed(1)}m</strong>
                 </label>
                 <input
@@ -700,9 +991,9 @@ export function HUD() {
                 />
               </div>
 
-              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+              <div className="hud-slider-group">
                 <label>
-                  <span>背景音乐音量</span>
+                  <span>{t('settings.bgmVolume')}</span>
                   <strong>{Math.round(bgmVolume * 100)}%</strong>
                 </label>
                 <input
@@ -719,9 +1010,9 @@ export function HUD() {
                 />
               </div>
 
-              <div className="hud-slider-group" style={{ marginBottom: 0 }}>
+              <div className="hud-slider-group">
                 <label>
-                  <span>音效音量</span>
+                  <span>{t('settings.sfxVolume')}</span>
                   <strong>{Math.round(sfxVolume * 100)}%</strong>
                 </label>
                 <input
@@ -739,30 +1030,85 @@ export function HUD() {
               </div>
             </div>
 
+            {/* Instant Live Multi-Language Selector */}
+            <div className="hud-seg-group hud-lang-group">
+              <span className="hud-seg-label">{t('settings.language')}</span>
+              <div className="hud-seg-pills" data-testid="hud-lang-select">
+                {locales.map((loc) => (
+                  <button
+                    key={loc}
+                    type="button"
+                    data-testid={`lang-btn-${loc}`}
+                    className={`hud-seg-btn ${locale === loc ? 'is-active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setLocale(loc);
+                    }}
+                  >
+                    {localeNames[loc]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="hud-pause-grid">
-              <button className="hud-btn" onClick={togglePerfOverlay}>
-                F3 性能监视器：{showPerfOverlay ? '已开启' : '关闭'}
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  togglePerfOverlay();
+                }}
+              >
+                {t('settings.perfToggle')}: {showPerfOverlay ? t('common.on') : t('common.off')}
               </button>
               {!session && !isAiChase && (
                 <>
-                  <button className="hud-btn" onClick={toggleEndlessMode}>
-                    无尽攀爬模式：{endlessMode ? '已开启' : '关闭'}
+                  <button
+                    className="hud-btn"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      toggleEndlessMode();
+                    }}
+                  >
+                    {t('settings.endlessToggle')}: {endlessMode ? t('common.on') : t('common.off')}
                   </button>
                   <button
                     className="hud-btn"
-                    onClick={addPartyMember}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      addPartyMember();
+                    }}
                     disabled={partySize >= PHYSICS.MAX_PARTY_SIZE}
                   >
-                    + 增加串链队友（当前 {partySize} 人）
+                    {t('settings.addMember', { count: partySize })}
                   </button>
-                  <button className="hud-btn" onClick={removePartyMember} disabled={partySize <= 1}>
-                    − 减少队尾队友
+                  <button
+                    className="hud-btn"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      removePartyMember();
+                    }}
+                    disabled={partySize <= 1}
+                  >
+                    {t('settings.removeMember')}
                   </button>
-                  <button className="hud-btn" onClick={toggleControlMode}>
-                    控制模式：{controlMode === 'ai' ? 'AI 协同' : '本地双控'}
+                  <button
+                    className="hud-btn"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      toggleControlMode();
+                    }}
+                  >
+                    {t('settings.controlMode')}: {controlMode === 'ai' ? t('hud.modeAiCoop') : t('hud.modeLocalDual')}
                   </button>
-                  <button className="hud-btn" onClick={toggleCasualCheckpoints}>
-                    休闲存档点：{casualCheckpoints ? '开启' : '关闭'}
+                  <button
+                    className="hud-btn"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      toggleCasualCheckpoints();
+                    }}
+                  >
+                    {t('settings.checkpointsToggle')}: {casualCheckpoints ? t('common.on') : t('common.off')}
                   </button>
                 </>
               )}
@@ -770,36 +1116,64 @@ export function HUD() {
                 <button
                   className="hud-btn"
                   onClick={() => {
-                    if (confirm('结束本次攀登并带全队回大厅？')) sendAction({ type: 'lobby' });
+                    if (confirm(t('settings.returnLobbyConfirm'))) sendAction({ type: 'lobby' });
                   }}
                 >
-                  全队返回大厅
+                  {t('settings.returnLobby')}
                 </button>
               )}
               <button
                 className="hud-btn"
                 onClick={() => {
+                  soundEngine.playUiClick();
                   if (session) {
-                    if (confirm('退出后全队将返回大厅，确定退出？')) leaveRoom();
+                    if (confirm(t('settings.leaveRoomConfirm'))) leaveRoom();
                   } else location.replace('/');
                 }}
               >
-                {session ? '退出房间' : '返回主菜单'}
+                {session ? t('settings.leaveRoom') : t('settings.returnMenu')}
               </button>
-              <button className="hud-btn" onClick={() => triggerReset(false)}>
-                {session ? '提议全队复位 (R)' : '复位至当前存档点 (R)'}
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  triggerReset(false);
+                }}
+              >
+                {session ? t('settings.proposeTeamReset') : t('settings.resetToCheckpoint')}
               </button>
-              <button className="hud-btn" onClick={toggleHelp}>
-                完整操作与 6 区段说明
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  toggleHelp();
+                }}
+              >
+                {t('settings.controlsHelp')}
+              </button>
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  replayOnboarding();
+                }}
+              >
+                {t('settings.replayTutorial')}
               </button>
             </div>
 
             <div className="hud-modal-footer">
               <button className="hud-btn hud-btn-primary" onClick={resumePointerLock}>
-                继续游玩（锁定视角）
+                {t('settings.resumePlay')}
               </button>
-              <button className="hud-btn" onClick={() => setPauseMenuOpen(false)}>
-                仅关闭菜单
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setPauseMenuOpen(false);
+                }}
+              >
+                {t('settings.closeMenuOnly')}
               </button>
             </div>
           </div>
@@ -810,33 +1184,42 @@ export function HUD() {
       {showHelp && (
         <div className="hud-modal-backdrop" onClick={toggleHelp}>
           <div className="hud-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>操作与 6 大区段玩法说明</h2>
+            <h2>{t('help.title')}</h2>
             <ul>
               <li>
-                <strong>边缘抓握与攀爬</strong>：滞空贴近平台沿自动抓边悬挂，按 <strong>W / 空格</strong>{' '}
-                翻爬上岸，<strong>A / D</strong> 沿边横移，<strong>S</strong> 松手下落。
+                <strong>{t('help.ledgeTitle')}</strong>: {t('help.ledgeDesc')}
               </li>
               <li>
-                <strong>主动拉起队友</strong>：当队友悬空时，站稳平台并按住 <strong>F</strong> 或{' '}
-                <strong>鼠标右键</strong>，扎稳防滑平稳绞紧锁链拽回队友（靠近台沿自动触发抓边上岸）！
+                <strong>{t('help.winchTitle')}</strong>: {t('help.winchDesc')}
               </li>
-              {session ? (
-                <li>
-                  联机时按 R 复位投票，Esc
-                  打开菜单不会暂停。队员断线后暂停等待重连，主动退出会让全队回到大厅。
-                </li>
-              ) : (
-                <li>按 + 或 − 增减本地角色，Q 切换主控，Tab 切换本地双控。</li>
-              )}
               <li>
-                <strong>性能与视角</strong>：单击锁定 FPS 自由视角，滚轮调距，按 <strong>F3</strong>{' '}
-                切换实时性能监视浮窗（FPS / Draw Calls / 三角面），<code>ESC</code>{' '}
-                切换流畅/高清/极致三档画质。
+                <strong>{t('help.gamepadTitle')}</strong>: {t('help.gamepadDesc')}
+              </li>
+              <li>{session ? t('help.onlineDesc') : t('help.localDesc')}</li>
+              <li>
+                <strong>{t('help.perfTitle')}</strong>: {t('help.perfDesc')}
               </li>
             </ul>
-            <button className="hud-btn hud-btn-primary" onClick={toggleHelp}>
-              继续攀登
-            </button>
+            <div className="hud-modal-footer">
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  replayOnboarding();
+                }}
+              >
+                {t('settings.replayTutorial')}
+              </button>
+              <button
+                className="hud-btn hud-btn-primary"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  toggleHelp();
+                }}
+              >
+                {t('help.continueBtn')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -846,29 +1229,43 @@ export function HUD() {
         <div className="hud-modal-backdrop" data-testid="ai-chase-result">
           <div className="hud-modal hud-chase-result-modal">
             <div className="hud-modal-eyebrow">
-              {aiChaseResult.outcome === 'escaped' ? 'ESCAPE VICTORY · 登顶成功' : 'CAPTURED · 追捕成功'}
+              {aiChaseResult.outcome === 'escaped'
+                ? t('result.chaseEscapedEyebrow')
+                : t('result.chaseCaughtEyebrow')}
             </div>
-            <h2>{aiChaseResult.outcome === 'escaped' ? '成功逃脱！登顶苍穹神殿' : '被 AI 追捕者抓获！'}</h2>
+            <h2>
+              {aiChaseResult.outcome === 'escaped'
+                ? t('result.chaseEscapedTitle')
+                : t('result.chaseCaughtTitle')}
+            </h2>
             <p className="hud-chase-result-desc">
               {aiChaseResult.outcome === 'escaped'
-                ? '你凭借精妙的多路径身法与游龙横切成功甩开追捕者，率先登上神殿之巅！'
-                : '追捕者通过跳台图寻路贴近了你的身位（距离 < 1.35m）。试试利用横切跳板变向甩尾！'}
+                ? t('result.chaseEscapedDesc')
+                : t('result.chaseCaughtDesc')}
             </p>
             <div className="hud-chase-stats-grid">
               <div>
-                <span>坚持时间</span>
+                <span>{t('result.survivedTime')}</span>
                 <strong>{formatTime(aiChaseResult.survivalSec)}</strong>
               </div>
               <div>
-                <span>最高爬升高度</span>
+                <span>{t('result.peakAltitude')}</span>
                 <strong>{aiChaseResult.peakAltitude.toFixed(1)}m</strong>
               </div>
               <div>
-                <span>AI 强度档位</span>
-                <strong>{AI_DIFFICULTY_PROFILES[aiChaseResult.difficulty].label}</strong>
+                <span>{t('result.aiTier')}</span>
+                <strong>
+                  {aiChaseResult.difficulty === 'standard'
+                    ? t('menu.aiDiffStandard')
+                    : aiChaseResult.difficulty === 'hunter'
+                      ? t('menu.aiDiffHunter')
+                      : AI_DIFFICULTY_PROFILES[aiChaseResult.difficulty]
+                        ? t('menu.aiDiffPressure')
+                        : aiChaseResult.difficulty}
+                </strong>
               </div>
               <div>
-                <span>起跑领先</span>
+                <span>{t('result.leadStart')}</span>
                 <strong>{aiChaseResult.leadMeters}m</strong>
               </div>
             </div>
@@ -876,12 +1273,21 @@ export function HUD() {
               <button
                 className="hud-btn hud-btn-primary"
                 data-testid="ai-chase-restart"
-                onClick={() => restartAiChase()}
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  restartAiChase();
+                }}
               >
-                一键重开
+                {t('result.restartChase')}
               </button>
-              <button className="hud-btn" onClick={() => location.replace('/')}>
-                返回主菜单
+              <button
+                className="hud-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  location.replace('/');
+                }}
+              >
+                {t('result.returnMenu')}
               </button>
             </div>
           </div>
@@ -891,19 +1297,36 @@ export function HUD() {
       {/* Summit Victory Banner */}
       {!session && !isAiChase && summitReached && !endlessMode && (
         <div className="hud-summit-card">
-          <div className="hud-summit-eyebrow">SUMMIT REACHED · {PHYSICS.SUMMIT_ALTITUDE}m</div>
-          <h2>登顶苍穹金色神殿</h2>
+          <div className="hud-summit-eyebrow">
+            {t('result.summitEyebrow', { alt: PHYSICS.SUMMIT_ALTITUDE })}
+          </div>
+          <h2>{t('result.summitTitle')}</h2>
           <p>
-            {partySize} 人锁链征服 {LEVEL_STAGES.length} 级立体关卡耗时{' '}
-            <strong>{formatTime(summitTimeSec ?? runtimeRef.elapsedSec)}</strong>，最高海拔{' '}
-            <strong>{runtimeRef.bestAltitude.toFixed(1)}m</strong>
+            {t('result.summitDesc', {
+              party: partySize,
+              stages: LEVEL_STAGES.length,
+              time: formatTime(summitTimeSec ?? runtimeRef.elapsedSec),
+              best: runtimeRef.bestAltitude.toFixed(1),
+            })}
           </p>
           <div className="hud-summit-actions">
-            <button className="hud-btn hud-btn-primary" onClick={toggleEndlessMode}>
-              开启无尽攀爬 ({PHYSICS.SUMMIT_ALTITUDE}m → ∞)
+            <button
+              className="hud-btn hud-btn-primary"
+              onClick={() => {
+                soundEngine.playUiClick();
+                toggleEndlessMode();
+              }}
+            >
+              {t('result.startEndless', { alt: PHYSICS.SUMMIT_ALTITUDE })}
             </button>
-            <button className="hud-btn" onClick={() => triggerReset(true)}>
-              从 0m 重开
+            <button
+              className="hud-btn"
+              onClick={() => {
+                soundEngine.playUiClick();
+                triggerReset(true);
+              }}
+            >
+              {t('result.restartZero')}
             </button>
           </div>
         </div>

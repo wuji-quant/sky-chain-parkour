@@ -44,7 +44,7 @@
   color: var(--gold);
   margin: 9px 0 clamp(38px, 8vh, 90px) 4px;
 }
-.start-menu button,
+:where(.start-menu button:not([class*='scp-'])),
 .match-error {
   background: transparent;
   border: 0;
@@ -479,4 +479,306 @@
 }
 .start-menu .role-switch-btn:hover {
   background: #ffda9332;
+}
+
+/* Commercial Top Utility Bar (Account, Leaderboard, Settings, Language) */
+.menu-topbar {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  left: max(18px, env(safe-area-inset-left));
+  right: max(18px, env(safe-area-inset-right));
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.menu-account-bar,
+.menu-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.start-menu .topbar-pill,
+.start-menu .account-chip,
+.start-menu .account-upgrade-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(15, 20, 30, 0.82);
+  border: 1px solid rgba(255, 218, 147, 0.32);
+  color: #fff8e7;
+  font-size: 13px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.start-menu .topbar-pill:hover,
+.start-menu .account-chip:hover {
+  border-color: var(--gold);
+  background: rgba(255, 218, 147, 0.18);
+  color: var(--gold);
+}
+
+.start-menu .account-upgrade-pill {
+  background: rgba(255, 218, 147, 0.2);
+  border-color: rgba(255, 218, 147, 0.72);
+  color: var(--gold);
+}
+
+.start-menu .account-upgrade-pill:hover {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+.account-avatar-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: #141822;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  flex: none;
+}
+
+.account-chip-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-guest-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 198, 100, 0.22);
+  color: var(--gold);
+  border: 1px solid rgba(255, 218, 147, 0.45);
+}
+
+.lang-switcher {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(15, 20, 30, 0.82);
+  border: 1px solid rgba(255, 218, 147, 0.32);
+  backdrop-filter: blur(8px);
+}
+
+.start-menu .lang-btn {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ded9cf;
+  text-align: center;
+}
+
+.start-menu .lang-btn:hover {
+  color: #fff;
+}
+
+.start-menu .lang-btn.active {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+/* Quick Match, Room Settings & Moderation Controls */
+.start-menu .quickmatch-cta {
+  margin-top: 4px;
+  margin-bottom: 12px;
+  letter-spacing: 0.03em;
+}
+
+.entry.compact-entry {
+  margin: 10px 0;
+}
+
+.entry.compact-entry input {
+  padding: 10px 13px;
+}
+
+.member-mod-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.start-menu .mod-mini-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: #e4dcd0;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.start-menu .mod-mini-btn:hover:enabled {
+  background: rgba(255, 118, 132, 0.22);
+  border-color: rgba(255, 118, 132, 0.65);
+  color: #ffd0d5;
+}
+
+.start-menu .quit-choice {
+  margin-top: 10px;
+  color: #f3c4b5;
+}
+
+/* Compliance Footer */
+.menu-compliance-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 22px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 232, 184, 0.16);
+  font-size: 12px;
+  color: rgba(232, 224, 210, 0.72);
+}
+
+.menu-compliance-footer a {
+  color: rgba(255, 228, 174, 0.82);
+  text-decoration: none;
+}
+
+.menu-compliance-footer a:hover {
+  color: var(--gold);
+  text-decoration: underline;
+}
+
+/* Inline Menu Settings Panel */
+.menu-settings-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-section {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-label {
+  font-size: 13px;
+  color: #eee3d0;
+  font-weight: 600;
+}
+
+.settings-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.settings-pill-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.start-menu .settings-pill {
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 218, 147, 0.28);
+  background: rgba(15, 20, 30, 0.72);
+  color: #ede6da;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.start-menu .settings-pill:hover {
+  background: rgba(255, 218, 147, 0.14);
+}
+
+.start-menu .settings-pill.active {
+  background: rgba(255, 218, 147, 0.24);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.settings-slider-row {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-slider-row label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #eee3d0;
+}
+
+.settings-slider-row b {
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.settings-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: #ffda93;
+}
+
+.settings-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: #eee3d0;
+}
+
+/* Mobile landscape & notch safe area tuning (e.g. 844x390) */
+@media (max-height: 520px) {
+  .start-menu {
+    padding: max(48px, calc(env(safe-area-inset-top) + 42px)) max(22px, env(safe-area-inset-right))
+      max(14px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  }
+  .menu-topbar {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+  }
+  .start-menu .topbar-pill,
+  .start-menu .account-chip,
+  .start-menu .account-upgrade-pill {
+    padding: 4px 9px;
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .start-menu .lang-btn {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+  .menu-panel {
+    width: min(460px, 84vw);
+  }
+  .menu-subtitle {
+    margin: 4px 0 12px 2px;
+  }
+  .start-menu .choice {
+    font-size: 16px;
+    padding: 6px 12px;
+    margin: 2px 0;
+  }
+  .start-menu h1 {
+    font-size: 36px;
+  }
+  .menu-compliance-footer {
+    margin-top: 10px;
+    padding-top: 8px;
+    font-size: 11px;
+  }
 }

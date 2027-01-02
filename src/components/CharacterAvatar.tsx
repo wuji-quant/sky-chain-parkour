@@ -60,10 +60,13 @@ interface CharacterAvatarProps {
 export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
   const { session } = useSyncExternalStore(watchSession, getMenu);
   const gameMode = useGameStore((s) => s.gameMode);
+  const activeLeadIndex = useGameStore((s) => s.activeLeadIndex);
+  const profileCapeColor = useGameStore((s) => s.profileCapeColor);
   const peer =
     session?.phase === 'playing' && session.slot !== memberIndex
       ? session.members.find((m) => m.slot === memberIndex)
       : null;
+  const isLocalPlayer = session ? memberIndex === session.slot : memberIndex === activeLeadIndex;
   const isAiChaser = gameMode === 'ai_chase' && memberIndex === 1;
   const isOnlineChase = session?.mode === 'chase';
   const onlineRole = isOnlineChase
@@ -166,6 +169,18 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
       softCape.dispose();
     };
   }, [softCape]);
+
+  // Reflect logged-in profile cape color live on the local explorer (keep Chaser role crimson for clarity!)
+  useEffect(() => {
+    const mat = softCape.mesh.material;
+    if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+    const customColor = isLocalPlayer && !isChaser ? profileCapeColor : null;
+    if (customColor && /^#[0-9a-fA-F]{3,8}$/.test(customColor)) {
+      mat.color.set(customColor);
+    } else {
+      mat.color.set(pal.cape);
+    }
+  }, [softCape, isLocalPlayer, isChaser, profileCapeColor, pal.cape]);
 
   const smoothYawRef = useRef(Math.PI);
   const visualInitializedRef = useRef(false);

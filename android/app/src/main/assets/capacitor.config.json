@@ -1,0 +1,31 @@
+{
+  "appId": "xyz.wzdong.skychainparkour",
+  "appName": "Sky Chain Parkour",
+  "webDir": "dist",
+  "backgroundColor": "#12151e",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "app.skychain.local",
+    "cleartext": false,
+    "allowNavigation": [
+      "play.wzdong.xyz",
+      "ws.wzdong.xyz"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#12151e"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 900,
+      "launchAutoHide": true,
+      "backgroundColor": "#12151e",
+      "showSpinner": false,
+      "splashFullScreen": true,
+      "splashImmersive": true
+    }
+  }
+}

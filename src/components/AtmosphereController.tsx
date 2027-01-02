@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { EffectComposer, Bloom, N8AO } from '@react-three/postprocessing';
 import * as THREE from 'three';
-import { runtimeRef, useGameStore } from '../store/gameStore';
+import { normalizeQualityTier, runtimeRef, useGameStore } from '../store/gameStore';
 import { PHYSICS } from '../physics/constants';
 import { v10AtmosphereShaderUniforms } from '../graphics/ghibliMaterials';
 import { EpicVistas } from './EpicVistas';
@@ -372,6 +372,7 @@ function ProceduralSkyIBL() {
  */
 function VolumetricCloudSea() {
   const qualityTier = useGameStore((s) => s.qualityTier);
+  const tier = normalizeQualityTier(qualityTier);
   const meshRef = useRef<THREE.InstancedMesh>(null);
 
   const { geom, mat, clouds } = useMemo(() => {
@@ -552,7 +553,7 @@ function VolumetricCloudSea() {
     const t = state.clock.elapsedTime;
     const camPos = state.camera.position;
     const camQuat = state.camera.quaternion;
-    const ratio = qualityTier === 'low' ? 0.5 : 1.0;
+    const ratio = tier === 'battery' ? 0.35 : tier === 'smooth' ? 0.6 : tier === 'ultra' ? 1.0 : 0.85;
     const count = Math.floor(clouds.length * ratio);
     inst.count = count;
 
@@ -666,6 +667,7 @@ function CelestialGodRays({ opacityRef }: { opacityRef: React.MutableRefObject<n
  */
 function FloatingGoldDust() {
   const qualityTier = useGameStore((s) => s.qualityTier);
+  const tier = normalizeQualityTier(qualityTier);
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const count = 90;
 
@@ -702,7 +704,7 @@ function FloatingGoldDust() {
     const inst = meshRef.current;
     if (!inst) return;
     const t = state.clock.elapsedTime;
-    const activeCount = qualityTier === 'low' ? 36 : qualityTier === 'ultra' ? count : 68;
+    const activeCount = tier === 'battery' ? 20 : tier === 'smooth' ? 44 : tier === 'ultra' ? count : 68;
     inst.count = activeCount;
     const lead = runtimeRef.party[runtimeRef.activeLeadIndex]?.pos;
     const cx = lead ? lead.x : 0;
@@ -845,6 +847,9 @@ function ShaderWarmupTrigger() {
 export function AtmosphereController() {
   const { scene } = useThree();
   const qualityTier = useGameStore((s) => s.qualityTier);
+  const shadowQuality = useGameStore((s) => s.shadowQuality);
+  const bloomEnabled = useGameStore((s) => s.bloomEnabled);
+  const tier = normalizeQualityTier(qualityTier);
 
   const dirLightRef = useRef<THREE.DirectionalLight>(null);
   const bounceLightRef = useRef<THREE.DirectionalLight>(null);
@@ -943,7 +948,9 @@ export function AtmosphereController() {
     }
   });
 
-  const shadowMapSize = qualityTier === 'low' ? 1024 : 2048;
+  const castSunShadows = shadowQuality !== 'off';
+  const shadowMapSize = shadowQuality === 'low' ? 1024 : 2048;
+  const useN8ao = tier === 'ultra';
 
   return (
     <>
@@ -955,7 +962,7 @@ export function AtmosphereController() {
       {/* Main Warm Zelda Sunlight */}
       <directionalLight
         ref={dirLightRef}
-        castShadow
+        castShadow={castSunShadows}
         position={[45, 58, -50]}
         intensity={2.55}
         color="#fff2d4"
@@ -982,17 +989,21 @@ export function AtmosphereController() {
       <hemisphereLight ref={hemiLightRef} args={['#a2d6ff', '#899682', 1.08]} />
 
       <VolumetricCloudSea />
-      <CelestialGodRays opacityRef={godRayOpacityRef} />
+      {tier !== 'battery' && <CelestialGodRays opacityRef={godRayOpacityRef} />}
       <FloatingGoldDust />
       <EpicVistas />
 
-      {/* Restrained High-Threshold Selective Bloom (only luminous runes, sun halo & summit temple glow!) */}
-      {qualityTier === 'ultra' ? (
+      {/* Restrained High-Threshold Selective Bloom & Ultra N8AO controlled by granular graphics settings */}
+      {useN8ao && bloomEnabled ? (
         <EffectComposer multisampling={0}>
           <N8AO aoRadius={1.3} intensity={1.25} distanceFalloff={0.8} halfRes />
           <Bloom mipmapBlur luminanceThreshold={1.18} intensity={0.32} radius={0.56} />
         </EffectComposer>
-      ) : qualityTier === 'high' ? (
+      ) : useN8ao ? (
+        <EffectComposer multisampling={0}>
+          <N8AO aoRadius={1.3} intensity={1.25} distanceFalloff={0.8} halfRes />
+        </EffectComposer>
+      ) : bloomEnabled ? (
         <EffectComposer multisampling={0}>
           <Bloom mipmapBlur luminanceThreshold={1.20} intensity={0.28} radius={0.54} />
         </EffectComposer>

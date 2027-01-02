@@ -87,7 +87,8 @@ export function InstancedForestLayer({
   bushes: InstancedBushPlacement[];
   active: boolean;
 }) {
-  const qualityTier = useGameStore((s) => s.qualityTier);
+  const shadowQuality = useGameStore((s) => s.shadowQuality);
+  const grassDensity = useGameStore((s) => s.grassDensity);
   const shadowRes = useMemo(() => getShadowDiscResources(), []);
 
   // Pure bpy + Cycles baked sculpted clumped canopy trees (1 draw call per variant!)
@@ -151,6 +152,13 @@ export function InstancedForestLayer({
     fillInstancedTransforms(shadowRef.current, grouped.allShadows, 0.024);
   }, [grouped, bushes, jadeTree, ginkgoTree, alpineTree, skyBush]);
 
+  useEffect(() => {
+    if (bushRef.current) {
+      const ratio = Math.min(1, Math.max(0.25, grassDensity));
+      bushRef.current.count = Math.max(0, Math.round(bushes.length * ratio));
+    }
+  }, [bushes, grassDensity, skyBush]);
+
   // Register active tree trunks inside obstaclePosts for Companion AI steering
   useEffect(() => {
     if (!active || trees.length === 0) return;
@@ -170,7 +178,7 @@ export function InstancedForestLayer({
     };
   }, [active, trees]);
 
-  const castTreeShadows = qualityTier !== 'low';
+  const castTreeShadows = shadowQuality === 'medium' || shadowQuality === 'high';
 
   return (
     <group name="instanced-forest-layer">

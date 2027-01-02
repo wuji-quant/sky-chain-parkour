@@ -6,8 +6,12 @@ import * as THREE from 'three';
 import { runtimeRef, useGameStore } from '../store/gameStore';
 import { PHYSICS } from '../physics/constants';
 import { soundEngine } from '../audio/soundEngine';
+import { getGamepadState } from '../input/gamepadManager';
+import { setActiveInputDevice } from '../input/inputState';
+import { consumeTouchCameraDelta } from '../input/touchState';
 
 // Zero-GC module-level scratch pool
+const _touchDelta = { yaw: 0, pitch: 0 };
 const _pivot = new THREE.Vector3();
 const _armDir = new THREE.Vector3();
 const _desiredPos = new THREE.Vector3();
@@ -56,14 +60,17 @@ export function FollowCamera() {
       }
     };
 
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       if (e.button === 0) {
+        setActiveInputDevice('kbm');
         requestLock();
       }
     };
 
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== dom) return;
+      setActiveInputDevice('kbm');
       const sens = 0.0024 * runtimeRef.mouseSensitivity;
       const mx = THREE.MathUtils.clamp(e.movementX, -140, 140);
       const my = THREE.MathUtils.clamp(e.movementY, -140, 140);
@@ -73,6 +80,7 @@ export function FollowCamera() {
     };
 
     const onWheel = (e: WheelEvent) => {
+      setActiveInputDevice('kbm');
       const next = THREE.MathUtils.clamp(runtimeRef.cameraDistance + e.deltaY * 0.0055, 4.5, 14.5);
       useGameStore.getState().setCameraDistance(next);
     };
@@ -84,7 +92,7 @@ export function FollowCamera() {
     const onResumeLockEvent = () => requestLock();
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
-    dom.addEventListener('mousedown', onMouseDown);
+    dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('wheel', onWheel, { passive: true });
     dom.addEventListener('contextmenu', onContextMenu);
@@ -92,7 +100,7 @@ export function FollowCamera() {
     window.addEventListener('skychain:lock-pointer', onResumeLockEvent);
 
     return () => {
-      dom.removeEventListener('mousedown', onMouseDown);
+      dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('wheel', onWheel);
       dom.removeEventListener('contextmenu', onContextMenu);
@@ -103,6 +111,32 @@ export function FollowCamera() {
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
+
+    // Apply Gamepad right-stick orbit & Touch right-zone drag (zero deadzone on touch!)
+    const paused = useGameStore.getState().pauseMenuOpen;
+    if (!paused) {
+      const gp = getGamepadState();
+      if (gp.lookYawRate !== 0 || gp.lookPitchRate !== 0) {
+        runtimeRef.cameraYaw += gp.lookYawRate * dt;
+        runtimeRef.cameraPitch = THREE.MathUtils.clamp(
+          runtimeRef.cameraPitch + gp.lookPitchRate * dt,
+          -0.36,
+          1.14
+        );
+      }
+      consumeTouchCameraDelta(_touchDelta);
+      if (_touchDelta.yaw !== 0 || _touchDelta.pitch !== 0) {
+        runtimeRef.cameraYaw += _touchDelta.yaw;
+        runtimeRef.cameraPitch = THREE.MathUtils.clamp(
+          runtimeRef.cameraPitch + _touchDelta.pitch,
+          -0.36,
+          1.14
+        );
+      }
+    } else {
+      consumeTouchCameraDelta(_touchDelta);
+    }
+
     const n = runtimeRef.partySize;
     const leadIdx = Math.min(runtimeRef.activeLeadIndex, n - 1);
     const lead = runtimeRef.party[leadIdx];

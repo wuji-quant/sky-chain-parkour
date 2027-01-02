@@ -1,3 +1,5 @@
+import { getOnlineApiOrigin, getOnlineWsOrigin, isNativeApp } from '../platform/nativeBridge';
+
 export interface Vec3Tuple {
   x: number;
   y: number;
@@ -161,7 +163,10 @@ export function otherRegion(region: ServerRegion): ServerRegion {
 }
 
 export function buildInviteUrl(roomId: string, region: ServerRegion): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://play.wzdong.xyz';
+  const origin =
+    typeof window !== 'undefined' && !isNativeApp() && window.location.protocol.startsWith('http') && window.location.hostname !== 'app.skychain.local'
+      ? window.location.origin
+      : 'https://play.wzdong.xyz';
   return `${origin}/?room=${encodeURIComponent(roomId.toLowerCase())}&server=${region}`;
 }
 
@@ -198,6 +203,8 @@ export interface Member {
 }
 export interface OnlineSession {
   roomId: string;
+  roomName?: string;
+  hasPassword?: boolean;
   slot: number;
   hostSlot: number;
   mode?: RoomGameMode;
@@ -219,15 +226,37 @@ export interface OnlineSession {
 }
 export interface PublicRoom {
   roomId: string;
+  roomName: string;
   hostName: string;
   count: number;
+  maxPlayers: number;
   casual: boolean;
-  mode?: RoomGameMode;
+  mode: RoomGameMode;
+  region: ServerRegion;
+  hasPassword: boolean;
+  chaseLeadMeters: 20 | 30 | 40;
 }
 
 type RetryAction =
-  | { kind: 'create'; name: string; isPublic: boolean; casual: boolean; mode: RoomGameMode; chaseLeadMeters: 20 | 30 | 40 }
-  | { kind: 'join'; name: string; room: string };
+  | {
+      kind: 'create';
+      name: string;
+      isPublic: boolean;
+      casual: boolean;
+      mode: RoomGameMode;
+      chaseLeadMeters: 20 | 30 | 40;
+      roomName?: string;
+      password?: string;
+    }
+  | { kind: 'join'; name: string; room: string; password?: string }
+  | {
+      kind: 'quickmatch';
+      name: string;
+      mode: RoomGameMode | 'any';
+      casual?: boolean;
+      chaseLeadMeters?: 20 | 30 | 40;
+      roomName?: string;
+    };
 
 type MenuState = {
   session: OnlineSession | null;
@@ -299,13 +328,35 @@ export function gameSeconds() {
 }
 
 function getEndpointBase(region: ServerRegion): string {
-  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-  if (import.meta.env.VITE_ROOM_ORIGIN) return import.meta.env.VITE_ROOM_ORIGIN;
-  if (local) return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
-  if (region === 'cf') {
-    return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
-  }
-  return 'wss://ws.wzdong.xyz:37172';
+  return getOnlineWsOrigin(region);
+}
+
+function getHttpApiBase(region: ServerRegion): string {
+  if (import.meta.env.VITE_API_ORIGIN) return String(import.meta.env.VITE_API_ORIGIN).replace(/\/+$/, '');
+  const local =
+    typeof window !== 'undefined' &&
+    !isNativeApp() &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+  if (local) return window.location.origin;
+  return region === 'cf' ? getOnlineApiOrigin() : 'https://ws.wzdong.xyz:37172';
+}
+
+function normalizePublicRoom(raw: Record<string, unknown>, fallbackRegion: ServerRegion): PublicRoom {
+  const hostName = typeof raw.hostName === 'string' ? raw.hostName : '旅人';
+  const leadNum = Number(raw.chaseLeadMeters);
+  const chaseLeadMeters: 20 | 30 | 40 = leadNum === 20 || leadNum === 30 || leadNum === 40 ? leadNum : 30;
+  return {
+    roomId: typeof raw.roomId === 'string' ? raw.roomId : '',
+    roomName: typeof raw.roomName === 'string' && raw.roomName ? raw.roomName : `${hostName}的房间`,
+    hostName,
+    count: Number(raw.count) || 1,
+    maxPlayers: Number(raw.maxPlayers) || MAX_ROOM_PLAYERS,
+    casual: raw.casual !== false,
+    mode: raw.mode === 'chase' ? 'chase' : 'coop',
+    region: raw.region === 'cf' ? 'cf' : raw.region === 'cn' ? 'cn' : fallbackRegion,
+    hasPassword: Boolean(raw.hasPassword),
+    chaseLeadMeters,
+  };
 }
 
 function endpoint(params: Record<string, string>, region: ServerRegion = menu.region) {
@@ -354,7 +405,10 @@ function formatTransportError(
   };
 }
 
-export function listRooms(region: ServerRegion = menu.region): Promise<PublicRoom[]> {
+export function listRooms(
+  region: ServerRegion = menu.region,
+  modeFilter: RoomGameMode | 'any' = 'any'
+): Promise<PublicRoom[]> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let opened = false;
@@ -372,7 +426,9 @@ export function listRooms(region: ServerRegion = menu.region): Promise<PublicRoo
     };
     let socket: WebSocket;
     try {
-      socket = new WebSocket(endpoint({ action: 'list' }, region));
+      const params: Record<string, string> = { action: 'list' };
+      if (modeFilter !== 'any') params.mode = modeFilter;
+      socket = new WebSocket(endpoint(params, region));
     } catch {
       reject(Error(formatTransportError(region, 'closed', 1006, 'list').message));
       return;
@@ -386,8 +442,14 @@ export function listRooms(region: ServerRegion = menu.region): Promise<PublicRoo
     socket.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data);
-        if (data.type === 'list' && Array.isArray(data.rooms)) finish(undefined, data.rooms);
-        else finish(Error(data.message || '无法获取房间列表'));
+        if (data.type === 'list' && Array.isArray(data.rooms)) {
+          const normalized = (data.rooms as Record<string, unknown>[]).map((r) =>
+            normalizePublicRoom(r, region)
+          );
+          finish(undefined, normalized);
+        } else {
+          finish(Error(data.message || '无法获取房间列表'));
+        }
       } catch {
         finish(Error('房间列表数据格式异常'));
       }
@@ -400,6 +462,33 @@ export function listRooms(region: ServerRegion = menu.region): Promise<PublicRoo
   });
 }
 
+export async function fetchPublicRoomsHttp(
+  region: ServerRegion = menu.region,
+  modeFilter: RoomGameMode | 'any' = 'any'
+): Promise<PublicRoom[]> {
+  try {
+    const base = getHttpApiBase(region);
+    const url = new URL('/api/rooms', base);
+    if (modeFilter !== 'any') url.searchParams.set('mode', modeFilter);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(url.toString(), { signal: controller.signal, cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { rooms?: Record<string, unknown>[] };
+        if (Array.isArray(data.rooms)) {
+          return data.rooms.map((r) => normalizePublicRoom(r, region));
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fall back to WS action=list seamlessly
+  }
+  return listRooms(region, modeFilter);
+}
+
 type Action =
   | { type: 'ready'; ready: boolean }
   | {
@@ -409,6 +498,8 @@ type Action =
       mode?: RoomGameMode;
       chaseLeadMeters?: 20 | 30 | 40;
       chaseDurationMs?: number;
+      roomName?: string;
+      password?: string;
     }
   | { type: 'assignRole'; slot: number }
   | { type: 'kick'; slot: number }
@@ -428,8 +519,13 @@ export function sendAction(action: Action) {
 
 function persist(value: string) {
   try {
-    if (value) sessionStorage.setItem(STORE_KEY, value);
-    else sessionStorage.removeItem(STORE_KEY);
+    if (value) {
+      sessionStorage.setItem(STORE_KEY, value);
+      localStorage.setItem(STORE_KEY, value);
+    } else {
+      sessionStorage.removeItem(STORE_KEY);
+      localStorage.removeItem(STORE_KEY);
+    }
   } catch {
     /* optional */
   }
@@ -437,8 +533,9 @@ function persist(value: string) {
 
 export function resumeSaved(room: string, hintRegion?: ServerRegion | null) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(STORE_KEY) || 'null');
-    if (saved?.room === room && saved.token) {
+    const raw = sessionStorage.getItem(STORE_KEY) || localStorage.getItem(STORE_KEY);
+    const saved = JSON.parse(raw || 'null');
+    if (saved?.room === room && saved.token && (!saved.savedAt || Date.now() - saved.savedAt < 60_000)) {
       const region = hintRegion ?? normalizeRegion(saved.region) ?? menu.region;
       ticket = saved.token;
       activeRoomRegion = region;
@@ -510,7 +607,7 @@ function handle(data: Incoming, region: ServerRegion, notice = '') {
       if (!prev || prev.round !== s.round || s.phase === 'lobby') flushGame();
       if (token) ticket = token;
       activeRoomRegion = region;
-      persist(JSON.stringify({ room: s.roomId, token: ticket, region }));
+      persist(JSON.stringify({ room: s.roomId, token: ticket, region, savedAt: Date.now() }));
       deadline = 0;
       history.replaceState(null, '', '/?room=' + encodeURIComponent(s.roomId) + '&server=' + region);
       elapsed = s.elapsedMs;
@@ -609,7 +706,7 @@ export function leaveRoom() {
   stop();
 }
 
-export function joinRoom(name: string, room: string, explicitRegion?: ServerRegion) {
+export function joinRoom(name: string, room: string, explicitRegion?: ServerRegion, password?: string) {
   const cleaned = room.trim().toLowerCase();
   const prevRegion = menu.region;
   const inferred = explicitRegion ?? getRegionHintFromCode(cleaned) ?? prevRegion;
@@ -620,19 +717,18 @@ export function joinRoom(name: string, room: string, explicitRegion?: ServerRegi
       /* optional */
     }
   }
-  lastRetryAction = { kind: 'join', name, room: cleaned };
+  lastRetryAction = { kind: 'join', name, room: cleaned, password };
   patch({ region: inferred, lobbyNotice: '' });
-  connect(
-    { action: 'join', room: cleaned, name },
-    {
-      region: inferred,
-      crossProbeAllowed: !explicitRegion,
-      autoNotice:
-        !explicitRegion && inferred !== prevRegion
-          ? `已根据房间号自动对齐至${REGION_LABELS[inferred]}`
-          : '',
-    }
-  );
+  const params: Record<string, string> = { action: 'join', room: cleaned, name };
+  if (password) params.password = password;
+  connect(params, {
+    region: inferred,
+    crossProbeAllowed: !explicitRegion,
+    autoNotice:
+      !explicitRegion && inferred !== prevRegion
+        ? `已根据房间号自动对齐至${REGION_LABELS[inferred]}`
+        : '',
+  });
 }
 
 export function createRoom(
@@ -641,10 +737,20 @@ export function createRoom(
   casual: boolean,
   explicitRegion?: ServerRegion,
   mode: RoomGameMode = 'coop',
-  chaseLeadMeters: 20 | 30 | 40 = 30
+  chaseLeadMeters: 20 | 30 | 40 = 30,
+  options?: { roomName?: string; password?: string }
 ) {
   const region = explicitRegion ?? menu.region;
-  lastRetryAction = { kind: 'create', name, isPublic, casual, mode, chaseLeadMeters };
+  lastRetryAction = {
+    kind: 'create',
+    name,
+    isPublic,
+    casual,
+    mode,
+    chaseLeadMeters,
+    roomName: options?.roomName,
+    password: options?.password,
+  };
   patch({ region, lobbyNotice: '' });
   const params: Record<string, string> = {
     action: 'create',
@@ -654,6 +760,39 @@ export function createRoom(
     mode,
   };
   if (mode === 'chase') params.chaseLead = String(chaseLeadMeters);
+  if (options?.roomName?.trim()) params.roomName = options.roomName.trim();
+  if (options?.password?.trim()) params.password = options.password.trim();
+  connect(params, { region });
+}
+
+export function quickMatch(
+  name: string,
+  preferredMode: RoomGameMode | 'any' = 'any',
+  options?: {
+    region?: ServerRegion;
+    casual?: boolean;
+    chaseLeadMeters?: 20 | 30 | 40;
+    roomName?: string;
+  }
+) {
+  const region = options?.region ?? menu.region;
+  lastRetryAction = {
+    kind: 'quickmatch',
+    name,
+    mode: preferredMode,
+    casual: options?.casual,
+    chaseLeadMeters: options?.chaseLeadMeters,
+    roomName: options?.roomName,
+  };
+  patch({ region, lobbyNotice: '' });
+  const params: Record<string, string> = {
+    action: 'quickmatch',
+    name,
+    mode: preferredMode,
+    casual: options?.casual === false ? '0' : '1',
+  };
+  if (options?.chaseLeadMeters) params.chaseLead = String(options.chaseLeadMeters);
+  if (options?.roomName?.trim()) params.roomName = options.roomName.trim();
   connect(params, { region });
 }
 
@@ -668,10 +807,18 @@ export function switchRegionAndRetry() {
       lastRetryAction.casual,
       next,
       lastRetryAction.mode,
-      lastRetryAction.chaseLeadMeters
+      lastRetryAction.chaseLeadMeters,
+      { roomName: lastRetryAction.roomName, password: lastRetryAction.password }
     );
+  } else if (lastRetryAction.kind === 'quickmatch') {
+    quickMatch(lastRetryAction.name, lastRetryAction.mode, {
+      region: next,
+      casual: lastRetryAction.casual,
+      chaseLeadMeters: lastRetryAction.chaseLeadMeters,
+      roomName: lastRetryAction.roomName,
+    });
   } else {
-    joinRoom(lastRetryAction.name, lastRetryAction.room, next);
+    joinRoom(lastRetryAction.name, lastRetryAction.room, next, lastRetryAction.password);
   }
 }
 
@@ -812,9 +959,16 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
           : code === 4003
             ? '房主已将你移出房间。'
             : `连接被服务器关闭（代码 ${code}）。`);
-      const canSwitch = !['room_full', 'room_started', 'kicked', 'host_reconnecting', 'room_not_found'].includes(
-        lastServerErrorCode
-      );
+      const canSwitch = ![
+        'room_full',
+        'room_started',
+        'kicked',
+        'host_reconnecting',
+        'room_not_found',
+        'password_required',
+        'wrong_password',
+        'profanity_rejected',
+      ].includes(lastServerErrorCode);
       stop(errMsg, lastServerErrorCode || `close_${code}`, canSwitch);
       return;
     }
@@ -947,3 +1101,13 @@ export const networkTransport = {
     if (gameRunning()) send({ type: 'event', payload });
   },
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    const s = getSession();
+    if (menu.status === 'reconnecting' && !ws && s && ticket && (!deadline || Date.now() < deadline)) {
+      clearTimeout(retryTimer);
+      connect({ action: 'resume', room: s.roomId, token: ticket }, { region: activeRoomRegion });
+    }
+  });
+}

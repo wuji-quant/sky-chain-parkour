@@ -26,3 +26,17 @@ dist-ssr
 tmp_colab/
 *.zip
 .wrangler/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Desktop (Steam / Electron) & Android signing/build artifacts
+desktop/dist/
+desktop/release/
+desktop/node_modules/
+desktop/steam_appid.txt
+android/keystore.properties
+*.jks
+*.keystore

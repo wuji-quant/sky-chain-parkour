@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#12151e" />
+    <title>Account Deletion Guide · 账号与数据永久删除指南 — Sky Chain Parkour (云链浮迹)</title>
+    <style>
+      :root {
+        --bg-0: #0c1018;
+        --bg-1: #141a28;
+        --glass: rgba(20, 26, 40, 0.8);
+        --border: rgba(255, 218, 147, 0.24);
+        --gold: #ffda93;
+        --gold-soft: rgba(255, 218, 147, 0.14);
+        --danger: #ff8e8e;
+        --danger-bg: rgba(196, 48, 62, 0.16);
+        --danger-border: rgba(255, 132, 132, 0.42);
+        --mint: #9de8c2;
+        --text: #f7f3e8;
+        --muted: #c8c3b8;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background:
+          radial-gradient(1200px 640px at 82% -10%, rgba(255, 218, 147, 0.14), transparent 60%),
+          radial-gradient(900px 560px at 10% 105%, rgba(196, 62, 76, 0.12), transparent 60%),
+          linear-gradient(160deg, var(--bg-0), var(--bg-1));
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        line-height: 1.72;
+      }
+      .shell {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: max(28px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(56px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+      }
+      header {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+        gap: 14px; padding-bottom: 18px; margin-bottom: 24px; border-bottom: 1px solid var(--border);
+      }
+      .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--text); }
+      .brand-mark {
+        width: 40px; height: 40px; border-radius: 11px;
+        background: linear-gradient(145deg, #27324a, #151a26);
+        border: 1px solid var(--border);
+        display: grid; place-items: center; color: var(--gold); font-weight: 800;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+      .brand-title { font-size: 17px; font-weight: 700; }
+      .brand-sub { font-size: 12px; color: var(--gold); letter-spacing: 0.14em; text-transform: uppercase; }
+      .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .lang-group {
+        display: inline-flex; background: rgba(11, 15, 24, 0.85);
+        border: 1px solid var(--border); border-radius: 8px; padding: 3px;
+      }
+      .lang-btn {
+        border: 0; background: transparent; color: var(--muted);
+        padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;
+      }
+      .lang-btn.active { background: var(--gold); color: #161922; }
+      .back-link {
+        color: var(--gold); text-decoration: none; font-size: 13px; font-weight: 600;
+        padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--gold-soft);
+      }
+      .back-link:hover { background: rgba(255, 218, 147, 0.24); }
+      .card {
+        background: var(--glass);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: clamp(22px, 4vw, 38px);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+      }
+      h1 { margin: 0 0 8px; font-size: clamp(26px, 4vw, 36px); color: var(--gold); }
+      .meta { font-size: 13px; color: var(--muted); margin-bottom: 22px; display: flex; flex-wrap: wrap; gap: 10px 20px; }
+      h2 {
+        margin: 28px 0 12px; font-size: 19px; color: #fff2d1;
+        padding-left: 12px; border-left: 3px solid var(--gold);
+      }
+      p { margin: 10px 0; color: #ece7dc; }
+      .steps {
+        counter-reset: step;
+        list-style: none;
+        padding: 0;
+        margin: 14px 0 20px;
+        display: grid;
+        gap: 10px;
+      }
+      .steps li {
+        counter-increment: step;
+        padding: 13px 16px 13px 48px;
+        position: relative;
+        background: rgba(12, 16, 26, 0.65);
+        border: 1px solid rgba(255, 218, 147, 0.18);
+        border-radius: 10px;
+      }
+      .steps li::before {
+        content: counter(step);
+        position: absolute;
+        left: 14px;
+        top: 13px;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--gold);
+        color: #161922;
+        font-weight: 800;
+        font-size: 13px;
+        display: grid;
+        place-items: center;
+      }
+      table { width: 100%; border-collapse: collapse; margin: 14px 0 18px; font-size: 14px; }
+      th, td {
+        text-align: left; padding: 11px 12px;
+        border-bottom: 1px solid rgba(255, 232, 186, 0.14); vertical-align: top;
+      }
+      th { color: var(--gold); background: rgba(255, 218, 147, 0.07); font-weight: 600; }
+      .badge-erased {
+        display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700;
+        background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger);
+      }
+      .badge-zero {
+        display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700;
+        background: rgba(157, 232, 194, 0.16); border: 1px solid rgba(157, 232, 194, 0.42); color: var(--mint);
+      }
+      .cta-box {
+        margin: 18px 0;
+        padding: 18px 20px;
+        border-radius: 12px;
+        background: rgba(12, 16, 26, 0.72);
+        border: 1px solid var(--border);
+      }
+      .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+      .btn-primary {
+        display: inline-block; padding: 11px 18px; border-radius: 8px;
+        background: var(--gold); color: #151923; font-weight: 700; text-decoration: none; font-size: 14px;
+      }
+      .btn-primary:hover { background: #ffecbe; }
+      .btn-secondary {
+        display: inline-block; padding: 11px 18px; border-radius: 8px;
+        border: 1px solid var(--border); color: var(--gold); text-decoration: none; font-weight: 600; font-size: 14px;
+      }
+      .btn-secondary:hover { background: var(--gold-soft); }
+      a { color: var(--gold); }
+      footer {
+        margin-top: 26px; padding-top: 18px; border-top: 1px solid rgba(255, 232, 186, 0.16);
+        display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+        font-size: 13px; color: var(--muted);
+      }
+      footer nav { display: flex; gap: 16px; flex-wrap: wrap; }
+      [data-lang] { display: none; }
+      html[data-active-lang="en"] [data-lang="en"],
+      html[data-active-lang="zh"] [data-lang="zh"] { display: block; }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">▲</span>
+          <span>
+            <span class="brand-title">Sky Chain Parkour · 云链浮迹</span><br />
+            <span class="brand-sub">Google Play &amp; Steam Account Deletion Portal</span>
+          </span>
+        </a>
+        <div class="controls">
+          <div class="lang-group" role="group" aria-label="Language switcher">
+            <button class="lang-btn" type="button" data-set-lang="en">English</button>
+            <button class="lang-btn" type="button" data-set-lang="zh">简体中文</button>
+          </div>
+          <a class="back-link" href="/">← Open Web App / 打开网页版</a>
+        </div>
+      </header>
+
+      <main class="card">
+        <article data-lang="en">
+          <h1>Account &amp; Cloud Data Deletion</h1>
+          <div class="meta">
+            <span><strong>App:</strong> Sky Chain Parkour</span>
+            <span><strong>Android Package:</strong> <code>xyz.wzdong.skychainparkour</code></span>
+            <span><strong>Developer:</strong> wzdong</span>
+            <span><strong>Support:</strong> <a href="mailto:support@wzdong.xyz">support@wzdong.xyz</a></span>
+          </div>
+
+          <p>
+            Players of <strong>Sky Chain Parkour</strong> can permanently delete their account and 100% of associated
+            cloud data at any time. Deletion is immediate inside the app and irreversible.
+          </p>
+
+          <h2>Option A: Instant 1-Click In-App Deletion (Recommended)</h2>
+          <p>Available on Web (<code>https://play.wzdong.xyz</code>), Windows / Steam Desktop, and Android:</p>
+          <ol class="steps">
+            <li>Launch <strong>Sky Chain Parkour</strong> and sign in to the account you want to delete (works for both email accounts and guest accounts).</li>
+            <li>On the main menu, open <strong>Account</strong> (top account bar).</li>
+            <li>Scroll to <strong>Danger Zone</strong> and click <strong>Delete Account</strong>.</li>
+            <li>Confirm deletion (enter your account password if registered, or confirm the deletion prompt for guest accounts) and press <strong>Confirm Permanent Deletion</strong>.</li>
+            <li>Your session is immediately revoked and all cloud records are erased from our servers at once.</li>
+          </ol>
+
+          <h2>Data Permanently Erased vs. Data Retained</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Data Category</th>
+                <th>Action on Deletion</th>
+                <th>Retention Period</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Account Identity &amp; Credentials</strong> (user ID, email, password hash, refresh tokens)</td>
+                <td><span class="badge-erased">Permanently Erased</span></td>
+                <td>0 days (deleted immediately)</td>
+              </tr>
+              <tr>
+                <td><strong>Player Profile</strong> (nickname, preset avatar ID, cape color, friend code)</td>
+                <td><span class="badge-erased">Permanently Erased</span></td>
+                <td>0 days (deleted immediately)</td>
+              </tr>
+              <tr>
+                <td><strong>Cloud Records &amp; Leaderboards</strong> (best altitude, summit time, chase stats, achievements, run history)</td>
+                <td><span class="badge-erased">Permanently Erased</span></td>
+                <td>0 days (deleted immediately)</td>
+              </tr>
+              <tr>
+                <td><strong>Social &amp; Safety Lists</strong> (friends list, blocklist, cloud preference sync)</td>
+                <td><span class="badge-erased">Permanently Erased</span></td>
+                <td>0 days (deleted immediately)</td>
+              </tr>
+              <tr>
+                <td><strong>Personal Data Retained After Deletion</strong></td>
+                <td><span class="badge-zero">0 Records Retained</span></td>
+                <td>None — zero personal or account data is retained after deletion.</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h2>Option B: Request Deletion Without the App Installed</h2>
+          <div class="cta-box">
+            <p>
+              If you already uninstalled <strong>Sky Chain Parkour</strong> on Android or Steam, you can either sign in
+              directly on the Web client (<a href="/">https://play.wzdong.xyz</a>) to use Option A immediately, OR email
+              our support team to complete deletion manually:
+            </p>
+            <ul>
+              <li><strong>Email:</strong> <a href="mailto:support@wzdong.xyz?subject=Sky%20Chain%20Parkour%20-%20Account%20Deletion%20Request&amp;body=Please%20permanently%20delete%20my%20Sky%20Chain%20Parkour%20account.%0A%0ARegistered%20Email%20or%20Friend%20Code%3A%20%0AIn-game%20Nickname%3A%20">support@wzdong.xyz</a></li>
+              <li><strong>Subject:</strong> <code>Sky Chain Parkour - Account Deletion Request</code></li>
+              <li><strong>Required Verification Info:</strong> Your registered email address (or Friend Code for guest accounts) and in-game nickname.</li>
+              <li><strong>Processing Time:</strong> Verified email requests are completed within <strong>48 hours</strong> (maximum 7 business days), with written confirmation once all records are erased.</li>
+            </ul>
+            <div class="btn-row">
+              <a class="btn-primary" href="/">Open Web Client to Delete Immediately</a>
+              <a class="btn-secondary" href="mailto:support@wzdong.xyz?subject=Sky%20Chain%20Parkour%20-%20Account%20Deletion%20Request&amp;body=Please%20permanently%20delete%20my%20Sky%20Chain%20Parkour%20account.%0A%0ARegistered%20Email%20or%20Friend%20Code%3A%20%0AIn-game%20Nickname%3A%20">Email Deletion Request</a>
+            </div>
+          </div>
+        </article>
+
+        <article data-lang="zh">
+          <h1>账号与云端数据永久删除指南</h1>
+          <div class="meta">
+            <span><strong>应用名称：</strong>云链浮迹 · Sky Chain Parkour</span>
+            <span><strong>Android 包名：</strong><code>xyz.wzdong.skychainparkour</code></span>
+            <span><strong>开发者：</strong>wzdong</span>
+            <span><strong>支持邮箱：</strong><a href="mailto:support@wzdong.xyz">support@wzdong.xyz</a></span>
+          </div>
+
+          <p>
+            <strong>《云链浮迹》</strong>的所有玩家均可随时永久删除自己的账号及 100% 关联的云端数据。应用内注销即时生效且不可撤销。
+          </p>
+
+          <h2>方式一：应用内一键即时注销（推荐）</h2>
+          <p>适用于网页端（<code>https://play.wzdong.xyz</code>）、Windows / Steam 桌面端及 Android 客户端：</p>
+          <ol class="steps">
+            <li>打开<strong>《云链浮迹》</strong>并登录您希望注销的账号（同时支持正式邮箱账号与游客账号）。</li>
+            <li>在主菜单顶部点击<strong>账号（Account）</strong>进入个人中心。</li>
+            <li>滚动至底部的<strong>危险操作（Danger Zone）</strong>区域，点击<strong>永久注销账号（Delete Account）</strong>。</li>
+            <li>按提示完成二次确认（正式账号需输入登录密码，游客账号直接确认），点击<strong>确认永久删除</strong>。</li>
+            <li>您的登录令牌将立即失效，服务器上的全部个人云端记录将同步彻底清空。</li>
+          </ol>
+
+          <h2>永久删除范围与留存说明</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>数据类别</th>
+                <th>注销后处理方式</th>
+                <th>保留期限</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>账号身份与鉴权凭证</strong>（用户 ID、注册邮箱、密码哈希、刷新令牌）</td>
+                <td><span class="badge-erased">永久删除</span></td>
+                <td>0 天（即时清空）</td>
+              </tr>
+              <tr>
+                <td><strong>个人资料</strong>（玩家昵称、预设头像 ID、披风配色、好友码）</td>
+                <td><span class="badge-erased">永久删除</span></td>
+                <td>0 天（即时清空）</td>
+              </tr>
+              <tr>
+                <td><strong>成绩与排行榜记录</strong>（最高海拔、登顶耗时、追逐胜负统计、成就与历史对局）</td>
+                <td><span class="badge-erased">永久删除</span></td>
+                <td>0 天（即时清空）</td>
+              </tr>
+              <tr>
+                <td><strong>社交与安全列表</strong>（好友关系、拉黑名单、云端同步配置）</td>
+                <td><span class="badge-erased">永久删除</span></td>
+                <td>0 天（即时清空）</td>
+              </tr>
+              <tr>
+                <td><strong>注销后留存的个人数据</strong></td>
+                <td><span class="badge-zero">留存 0 条记录</span></td>
+                <td>无 — 注销完成后不保留任何个人或账号关联数据。</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h2>方式二：已卸载客户端时的网页 / 邮件删除通道</h2>
+          <div class="cta-box">
+            <p>
+              如果您已经卸载了手机端或 Steam 客户端，您可以直接访问网页版（<a href="/">https://play.wzdong.xyz</a>）登录后按方式一即时删除，也可以发送邮件委托我们人工核验并彻底删除：
+            </p>
+            <ul>
+              <li><strong>收件邮箱：</strong><a href="mailto:support@wzdong.xyz?subject=%E4%BA%91%E9%93%BE%E6%B5%AE%E8%BF%B9%20-%20%E8%B4%A6%E5%8F%B7%E6%B0%B8%E4%B9%85%E5%88%A0%E9%99%A4%E7%94%B3%E8%AF%B7&amp;body=%E8%AF%B7%E6%B0%B8%E4%B9%85%E5%88%A0%E9%99%A4%E6%88%91%E7%9A%84%E3%80%8A%E4%BA%91%E9%93%BE%E6%B5%AE%E8%BF%B9%E3%80%8B%E8%B4%A6%E5%8F%B7%E5%8F%8A%E5%85%A8%E9%83%A8%E4%BA%91%E7%AB%AF%E6%95%B0%E6%8D%AE%E3%80%82%0A%0A%E6%B3%A8%E5%86%8C%E9%82%AE%E7%AE%B1%E6%88%96%E5%A5%BD%E5%8F%8B%E7%A0%81%EF%BC%9A%0A%E6%B8%B8%E6%88%8F%E6%98%B5%E7%A7%B0%EF%BC%9A">support@wzdong.xyz</a></li>
+              <li><strong>邮件主题：</strong><code>云链浮迹 - 账号永久删除申请</code></li>
+              <li><strong>核验信息：</strong>请提供您的注册邮箱（游客账号提供好友码）及游戏昵称，以便核实身份。</li>
+              <li><strong>处理时效：</strong>核验通过后通常在 <strong>48 小时内</strong>完成全部数据清空（最晚不超过 7 个工作日），并回复确认邮件。</li>
+            </ul>
+            <div class="btn-row">
+              <a class="btn-primary" href="/">前往网页版立即自助注销</a>
+              <a class="btn-secondary" href="mailto:support@wzdong.xyz?subject=%E4%BA%91%E9%93%BE%E6%B5%AE%E8%BF%B9%20-%20%E8%B4%A6%E5%8F%B7%E6%B0%B8%E4%B9%85%E5%88%A0%E9%99%A4%E7%94%B3%E8%AF%B7&amp;body=%E8%AF%B7%E6%B0%B8%E4%B9%85%E5%88%A0%E9%99%A4%E6%88%91%E7%9A%84%E3%80%8A%E4%BA%91%E9%93%BE%E6%B5%AE%E8%BF%B9%E3%80%8B%E8%B4%A6%E5%8F%B7%E5%8F%8A%E5%85%A8%E9%83%A8%E4%BA%91%E7%AB%AF%E6%95%B0%E6%8D%AE%E3%80%82%0A%0A%E6%B3%A8%E5%86%8C%E9%82%AE%E7%AE%B1%E6%88%96%E5%A5%BD%E5%8F%8B%E7%A0%81%EF%BC%9A%0A%E6%B8%B8%E6%88%8F%E6%98%B5%E7%A7%B0%EF%BC%9A">发送邮件申请删除</a>
+            </div>
+          </div>
+        </article>
+
+        <footer>
+          <span>© 2026 wzdong · Sky Chain Parkour (云链浮迹)</span>
+          <nav aria-label="Legal navigation">
+            <a href="/privacy/">Privacy / 隐私政策</a>
+            <a href="/terms/">Terms / 服务条款</a>
+            <a href="/account-deletion/">Account Deletion / 账号删除</a>
+          </nav>
+        </footer>
+      </main>
+    </div>
+
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var urlLang = params.get('lang');
+        var saved = null;
+        try { saved = localStorage.getItem('skychain-legal-lang'); } catch (e) {}
+        var initial = (urlLang === 'en' || urlLang === 'zh')
+          ? urlLang
+          : (saved === 'en' || saved === 'zh')
+            ? saved
+            : (/^zh/i.test(navigator.language || '') ? 'zh' : 'en');
+        function apply(lang) {
+          document.documentElement.setAttribute('data-active-lang', lang);
+          document.documentElement.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
+          document.querySelectorAll('[data-set-lang]').forEach(function (btn) {
+            btn.classList.toggle('active', btn.getAttribute('data-set-lang') === lang);
+          });
+          try { localStorage.setItem('skychain-legal-lang', lang); } catch (e) {}
+        }
+        document.querySelectorAll('[data-set-lang]').forEach(function (btn) {
+          btn.addEventListener('click', function () { apply(btn.getAttribute('data-set-lang')); });
+        });
+        apply(initial);
+      })();
+    </script>
+  </body>
+</html>

@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { LevelStage } from '../level/levelData';
 import { PHYSICS } from '../physics/constants';
-import { runtimeRef } from '../store/gameStore';
+import { runtimeRef, useGameStore } from '../store/gameStore';
 import { applyGhibliRimShader, foliageWindTimeUniform } from '../graphics/ghibliMaterials';
 import {
   InstancedBushPlacement,
@@ -378,6 +378,7 @@ export function ChunkFoliageEcosystem({
   active: boolean;
 }) {
   const assets = useMemo(() => getSharedFoliageAssets(), []);
+  const grassDensity = useGameStore((s) => s.grassDensity);
 
   const flowerRef = useRef<THREE.InstancedMesh>(null);
   const boulderRef = useRef<THREE.InstancedMesh>(null);
@@ -565,6 +566,16 @@ export function ChunkFoliageEcosystem({
     populateInstanced(boulderRef.current, buckets.boulders, true);
     populateInstanced(vineRef.current, buckets.vines, true);
   }, [buckets]);
+
+  useEffect(() => {
+    const ratio = Math.min(1, Math.max(0.25, grassDensity));
+    if (flowerRef.current) {
+      flowerRef.current.count = Math.floor(buckets.flowers.length * ratio);
+    }
+    if (vineRef.current) {
+      vineRef.current.count = Math.floor(buckets.vines.length * Math.min(1, ratio + 0.15));
+    }
+  }, [buckets, grassDensity]);
 
   return (
     <group name="chunk-foliage-ecosystem">

@@ -17,7 +17,63 @@ import {
   RoomNetworkState,
 } from '../network/syncProtocol';
 
-export type QualityTier = 'low' | 'high' | 'ultra';
+import { t } from '../i18n';
+
+export type QualityPreset = 'battery' | 'smooth' | 'high' | 'ultra';
+export type QualityTier = QualityPreset | 'low';
+export type ShadowQuality = 'off' | 'low' | 'medium' | 'high';
+export type FpsCap = 30 | 60 | 120 | 0;
+export type TouchControlsMode = 'auto' | 'on' | 'off';
+
+export const QUALITY_PRESETS: readonly QualityPreset[] = ['battery', 'smooth', 'high', 'ultra'] as const;
+
+export interface GraphicsPresetConfig {
+  renderScale: number;
+  shadowQuality: ShadowQuality;
+  bloomEnabled: boolean;
+  grassDensity: number;
+  fpsCap: FpsCap;
+}
+
+export const QUALITY_PRESET_DEFAULTS: Record<QualityPreset, GraphicsPresetConfig> = {
+  battery: {
+    renderScale: 0.75,
+    shadowQuality: 'off',
+    bloomEnabled: false,
+    grassDensity: 0.25,
+    fpsCap: 60,
+  },
+  smooth: {
+    renderScale: 0.9,
+    shadowQuality: 'low',
+    bloomEnabled: false,
+    grassDensity: 0.5,
+    fpsCap: 60,
+  },
+  high: {
+    renderScale: 1.2,
+    shadowQuality: 'medium',
+    bloomEnabled: true,
+    grassDensity: 0.85,
+    fpsCap: 0,
+  },
+  ultra: {
+    renderScale: 1.45,
+    shadowQuality: 'high',
+    bloomEnabled: true,
+    grassDensity: 1.0,
+    fpsCap: 0,
+  },
+};
+
+export function normalizeQualityTier(tier: string | QualityTier | null | undefined): QualityPreset {
+  if (tier === 'battery') return 'battery';
+  if (tier === 'smooth' || tier === 'low') return 'smooth';
+  if (tier === 'ultra') return 'ultra';
+  if (tier === 'high') return 'high';
+  return 'high';
+}
+
 export type ActiveGameMode = 'coop' | 'ai_chase' | 'online_chase';
 export type AiChaseStatus = 'idle' | 'countdown' | 'running' | 'caught' | 'escaped';
 export type ChaseLeadMeters = 20 | 30 | 40;
@@ -33,7 +89,14 @@ export interface AiChaseResult {
 
 const BEST_ALTITUDE_KEY = 'skychain_best_altitude_v3';
 const SENSITIVITY_KEY = 'skychain_mouse_sens_v2';
-const QUALITY_KEY = 'skychain_quality_v6';
+const QUALITY_KEY = 'skychain_quality_v7';
+const LEGACY_QUALITY_KEY = 'skychain_quality_v6';
+const RENDER_SCALE_KEY = 'skychain_render_scale_v1';
+const SHADOW_QUALITY_KEY = 'skychain_shadow_quality_v1';
+const BLOOM_ENABLED_KEY = 'skychain_bloom_enabled_v1';
+const GRASS_DENSITY_KEY = 'skychain_grass_density_v1';
+const FPS_CAP_KEY = 'skychain_fps_cap_v1';
+const TOUCH_MODE_KEY = 'skychain_touch_mode_v1';
 const BGM_VOLUME_KEY = 'skychain_bgm_vol';
 const SFX_VOLUME_KEY = 'skychain_sfx_vol';
 
@@ -56,22 +119,95 @@ function saveNumber(key: string, val: number): void {
   }
 }
 
-function loadQualityTier(): QualityTier {
+function saveString(key: string, val: string): void {
   try {
-    const raw = window.localStorage.getItem(QUALITY_KEY);
-    if (raw === 'low' || raw === 'high' || raw === 'ultra') return raw;
+    window.localStorage.setItem(key, val);
   } catch {
-    // ignore
+    // ignore storage errors
   }
-  return 'high'; // Default: High (prioritizes rock-solid 60 FPS with crisp visuals)
 }
 
-function saveQualityTier(tier: QualityTier): void {
+function detectRecommendedQualityTier(): QualityPreset {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'high';
+  const ua = navigator.userAgent || '';
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(ua);
+  const coarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+  const smallViewport = Math.min(window.screen?.width || 1920, window.screen?.height || 1080) <= 920;
+  const isMobileLike = isMobileUa || (coarsePointer && smallViewport);
+
+  const cores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 8;
+  const memGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+
+  if (isMobileLike) {
+    if (memGb <= 3 || cores <= 4) return 'battery';
+    return 'smooth';
+  }
+  if (memGb <= 2 || cores <= 2) return 'smooth';
+  return 'high';
+}
+
+function loadQualityTier(): QualityPreset {
   try {
-    window.localStorage.setItem(QUALITY_KEY, tier);
+    const raw = window.localStorage.getItem(QUALITY_KEY);
+    if (raw === 'battery' || raw === 'smooth' || raw === 'high' || raw === 'ultra' || raw === 'low') {
+      return normalizeQualityTier(raw);
+    }
+    const legacy = window.localStorage.getItem(LEGACY_QUALITY_KEY);
+    if (legacy === 'low' || legacy === 'high' || legacy === 'ultra') {
+      return normalizeQualityTier(legacy);
+    }
   } catch {
     // ignore
   }
+  return detectRecommendedQualityTier();
+}
+
+function saveQualityTier(tier: QualityPreset): void {
+  saveString(QUALITY_KEY, tier);
+}
+
+function loadShadowQuality(fallback: ShadowQuality): ShadowQuality {
+  try {
+    const raw = window.localStorage.getItem(SHADOW_QUALITY_KEY);
+    if (raw === 'off' || raw === 'low' || raw === 'medium' || raw === 'high') return raw;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function loadBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === 'true' || raw === '1') return true;
+    if (raw === 'false' || raw === '0') return false;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function loadFpsCap(fallback: FpsCap): FpsCap {
+  try {
+    const raw = window.localStorage.getItem(FPS_CAP_KEY);
+    if (raw !== null) {
+      const n = Number.parseInt(raw, 10);
+      if (n === 30 || n === 60 || n === 120 || n === 0) return n;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function loadTouchMode(): TouchControlsMode {
+  try {
+    const raw = window.localStorage.getItem(TOUCH_MODE_KEY);
+    if (raw === 'auto' || raw === 'on' || raw === 'off') return raw;
+  } catch {
+    // ignore
+  }
+  return 'auto';
 }
 
 export interface MovingPlatformRuntime {
@@ -202,7 +338,27 @@ const initialSession = onlineGame && getSession()?.phase !== 'lobby' ? getSessio
 const initialSize = initialSession?.members.length || 2;
 const initialLead = initialSession?.slot ?? 0;
 const initialBestAlt = typeof window !== 'undefined' ? loadNumber(BEST_ALTITUDE_KEY, 0, 0, 9999) : 0;
-const initialQuality = typeof window !== 'undefined' ? loadQualityTier() : 'high';
+const initialQuality: QualityPreset = typeof window !== 'undefined' ? loadQualityTier() : 'high';
+const initialPresetDefaults = QUALITY_PRESET_DEFAULTS[initialQuality];
+const initialRenderScale =
+  typeof window !== 'undefined'
+    ? loadNumber(RENDER_SCALE_KEY, initialPresetDefaults.renderScale, 0.65, 1.5)
+    : initialPresetDefaults.renderScale;
+const initialShadowQuality: ShadowQuality =
+  typeof window !== 'undefined'
+    ? loadShadowQuality(initialPresetDefaults.shadowQuality)
+    : initialPresetDefaults.shadowQuality;
+const initialBloomEnabled =
+  typeof window !== 'undefined'
+    ? loadBool(BLOOM_ENABLED_KEY, initialPresetDefaults.bloomEnabled)
+    : initialPresetDefaults.bloomEnabled;
+const initialGrassDensity =
+  typeof window !== 'undefined'
+    ? loadNumber(GRASS_DENSITY_KEY, initialPresetDefaults.grassDensity, 0.25, 1.0)
+    : initialPresetDefaults.grassDensity;
+const initialFpsCap: FpsCap =
+  typeof window !== 'undefined' ? loadFpsCap(initialPresetDefaults.fpsCap) : initialPresetDefaults.fpsCap;
+const initialTouchMode: TouchControlsMode = typeof window !== 'undefined' ? loadTouchMode() : 'auto';
 const initialBgmVolume = typeof window !== 'undefined' ? loadNumber(BGM_VOLUME_KEY, 0.65, 0, 1) : 0.65;
 const initialSfxVolume = typeof window !== 'undefined' ? loadNumber(SFX_VOLUME_KEY, 0.85, 0, 1) : 0.85;
 
@@ -217,7 +373,16 @@ export const runtimeRef = {
   activeChunkIdx: 0,
   chainDisabled: initialSession?.mode === 'chase',
   remoteSlots: new Set<number>(),
-  qualityTier: initialQuality as QualityTier,
+  qualityTier: initialQuality as QualityPreset,
+  graphics: {
+    renderScale: initialRenderScale,
+    shadowQuality: initialShadowQuality as ShadowQuality,
+    bloomEnabled: initialBloomEnabled,
+    grassDensity: initialGrassDensity,
+    fpsCap: initialFpsCap as FpsCap,
+  },
+  profileCapeColor: null as string | null,
+  profileAvatarId: null as string | null,
   party: createInitialParty(),
   segments: createInitialSegments(),
   altitude: 0,
@@ -321,6 +486,16 @@ export interface GameState {
   showHelp: boolean;
   showPerfOverlay: boolean;
   qualityTier: QualityTier;
+  renderScale: number;
+  shadowQuality: ShadowQuality;
+  bloomEnabled: boolean;
+  grassDensity: number;
+  fpsCap: FpsCap;
+  touchControlsMode: TouchControlsMode;
+  profileCapeColor: string | null;
+  profileAvatarId: string | null;
+  onboardingReplayNonce: number;
+  hintRevealNonce: number;
   shadersWarmed: boolean;
   pointerLocked: boolean;
   pauseMenuOpen: boolean;
@@ -368,6 +543,17 @@ export interface GameState {
   toggleCasualCheckpoints: () => void;
   toggleEndlessMode: () => void;
   setQualityTier: (tier: QualityTier) => void;
+  setRenderScale: (scale: number) => void;
+  setShadowQuality: (shadowQuality: ShadowQuality) => void;
+  setBloomEnabled: (enabled: boolean) => void;
+  setGrassDensity: (density: number) => void;
+  setFpsCap: (cap: FpsCap) => void;
+  setTouchControlsMode: (mode: TouchControlsMode) => void;
+  setProfileCapeColor: (color: string | null) => void;
+  setProfileAvatarId: (avatarId: string | null) => void;
+  setProfileAppearance: (capeColor: string | null, avatarId?: string | null) => void;
+  replayOnboarding: () => void;
+  revealControlHints: () => void;
   togglePerfOverlay: () => void;
   markShadersWarmed: () => void;
   activateCheckpoint: (id: string, pos: [number, number, number], label: string) => void;
@@ -421,6 +607,16 @@ export const useGameStore = create<GameState>((set, get) => ({
   showHelp: false,
   showPerfOverlay: false,
   qualityTier: initialQuality,
+  renderScale: initialRenderScale,
+  shadowQuality: initialShadowQuality,
+  bloomEnabled: initialBloomEnabled,
+  grassDensity: initialGrassDensity,
+  fpsCap: initialFpsCap,
+  touchControlsMode: initialTouchMode,
+  profileCapeColor: null,
+  profileAvatarId: null,
+  onboardingReplayNonce: 0,
+  hintRevealNonce: 0,
   shadersWarmed: false,
   pointerLocked: false,
   pauseMenuOpen: false,
@@ -741,15 +937,109 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   setQualityTier: (tier) => {
-    runtimeRef.qualityTier = tier;
-    saveQualityTier(tier);
-    const label = tier === 'low' ? '流畅 (优先极限帧率)' : tier === 'ultra' ? '极致 (开启 N8AO + 超密草海)' : '高清 (默认 · 稳 60 FPS)';
+    const normalized = normalizeQualityTier(tier);
+    const preset = QUALITY_PRESET_DEFAULTS[normalized];
+    runtimeRef.qualityTier = normalized;
+    runtimeRef.graphics.renderScale = preset.renderScale;
+    runtimeRef.graphics.shadowQuality = preset.shadowQuality;
+    runtimeRef.graphics.bloomEnabled = preset.bloomEnabled;
+    runtimeRef.graphics.grassDensity = preset.grassDensity;
+    runtimeRef.graphics.fpsCap = preset.fpsCap;
+
+    saveQualityTier(normalized);
+    saveNumber(RENDER_SCALE_KEY, preset.renderScale);
+    saveString(SHADOW_QUALITY_KEY, preset.shadowQuality);
+    saveString(BLOOM_ENABLED_KEY, String(preset.bloomEnabled));
+    saveNumber(GRASS_DENSITY_KEY, preset.grassDensity);
+    saveString(FPS_CAP_KEY, String(preset.fpsCap));
+
+    const labelKey =
+      normalized === 'battery'
+        ? 'settings.tierBattery'
+        : normalized === 'smooth'
+          ? 'settings.tierSmooth'
+          : normalized === 'ultra'
+            ? 'settings.tierUltra'
+            : 'settings.tierHigh';
     set((s) => ({
-      qualityTier: tier,
-      toastMessage: `画质档位已切换：${label}`,
+      qualityTier: normalized,
+      renderScale: preset.renderScale,
+      shadowQuality: preset.shadowQuality,
+      bloomEnabled: preset.bloomEnabled,
+      grassDensity: preset.grassDensity,
+      fpsCap: preset.fpsCap,
+      toastMessage: `${t('settings.graphicsPreset')}: ${t(labelKey)}`,
       toastNonce: s.toastNonce + 1,
     }));
   },
+
+  setRenderScale: (scale) => {
+    const clamped = Math.min(1.5, Math.max(0.65, Number.isFinite(scale) ? Number(scale.toFixed(2)) : 1.0));
+    runtimeRef.graphics.renderScale = clamped;
+    saveNumber(RENDER_SCALE_KEY, clamped);
+    set({ renderScale: clamped });
+  },
+
+  setShadowQuality: (shadowQuality) => {
+    runtimeRef.graphics.shadowQuality = shadowQuality;
+    saveString(SHADOW_QUALITY_KEY, shadowQuality);
+    set({ shadowQuality });
+  },
+
+  setBloomEnabled: (enabled) => {
+    runtimeRef.graphics.bloomEnabled = enabled;
+    saveString(BLOOM_ENABLED_KEY, String(enabled));
+    set({ bloomEnabled: enabled });
+  },
+
+  setGrassDensity: (density) => {
+    const clamped = Math.min(1.0, Math.max(0.25, Number.isFinite(density) ? Number(density.toFixed(2)) : 0.85));
+    runtimeRef.graphics.grassDensity = clamped;
+    saveNumber(GRASS_DENSITY_KEY, clamped);
+    set({ grassDensity: clamped });
+  },
+
+  setFpsCap: (cap) => {
+    const valid: FpsCap = cap === 30 || cap === 60 || cap === 120 || cap === 0 ? cap : 0;
+    runtimeRef.graphics.fpsCap = valid;
+    saveString(FPS_CAP_KEY, String(valid));
+    set({ fpsCap: valid });
+  },
+
+  setTouchControlsMode: (mode) => {
+    saveString(TOUCH_MODE_KEY, mode);
+    set({ touchControlsMode: mode });
+  },
+
+  setProfileCapeColor: (color) => {
+    runtimeRef.profileCapeColor = color;
+    set({ profileCapeColor: color });
+  },
+
+  setProfileAvatarId: (avatarId) => {
+    runtimeRef.profileAvatarId = avatarId;
+    set({ profileAvatarId: avatarId });
+  },
+
+  setProfileAppearance: (capeColor, avatarId) => {
+    runtimeRef.profileCapeColor = capeColor;
+    if (avatarId !== undefined) {
+      runtimeRef.profileAvatarId = avatarId;
+    }
+    set((s) => ({
+      profileCapeColor: capeColor,
+      profileAvatarId: avatarId !== undefined ? avatarId : s.profileAvatarId,
+    }));
+  },
+
+  replayOnboarding: () =>
+    set((s) => ({
+      onboardingReplayNonce: s.onboardingReplayNonce + 1,
+      showHelp: false,
+      pauseMenuOpen: false,
+    })),
+
+  revealControlHints: () => set((s) => ({ hintRevealNonce: s.hintRevealNonce + 1 })),
 
   togglePerfOverlay: () => set((s) => ({ showPerfOverlay: !s.showPerfOverlay })),
 

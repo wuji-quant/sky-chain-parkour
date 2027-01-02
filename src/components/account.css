@@ -1,0 +1,650 @@
+/* Commercial-grade Account, Leaderboard & Public Lobby UI styling matching menu.css */
+
+.scp-modal-backdrop {
+  --scp-gold: #ffda93;
+  --scp-ink: #141822;
+  --scp-panel: rgba(16, 20, 30, 0.96);
+  --scp-border: rgba(255, 218, 147, 0.3);
+  --scp-emerald: #72f0ba;
+  --scp-crimson: #ff7684;
+  --scp-muted: #c8c4bc;
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgba(8, 11, 18, 0.72);
+  backdrop-filter: blur(8px);
+  color: #fff9ed;
+  font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.scp-modal {
+  width: min(640px, 95vw);
+  max-height: min(86vh, 720px);
+  display: flex;
+  flex-direction: column;
+  background: var(--scp-panel);
+  border: 1px solid var(--scp-border);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.scp-modal.scp-modal-wide {
+  width: min(760px, 96vw);
+}
+
+.scp-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(255, 218, 147, 0.16);
+  background: linear-gradient(180deg, rgba(255, 218, 147, 0.08), transparent);
+}
+
+.scp-modal-title {
+  margin: 0;
+  font-family: 'STKaiti', 'KaiTi', 'Songti SC', 'SimSun', serif;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  color: var(--scp-gold);
+}
+
+.scp-close-btn {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  color: #fff9ed;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.scp-close-btn:hover {
+  background: rgba(255, 218, 147, 0.2);
+  border-color: var(--scp-gold);
+}
+
+.scp-modal-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.scp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid rgba(255, 218, 147, 0.16);
+  padding-bottom: 10px;
+}
+
+.scp-tab {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e4ded3;
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.scp-tab:hover {
+  background: rgba(255, 218, 147, 0.12);
+}
+
+.scp-tab[aria-selected='true'],
+.scp-tab.active {
+  background: rgba(255, 218, 147, 0.2);
+  border-color: var(--scp-gold);
+  color: var(--scp-gold);
+}
+
+.scp-form {
+  display: grid;
+  gap: 12px;
+}
+
+.scp-field {
+  display: grid;
+  gap: 5px;
+}
+
+.scp-field label {
+  font-size: 13px;
+  color: #e8decb;
+  font-weight: 600;
+}
+
+.scp-input,
+.scp-select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 218, 147, 0.34);
+  background: rgba(11, 16, 26, 0.85);
+  color: #ffffff;
+  font-size: 14px;
+  user-select: text;
+}
+
+.scp-input:focus,
+.scp-select:focus {
+  outline: 2px solid var(--scp-gold);
+  outline-offset: 1px;
+}
+
+.scp-btn-primary {
+  background: var(--scp-gold);
+  color: var(--scp-ink);
+  border: 0;
+  border-radius: 8px;
+  padding: 11px 16px;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.scp-btn-primary:hover:enabled {
+  background: #ffecbf;
+}
+
+.scp-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.scp-btn-secondary {
+  background: rgba(255, 218, 147, 0.14);
+  color: var(--scp-gold);
+  border: 1px solid rgba(255, 218, 147, 0.42);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.scp-btn-secondary:hover:enabled {
+  background: rgba(255, 218, 147, 0.24);
+}
+
+.scp-btn-ghost {
+  background: rgba(255, 255, 255, 0.06);
+  color: #e8e4dc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scp-btn-ghost:hover:enabled {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.scp-btn-danger {
+  background: rgba(196, 36, 56, 0.28);
+  color: #ffb8c0;
+  border: 1px solid rgba(255, 118, 132, 0.65);
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.scp-btn-danger:hover:enabled {
+  background: rgba(215, 42, 64, 0.45);
+}
+
+.scp-btn-danger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.scp-alert {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+.scp-alert-error {
+  background: rgba(145, 34, 44, 0.72);
+  border: 1px solid rgba(255, 118, 132, 0.6);
+  color: #ffe2e5;
+}
+
+.scp-alert-success {
+  background: rgba(20, 88, 64, 0.72);
+  border: 1px solid rgba(114, 240, 186, 0.55);
+  color: #d6fff0;
+}
+
+.scp-alert-info {
+  background: rgba(34, 56, 94, 0.72);
+  border: 1px solid rgba(142, 202, 230, 0.45);
+  color: #dcefff;
+}
+
+.scp-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--scp-muted);
+  font-size: 12.5px;
+  margin: 14px 0;
+}
+
+.scp-divider::before,
+.scp-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.scp-profile-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 218, 147, 0.2);
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.scp-avatar-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'STKaiti', 'KaiTi', serif;
+  font-size: 20px;
+  font-weight: 900;
+  color: #141822;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  flex: none;
+}
+
+.scp-avatar-badge-sm {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+}
+
+.scp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.scp-pill-gold {
+  background: rgba(255, 218, 147, 0.18);
+  border: 1px solid rgba(255, 218, 147, 0.5);
+  color: var(--scp-gold);
+}
+
+.scp-pill-emerald {
+  background: rgba(34, 150, 108, 0.28);
+  border: 1px solid rgba(114, 240, 186, 0.55);
+  color: #9ff8cf;
+}
+
+.scp-pill-crimson {
+  background: rgba(196, 36, 56, 0.3);
+  border: 1px solid rgba(255, 118, 132, 0.6);
+  color: #ffb8c0;
+}
+
+.scp-pill-slate {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #e4e0d8;
+}
+
+.scp-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.scp-stat-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: grid;
+  gap: 3px;
+}
+
+.scp-stat-card span {
+  font-size: 11.5px;
+  color: var(--scp-muted);
+}
+
+.scp-stat-card strong {
+  font-size: 17px;
+  color: var(--scp-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.scp-avatar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.scp-avatar-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff9ed;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.scp-avatar-option[aria-pressed='true'] {
+  border-color: var(--scp-gold);
+  background: rgba(255, 218, 147, 0.18);
+  color: var(--scp-gold);
+}
+
+.scp-cape-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.scp-cape-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+}
+
+.scp-cape-swatch[aria-pressed='true'] {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--scp-gold);
+}
+
+.scp-achievements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scp-list {
+  display: grid;
+  gap: 8px;
+}
+
+.scp-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.scp-danger-zone {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 10px;
+  background: rgba(125, 22, 34, 0.24);
+  border: 1px solid rgba(255, 118, 132, 0.45);
+  display: grid;
+  gap: 10px;
+}
+
+.scp-danger-zone h4 {
+  margin: 0;
+  color: #ffb8c0;
+  font-size: 15px;
+}
+
+.scp-danger-zone p {
+  margin: 0;
+  font-size: 13px;
+  color: #f4d2d6;
+  line-height: 1.5;
+}
+
+.scp-confirm-dialog {
+  padding: 14px;
+  border-radius: 10px;
+  background: rgba(18, 12, 18, 0.96);
+  border: 1px solid rgba(255, 118, 132, 0.72);
+  display: grid;
+  gap: 10px;
+}
+
+.scp-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Leaderboard Table */
+.scp-lb-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.scp-lb-myrank {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: rgba(255, 218, 147, 0.12);
+  border: 1px solid rgba(255, 218, 147, 0.4);
+  margin-bottom: 12px;
+  font-size: 13.5px;
+}
+
+.scp-lb-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.scp-lb-table th {
+  text-align: left;
+  font-size: 12px;
+  color: var(--scp-muted);
+  padding: 8px 8px;
+  border-bottom: 1px solid rgba(255, 218, 147, 0.2);
+}
+
+.scp-lb-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  vertical-align: middle;
+}
+
+.scp-lb-table tr.is-me {
+  background: rgba(255, 218, 147, 0.12);
+}
+
+.scp-rank-num {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--scp-gold);
+}
+
+/* Public Lobby Browser */
+.scp-lobby-browser {
+  --scp-gold: #ffda93;
+  --scp-ink: #141822;
+  --scp-muted: #d2cdc4;
+  display: grid;
+  gap: 12px;
+  color: #fff9ed;
+}
+
+.scp-lobby-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scp-lobby-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scp-room-list {
+  display: grid;
+  gap: 8px;
+  max-height: 42vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.scp-room-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(15, 20, 31, 0.85);
+  border: 1px solid rgba(255, 218, 147, 0.22);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.scp-room-card:hover {
+  border-color: rgba(255, 218, 147, 0.55);
+  background: rgba(25, 32, 48, 0.92);
+}
+
+.scp-room-info {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.scp-room-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #fff9ed;
+}
+
+.scp-room-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scp-room-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--scp-muted);
+}
+
+.scp-room-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.scp-room-seats {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--scp-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.scp-password-prompt {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(15, 20, 32, 0.96);
+  border: 1px solid rgba(255, 218, 147, 0.55);
+  display: grid;
+  gap: 10px;
+}
+
+.scp-empty-state {
+  padding: 20px 14px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 218, 147, 0.28);
+  color: var(--scp-muted);
+  font-size: 13.5px;
+}
+
+@media (max-width: 640px) {
+  .scp-avatar-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-height: 520px) {
+  .scp-modal {
+    max-height: 94dvh;
+  }
+  .scp-modal-header {
+    padding: 10px 14px;
+  }
+  .scp-modal-title {
+    font-size: 19px;
+  }
+  .scp-modal-body {
+    padding: 10px 14px 14px;
+  }
+  .scp-room-list {
+    max-height: 36dvh;
+  }
+}

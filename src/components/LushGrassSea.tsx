@@ -260,7 +260,7 @@ export function ChunkLushGrassSea({
   groundMap: THREE.Texture;
   sharedUniforms: GrassSharedUniforms;
 }) {
-  const qualityTier = useGameStore((s) => s.qualityTier);
+  const grassDensity = useGameStore((s) => s.grassDensity);
   const meshRef = useRef<THREE.Mesh>(null);
 
   const { instGeom, totalBlades } = useMemo(() => {
@@ -392,9 +392,9 @@ export function ChunkLushGrassSea({
 
   useEffect(() => {
     if (!instGeom) return;
-    const ratio = qualityTier === 'low' ? 0.42 : qualityTier === 'ultra' ? 1.0 : 0.84;
+    const ratio = Math.min(1, Math.max(0.25, grassDensity));
     instGeom.instanceCount = Math.max(1, Math.floor(totalBlades * ratio));
-  }, [instGeom, totalBlades, qualityTier]);
+  }, [instGeom, totalBlades, grassDensity]);
 
   useEffect(() => {
     return () => {

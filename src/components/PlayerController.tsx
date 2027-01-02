@@ -53,6 +53,15 @@ import {
 } from '../network/syncProtocol';
 import { bgmEngine } from '../audio/bgmEngine';
 import { soundEngine } from '../audio/soundEngine';
+import { getGamepadState, pollGamepad } from '../input/gamepadManager';
+import {
+  getInputDeviceSnapshot,
+  getNextCameraPreset,
+  setActiveInputDevice,
+  type InputDeviceType,
+} from '../input/inputState';
+import { consumeTouchJumpEdge, resetTouchState, touchState } from '../input/touchState';
+import { t } from '../i18n';
 
 const MAX_P = PHYSICS.MAX_PARTY_SIZE;
 const POSE_TTL_MS = 750;
@@ -149,6 +158,12 @@ declare global {
         casualCheckpoints: boolean;
         endlessMode: boolean;
         qualityTier: QualityTier;
+        renderScale: number;
+        shadowQuality: string;
+        bloomEnabled: boolean;
+        grassDensity: number;
+        fpsCap: number;
+        activeInputDevice: InputDeviceType;
         showPerfOverlay: boolean;
         roomId: string | null;
         roomStatus: string;
@@ -220,6 +235,7 @@ export function PlayerController() {
   const chaserAI = useMemo(() => new ChaserAIController(), []);
   const handledAiRestartRef = useRef(-1);
   const aiCountdownRef = useRef(0);
+  const lastCountdownCeilRef = useRef(0);
   const lastOnlineRoundRef = useRef(-1);
   const onlineGateOpenedRef = useRef(false);
   const pendingChaseSoloRespawnRef = useRef<string | null>(null);
@@ -276,6 +292,7 @@ export function PlayerController() {
     rmbHeldRef.current = false;
     jumpBufRef.current.fill(0);
     jumpCutRef.current.fill(0);
+    resetTouchState();
   }
 
   function queueRespawn(id: string, elapsedMs: number) {
@@ -595,6 +612,7 @@ export function PlayerController() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       unlockAudio();
+      setActiveInputDevice('kbm');
       const code = e.code;
 
       // F3: Toggle Live Performance Monitor Overlay!
@@ -646,7 +664,10 @@ export function PlayerController() {
         if ((code === 'BracketRight' || code === 'Equal') && s.gameMode !== 'ai_chase') s.addPartyMember();
         if ((code === 'BracketLeft' || code === 'Minus') && s.gameMode !== 'ai_chase') s.removePartyMember();
         if (code === 'KeyR') s.triggerReset(e.shiftKey);
-        if (code === 'KeyH') s.toggleHelp();
+        if (code === 'KeyH') {
+          s.revealControlHints();
+          s.toggleHelp();
+        }
 
         if (!onlineGame && s.gameMode !== 'ai_chase' && code.startsWith('Digit') && s.casualCheckpoints) {
           const digit = Number.parseInt(code.slice(5), 10);
@@ -705,6 +726,12 @@ export function PlayerController() {
           casualCheckpoints: s.casualCheckpoints,
           endlessMode: s.endlessMode,
           qualityTier: s.qualityTier,
+          renderScale: s.renderScale,
+          shadowQuality: s.shadowQuality,
+          bloomEnabled: s.bloomEnabled,
+          grassDensity: s.grassDensity,
+          fpsCap: s.fpsCap,
+          activeInputDevice: getInputDeviceSnapshot().activeDevice,
           showPerfOverlay: s.showPerfOverlay,
           roomId: s.roomId,
           roomStatus: s.roomStatus,
@@ -1247,6 +1274,7 @@ export function PlayerController() {
       bodyRefs.current[1]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
 
       aiCountdownRef.current = 3.0;
+      lastCountdownCeilRef.current = 4;
       handledAiRestartRef.current = store.aiChaseRestartNonce;
       handledResetNonceRef.current = store.resetNonce;
       runtimeRef.elapsedSec = 0;
@@ -1346,9 +1374,15 @@ export function PlayerController() {
     if (aiChaseFrozen) {
       aiCountdownRef.current = Math.max(0, aiCountdownRef.current - dt);
       runtimeRef.chase.countdownSec = aiCountdownRef.current;
+      const ceilNow = Math.ceil(aiCountdownRef.current);
+      if (ceilNow > 0 && ceilNow < lastCountdownCeilRef.current) {
+        lastCountdownCeilRef.current = ceilNow;
+        soundEngine.playCountdownTick(false);
+      }
       if (aiCountdownRef.current <= 0) {
+        lastCountdownCeilRef.current = 0;
         store.setAiChaseStatus('running');
-        soundEngine.playCheckpointChime();
+        soundEngine.playCountdownTick(true);
         store.showToast('追捕开始！冲向 679m 苍穹神殿，善用游龙横切跳板甩开追捕者！');
       }
     } else if (isAiChase) {
@@ -1469,7 +1503,17 @@ export function PlayerController() {
     }
 
     const activeSiblings = _siblingsPool.slice(0, n);
-    const userWinchInput = keys.has('KeyF') || rmbHeldRef.current || keys.has('ShiftLeft') || keys.has('KeyE');
+    const gp = getGamepadState();
+    if (consumeTouchJumpEdge() && !aiChaseFrozen && !onlineChaserGated) {
+      jumpBufRef.current[leadIdx] = PHYSICS.JUMP_BUFFER_TIME + PHYSICS.DT;
+    }
+    const userWinchInput =
+      keys.has('KeyF') ||
+      rmbHeldRef.current ||
+      keys.has('ShiftLeft') ||
+      keys.has('KeyE') ||
+      gp.winchHeld ||
+      touchState.winchHeld;
 
     for (let i = 0; i < n; i++) {
       const m = runtimeRef.party[i];
@@ -1580,12 +1624,21 @@ export function PlayerController() {
           jumpBufRef.current[i] = 0;
           _wantWinchArr[i] = false;
         } else {
-          const inX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-          const inZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
-          _wish.addScaledVector(_right, inX).addScaledVector(_forward, inZ);
-          if (_wish.lengthSq() > 1e-4) {
-            _wish.normalize();
-            m.yaw = Math.atan2(_wish.x, _wish.z);
+          const kbX = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+          const kbZ = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+          const inX = kbX + gp.moveX + touchState.moveX;
+          const inZ = kbZ + gp.moveZ + touchState.moveZ;
+          const rawMag = Math.hypot(inX, inZ);
+          if (rawMag > 1e-3) {
+            const clampedMag = Math.min(1, rawMag);
+            _wish
+              .addScaledVector(_right, inX / rawMag)
+              .addScaledVector(_forward, inZ / rawMag);
+            if (_wish.lengthSq() > 1e-4) {
+              _wish.normalize();
+              m.yaw = Math.atan2(_wish.x, _wish.z);
+            }
+            speedScale = clampedMag;
           }
           _wantWinchArr[i] = isChaseMode ? false : userWinchInput;
         }
@@ -1658,18 +1711,33 @@ export function PlayerController() {
 
           const isLead = i === leadIdx;
           const isP2 = i === localP2Idx;
+          const leadStickUp = gp.moveZ > 0.45 || touchState.moveZ > 0.45;
+          const leadStickDown = gp.moveZ < -0.55 || touchState.moveZ < -0.55;
+          const leadAnalogShimmy = gp.moveX + touchState.moveX;
           const wantClimb = isLead
-            ? keys.has('KeyW') || keys.has('Space') || jumpBufRef.current[i] > 0
+            ? keys.has('KeyW') ||
+              keys.has('Space') ||
+              gp.jumpHeld ||
+              touchState.jumpHeld ||
+              leadStickUp ||
+              jumpBufRef.current[i] > 0
             : isP2
               ? keys.has('ArrowUp') || keys.has('Enter') || jumpBufRef.current[i] > 0
               : true;
           const wantDrop = isLead
-            ? keys.has('KeyS') || keys.has('ControlLeft') || keys.has('ControlRight')
+            ? keys.has('KeyS') || keys.has('ControlLeft') || keys.has('ControlRight') || leadStickDown
             : isP2
               ? keys.has('ArrowDown')
               : false;
+          const kbShimmy = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
           const shimmyInput = isLead
-            ? (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0)
+            ? kbShimmy !== 0
+              ? kbShimmy
+              : leadAnalogShimmy > 0.35
+                ? 1
+                : leadAnalogShimmy < -0.35
+                  ? -1
+                  : 0
             : isP2
               ? (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0)
               : 0;
@@ -1923,7 +1991,7 @@ export function PlayerController() {
 
       const holdingJump =
         i === leadIdx
-          ? keys.has('Space')
+          ? keys.has('Space') || gp.jumpHeld || touchState.jumpHeld
           : i === localP2Idx
             ? keys.has('Enter') || keys.has('ShiftRight') || keys.has('Numpad0')
             : true;
@@ -2265,6 +2333,10 @@ export function PlayerController() {
       runtimeRef.chase.threatAngleRad = relAngle;
       runtimeRef.chase.threatVertical = trackTo.y - trackFrom.y > 3.0 ? 1 : trackTo.y - trackFrom.y < -3.0 ? -1 : 0;
 
+      if (localRole === 'runner' && runtimeRef.chase.dangerRatio > 0.14 && !aiChaseFrozen) {
+        soundEngine.playChaseHeartbeat(runtimeRef.chase.dangerRatio);
+      }
+
       if (isAiChase) {
         const aiDiag = chaserAI.getDiagnostics();
         runtimeRef.chase.aiStageId = aiDiag.currentStageId;
@@ -2378,28 +2450,56 @@ export function PlayerController() {
       }
     }
   };
-  const r2Held = useRef(false);
-  const gamepadBlocked = useRef(false);
   useBeforePhysicsStep(stepController);
   useFrame(() => {
     if (isPaused && onlineGame && !gameRunning()) stepController();
-    if (onlineGame || gameMode !== 'ai_chase' || gamepadBlocked.current || !navigator.getGamepads) return;
-    // Standard Gamepad button 7 is the right trigger (R2 / RT). Fire once per press.
-    let pressed = false;
-    try {
-      for (const pad of navigator.getGamepads()) {
-        if (pad?.mapping === 'standard' && pad.buttons[7]?.pressed) {
-          pressed = true;
-          break;
-        }
-      }
-    } catch {
-      // Embedded browsers may deny the Gamepad API.
-      gamepadBlocked.current = true;
+
+    // Unified Native Gamepad API polling (works on Xbox / PlayStation / Steam Input!)
+    const gp = pollGamepad(runtimeRef.mouseSensitivity);
+    if (!gp.connected) return;
+    if (gp.anyActivity) {
+      soundEngine.unlock();
+      bgmEngine.unlock();
+    }
+
+    const s = useGameStore.getState();
+    if (gp.pauseJustPressed) {
+      if (document.pointerLockElement) document.exitPointerLock();
+      soundEngine.playUiClick();
+      s.setPauseMenuOpen(!s.pauseMenuOpen);
       return;
     }
-    if (pressed && !r2Held.current && !isPaused) useGameStore.getState().triggerReset(false);
-    r2Held.current = pressed;
+
+    if (s.pauseMenuOpen || (onlineGame && !gameRunning())) return;
+
+    const leadIdx = Math.min(s.activeLeadIndex, s.partySize - 1);
+    if (gp.jumpJustPressed) {
+      jumpBufRef.current[leadIdx] = PHYSICS.JUMP_BUFFER_TIME + PHYSICS.DT;
+    }
+    if (gp.resetJustPressed && !isPaused) {
+      s.triggerReset(false);
+    } else if (gp.r2ResetJustPressed && !onlineGame && gameMode === 'ai_chase' && !isPaused) {
+      s.triggerReset(false);
+    }
+    if (gp.switchLeadJustPressed && !onlineGame && s.gameMode !== 'ai_chase') {
+      s.cycleLeadMember();
+    }
+    if (gp.helpJustPressed) {
+      s.revealControlHints();
+      s.toggleHelp();
+    }
+    if (gp.cameraPresetDelta !== 0) {
+      const next = getNextCameraPreset(runtimeRef.cameraDistance, gp.cameraPresetDelta);
+      s.setCameraDistance(next.distance);
+      soundEngine.playUiClick();
+      const presetLabel =
+        next.key === 'close'
+          ? t('hud.cameraClose')
+          : next.key === 'wide'
+            ? t('hud.cameraWide')
+            : t('hud.cameraStandard');
+      s.showToast(t('hud.cameraPresetToast', { preset: presetLabel, dist: next.distance.toFixed(1) }));
+    }
   });
 
   const initialSlots = useMemo(() => {

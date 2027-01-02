@@ -1,0 +1,4 @@
+# Copy this file to `steam_appid.txt` next to the game executable (or in `desktop/` during dev)
+# and replace 480 (Spacewar test AppID) with your assigned Steamworks AppID before uploading a Depot.
+# Leave `steam_appid.txt` absent to run standalone offline without requiring the Steam client.
+480

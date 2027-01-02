@@ -9,7 +9,11 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "verify:level": "node scripts/verify_level.mjs",
-    "verify:physics": "node scripts/verify_physics.mjs"
+    "verify:physics": "node scripts/verify_physics.mjs",
+    "build:steam": "powershell -ExecutionPolicy Bypass -File scripts/build_steam.ps1 -Target dir -VerifyOffline",
+    "build:android": "powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1 -Mode sync-only",
+    "build:android:release": "powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1 -Mode release",
+    "generate:store-assets": "node scripts/generate_store_assets.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

@@ -1,6 +1,7 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { CRUMBLE_CYCLE_MS, FOOT_OFFSET, VOID_RESET_Y, gamePacket, isLaterCheckpoint, standingOn } from './packets.mjs';
+import { checkProfanity, sanitizeRoomName, sanitizeText } from './moderation.mjs';
 
 const SEATS = 4;
 const GRACE_MS = 30_000;
@@ -56,10 +57,29 @@ function generateCnRoomId() {
 }
 
 function playerName(raw, slot) {
-  const text = (raw || '').normalize('NFC')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '')
-    .replace(/\s+/gu, ' ').trim();
-  return Array.from(text).slice(0, 16).join('') || '旅人' + (slot + 1);
+  return sanitizeText(raw, 16) || '旅人' + (slot + 1);
+}
+
+function hashRoomPassword(raw) {
+  const clean = String(raw || '').trim().slice(0, 32);
+  if (!clean) return null;
+  const salt = randomBytes(8).toString('hex');
+  const digest = createHash('sha256').update(`${salt}:${clean}`, 'utf8').digest('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyRoomPassword(raw, stored) {
+  if (!stored) return true;
+  if (!raw) return false;
+  const idx = stored.indexOf(':');
+  if (idx <= 0) return false;
+  const salt = stored.slice(0, idx);
+  const expected = Buffer.from(stored.slice(idx + 1), 'hex');
+  const actual = createHash('sha256')
+    .update(`${salt}:${String(raw).trim().slice(0, 32)}`, 'utf8')
+    .digest();
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
 }
 
 class Room {
@@ -72,12 +92,15 @@ class Room {
     this.mode = normalizeMode(query.get('mode'));
     this.casual = query.get('casual') !== '0';
     this.public = query.get('public') === '1';
+    this.roomName = sanitizeRoomName(query.get('roomName')).value;
+    this.passwordHash = hashRoomPassword(query.get('password'));
     this.chaseLeadMeters = normalizeChaseLead(query.get('chaseLead'));
     this.chaseHeadStartMs = normalizeChaseHeadStartMs(query.get('chaseHeadStartMs'));
     this.chaseDurationMs = normalizeChaseDurationMs(query.get('chaseDurationMs'));
     this.chaseResult = null;
     this.chaseTimer = null;
     this.round = 0;
+    this.updatedAt = Date.now();
     this.crumbles = new Map();
     this.toLobby();
   }
@@ -155,11 +178,36 @@ class Room {
     this.runningSince = null;
   }
 
+  get hasPassword() {
+    return Boolean(this.passwordHash);
+  }
+
+  get displayRoomName() {
+    return this.roomName || `${this.host?.name || '旅人'}的房间`;
+  }
+
+  toPublicSummary() {
+    return {
+      roomId: this.id,
+      roomName: this.displayRoomName,
+      hostName: this.host.name,
+      count: this.members.length,
+      maxPlayers: SEATS,
+      casual: this.casual,
+      mode: this.mode,
+      region: 'cn',
+      hasPassword: this.hasPassword,
+      chaseLeadMeters: this.chaseLeadMeters,
+    };
+  }
+
   publish() {
     this.ensureRunner();
+    this.updatedAt = Date.now();
     const runnerSlot = this.runner ? this.runner.slot : 0;
     const session = {
-      type: 'session', roomId: this.id, hostSlot: this.host.slot,
+      type: 'session', roomId: this.id, roomName: this.displayRoomName, hasPassword: this.hasPassword,
+      hostSlot: this.host.slot,
       mode: this.mode,
       runnerSlot,
       chaseLeadMeters: this.chaseLeadMeters,
@@ -340,8 +388,18 @@ class Room {
         if ((msg.public !== undefined && typeof msg.public !== 'boolean') ||
             (msg.casual !== undefined && typeof msg.casual !== 'boolean') ||
             (msg.mode !== undefined && msg.mode !== 'coop' && msg.mode !== 'chase') ||
-            (msg.chaseLeadMeters !== undefined && ![20, 30, 40].includes(msg.chaseLeadMeters))) {
+            (msg.chaseLeadMeters !== undefined && ![20, 30, 40].includes(msg.chaseLeadMeters)) ||
+            (msg.roomName !== undefined && typeof msg.roomName !== 'string') ||
+            (msg.password !== undefined && typeof msg.password !== 'string')) {
           return error(ws, '房间设置无效。', undefined, 'invalid_settings');
+        }
+        if (typeof msg.roomName === 'string') {
+          const check = sanitizeRoomName(msg.roomName);
+          if (!check.ok) return error(ws, check.reason || '房间名称包含敏感词。', undefined, 'profanity_rejected');
+          this.roomName = check.value;
+        }
+        if (typeof msg.password === 'string') {
+          this.passwordHash = hashRoomPassword(msg.password);
         }
         this.public = msg.public ?? this.public;
         {
@@ -613,27 +671,71 @@ export class SessionHub {
     return count;
   }
 
+  listPublicRooms(modeFilter = 'any', includePassword = true) {
+    const rooms = [];
+    for (const room of this.#rooms.values()) {
+      if (!room.public || !room.joinable) continue;
+      if (modeFilter === 'coop' && room.mode !== 'coop') continue;
+      if (modeFilter === 'chase' && room.mode !== 'chase') continue;
+      if (!includePassword && room.hasPassword) continue;
+      rooms.push(room.toPublicSummary());
+    }
+    return rooms;
+  }
+
+  #createRoom(ws, query) {
+    let id;
+    do { id = generateCnRoomId(); } while (this.#rooms.has(id));
+    const room = new Room(id, query, () => this.#rooms.delete(id));
+    this.#rooms.set(id, room);
+    return room.join(ws, query.get('name'));
+  }
+
   accept(ws, query) {
     ws.on('error', () => ws.terminate());
     const action = query.get('action');
     if (action === 'list') {
-      const rooms = [];
-      for (const room of this.#rooms.values()) {
-        if (!room.public || !room.joinable) continue;
-        rooms.push({
-          roomId: room.id, hostName: room.host.name, count: room.members.length, casual: room.casual,
-          ...(room.mode === 'chase' ? { mode: 'chase' } : {}),
-        });
-      }
+      const rooms = this.listPublicRooms(query.get('mode') || 'any', true);
       send(ws, { type: 'list', rooms });
       return ws.close(1000);
     }
+    if (action === 'quickmatch') {
+      const rawName = query.get('name');
+      if (rawName && !checkProfanity(rawName).ok) {
+        return error(ws, '昵称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+      }
+      const rawRoomName = query.get('roomName');
+      if (rawRoomName && !sanitizeRoomName(rawRoomName).ok) {
+        return error(ws, '房间名称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+      }
+      const modePref = query.get('mode') || 'any';
+      const candidates = [];
+      for (const room of this.#rooms.values()) {
+        if (!room.public || !room.joinable || room.hasPassword) continue;
+        if (modePref === 'coop' && room.mode !== 'coop') continue;
+        if (modePref === 'chase' && room.mode !== 'chase') continue;
+        candidates.push(room);
+      }
+      candidates.sort((a, b) => b.members.length - a.members.length || b.updatedAt - a.updatedAt);
+      if (candidates.length > 0) {
+        return candidates[0].join(ws, rawName);
+      }
+      const createParams = new URLSearchParams(query);
+      createParams.set('public', '1');
+      createParams.set('mode', modePref === 'chase' ? 'chase' : 'coop');
+      createParams.delete('password');
+      return this.#createRoom(ws, createParams);
+    }
     if (action === 'create') {
-      let id;
-      do { id = generateCnRoomId(); } while (this.#rooms.has(id));
-      const room = new Room(id, query, () => this.#rooms.delete(id));
-      this.#rooms.set(id, room);
-      return room.join(ws, query.get('name'));
+      const rawName = query.get('name');
+      if (rawName && !checkProfanity(rawName).ok) {
+        return error(ws, '昵称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+      }
+      const rawRoomName = query.get('roomName');
+      if (rawRoomName && !sanitizeRoomName(rawRoomName).ok) {
+        return error(ws, '房间名称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+      }
+      return this.#createRoom(ws, query);
     }
     if (action !== 'join' && action !== 'resume') return error(ws, '房间操作无效。', 4000, 'invalid_action');
     const roomId = query.get('room')?.trim().toLowerCase();
@@ -643,9 +745,20 @@ export class SessionHub {
     const room = this.#rooms.get(roomId);
     if (!room) return error(ws, '房间不存在或已解散，请检查房间号。', 4000, 'room_not_found');
     if (action === 'resume') return room.resume(ws, query.get('token'));
+    const rawName = query.get('name');
+    if (rawName && !checkProfanity(rawName).ok) {
+      return error(ws, '昵称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+    }
     if (room.phase !== 'lobby') return error(ws, '游戏已开始，请等待队伍回到大厅。', 4000, 'room_started');
     if (room.members.length >= SEATS) return error(ws, '房间已满。', 4004, 'room_full');
     if (!room.joinable) return error(ws, '房主正在重连，请稍后再试。', 4000, 'host_reconnecting');
-    room.join(ws, query.get('name'));
+    if (room.hasPassword) {
+      const provided = query.get('password');
+      if (!provided) return error(ws, '该房间需要密码才能加入。', 4001, 'password_required');
+      if (!verifyRoomPassword(provided, room.passwordHash)) {
+        return error(ws, '房间密码错误，请重试。', 4001, 'wrong_password');
+      }
+    }
+    room.join(ws, rawName);
   }
 }

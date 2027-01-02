@@ -2,9 +2,39 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23231b1c' stroke='%23ffda93' stroke-width='3'/%3E%3Cpath d='M10 19l6-10 6 10z' fill='%23ffda93'/%3E%3C/svg%3E" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#18151d" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23231b1c' stroke='%23ffda93' stroke-width='3'/%3E%3Cpath d='M10 19l6-10 6 10z' fill='%23ffda93'/%3E%3C/svg%3E"
+    />
     <title>云链浮迹 · Sky Chain Parkour</title>
+    <script>
+      // Suppress two known upstream node_modules deprecation warnings
+      // (@react-three/fiber internal THREE.Clock under three@0.187 & @react-three/rapier wasm init).
+      (function () {
+        if (typeof console === 'undefined' || typeof console.warn !== 'function') return;
+        var origWarn = console.warn.bind(console);
+        console.warn = function () {
+          var first = arguments.length > 0 ? arguments[0] : '';
+          if (typeof first === 'string') {
+            if (
+              first.indexOf('THREE.Clock: This module has been deprecated') !== -1 ||
+              first.indexOf('using deprecated parameters for the initialization function; pass a single object instead') !== -1
+            ) {
+              return;
+            }
+          }
+          return origWarn.apply(console, arguments);
+        };
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

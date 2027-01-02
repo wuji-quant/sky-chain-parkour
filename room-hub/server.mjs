@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SessionHub } from './sessions.mjs';
+import { AccountService } from './auth.mjs';
 import route from './route.json' with { type: 'json' };
 
 const HOST = process.env.HOST || '127.0.0.1';
@@ -15,7 +16,15 @@ const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
   .map((s) => s.trim())
   .filter(Boolean);
 
-const ALLOWED_ORIGINS = new Set(['https://play.wzdong.xyz', ...EXTRA_ORIGINS]);
+const ALLOWED_ORIGINS = new Set([
+  'https://play.wzdong.xyz',
+  'https://app.skychain.local',
+  'http://app.skychain.local',
+  'https://localhost',
+  'capacitor://localhost',
+  'app://skychain',
+  ...EXTRA_ORIGINS,
+]);
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
 
 const MAX_ROOM_PLAYERS = 4;
@@ -38,13 +47,14 @@ function applyCors(req, res) {
   } else if (!origin) {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
 /** @type {Map<string, Map<WebSocket, {clientId:string, roomId:string, slot:number, joinedAt:number}>>} */
 const rooms = new Map();
 const sessions = new SessionHub();
+const accounts = new AccountService();
 
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
@@ -139,6 +149,36 @@ server.on('request', (req, res) => {
       'Cache-Control': 'no-store',
     });
     res.end(req.method === 'HEAD' ? undefined : body);
+    return;
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    applyCors(req, res);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (!isAllowedOrigin(req.headers.origin)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'origin_forbidden', message: 'Origin not allowed' }));
+      return;
+    }
+    if (url.pathname === '/api/rooms' && req.method === 'GET') {
+      const modeFilter = url.searchParams.get('mode') || 'any';
+      const includePassword = url.searchParams.get('includePassword') !== '0';
+      const body = JSON.stringify({
+        region: 'cn',
+        rooms: sessions.listPublicRooms(modeFilter, includePassword),
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(body);
+      return;
+    }
+    void accounts.handleRequest(req, res, url);
     return;
   }
 

@@ -9,15 +9,16 @@ import { WebSocket } from 'ws';
 import route from './route.json' with { type: 'json' };
 
 const cwd = import.meta.dirname;
-let base, server;
+let base, httpBase, server;
 before(async () => {
   server = spawn(process.execPath, ['server.mjs'], {
     cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', TLS_CERT: '', TLS_KEY: '' },
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', TLS_CERT: '', TLS_KEY: '', ACCOUNT_STORE_PATH: ':memory:' },
   });
   const [line] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(5000) });
   const port = line.toString().match(/127\.0\.0\.1:(\d+)/)?.[1];
   assert.ok(port);
+  httpBase = 'http://127.0.0.1:' + port;
   base = 'ws://127.0.0.1:' + port + '/ws';
 });
 after(async () => {
@@ -144,7 +145,10 @@ test('private/public, host permissions, full room, kick, stable host and seat co
   await a.next('error');
   a.send('settings', { public: true, casual: true });
   await a.next('session');
-  assert.deepEqual(await list(t), [{ roomId: room, hostName: '甲', count: 1, casual: true }]);
+  assert.deepEqual(await list(t), [{
+    roomId: room, roomName: '甲的房间', hostName: '甲', count: 1, maxPlayers: 4,
+    casual: true, mode: 'coop', region: 'cn', hasPassword: false, chaseLeadMeters: 30,
+  }]);
   const b = connect(t, 'join', { room: room.toUpperCase() });
   await sessions(a, b);
   for (const type of ['kick', 'start', 'settings', 'lobby']) {
@@ -459,7 +463,10 @@ test('multiplayer chase mode: role assign, no-chain, individual void respawn, ca
   assert.equal(s0.members[0].role, 'runner');
 
   const rooms = await list(t);
-  assert.deepEqual(rooms, [{ roomId: s0.roomId, hostName: '逃影', count: 1, casual: true, mode: 'chase' }]);
+  assert.deepEqual(rooms, [{
+    roomId: s0.roomId, roomName: '逃影的房间', hostName: '逃影', count: 1, maxPlayers: 4,
+    casual: true, mode: 'chase', region: 'cn', hasPassword: false, chaseLeadMeters: 30,
+  }]);
 
   const b = connect(t, 'join', { room: s0.roomId, name: '猎手甲' });
   const c = connect(t, 'join', { room: s0.roomId, name: '猎手乙' });
@@ -606,4 +613,405 @@ test('multiplayer chase mode: role assign, no-chain, individual void respawn, ca
     if (client === c) await sessions(a, b);
     if (client === b) await a.next('session');
   }
+});
+
+test('public lobby listing (roomName, password, HTTP /api/rooms), profanity guard, and password resume', async t => {
+  // Profane nickname & room name are rejected cleanly
+  await denied(connect(t, 'create', { name: '傻逼测试', public: '1' }), 4000);
+  await denied(connect(t, 'create', { name: '合规玩家', roomName: 'fuck room', public: '1' }), 4000);
+
+  // Create public password-protected coop room with custom roomName
+  const host = connect(t, 'create', {
+    name: '守门人',
+    public: '1',
+    casual: '0',
+    mode: 'coop',
+    roomName: '极速登顶车队',
+    password: 'sky-secret-77',
+  });
+  const s0 = await host.next('session');
+  assert.equal(s0.roomName, '极速登顶车队');
+  assert.equal(s0.hasPassword, true);
+
+  // Both WS action=list and HTTP GET /api/rooms expose identical metadata (and never leak password)
+  const wsRooms = await list(t);
+  assert.equal(wsRooms.length, 1);
+  assert.deepEqual(wsRooms[0], {
+    roomId: s0.roomId,
+    roomName: '极速登顶车队',
+    hostName: '守门人',
+    count: 1,
+    maxPlayers: 4,
+    casual: false,
+    mode: 'coop',
+    region: 'cn',
+    hasPassword: true,
+    chaseLeadMeters: 30,
+  });
+  assert.equal('password' in wsRooms[0], false);
+
+  const httpCoop = await fetch(`${httpBase}/api/rooms?mode=coop`).then((r) => r.json());
+  assert.equal(httpCoop.region, 'cn');
+  assert.deepEqual(httpCoop.rooms, wsRooms);
+  const httpChase = await fetch(`${httpBase}/api/rooms?mode=chase`).then((r) => r.json());
+  assert.deepEqual(httpChase.rooms, []);
+
+  // Join without password -> 4001 password_required; wrong password -> 4001 wrong_password
+  const noPw = connect(t, 'join', { room: s0.roomId, name: '闯入者' });
+  const errMissing = await noPw.next('error');
+  assert.equal(errMissing.code, 'password_required');
+  assert.equal(await noPw.closed, 4001);
+
+  const badPw = connect(t, 'join', { room: s0.roomId, name: '闯入者', password: 'wrong' });
+  const errWrong = await badPw.next('error');
+  assert.equal(errWrong.code, 'wrong_password');
+  assert.equal(await badPw.closed, 4001);
+
+  // Join with valid password succeeds
+  const guest = connect(t, 'join', { room: s0.roomId, name: '攀登友', password: 'sky-secret-77' });
+  const [, guestSession] = await sessions(host, guest);
+  assert.equal(guestSession.slot, 1);
+  assert.equal(guestSession.hasPassword, true);
+
+  // Disconnect & resume within grace window succeeds WITHOUT needing room password again
+  guest.ws.terminate();
+  const afterDrop = await host.next('session');
+  assert.equal(afterDrop.members[1].online, false);
+
+  const resumed = connect(t, 'resume', { room: s0.roomId, token: guestSession.token });
+  const [, back] = await sessions(host, resumed);
+  assert.equal(back.slot, 1);
+  assert.equal(back.members[1].online, true);
+
+  // Host can update roomName & clear password in lobby; profane roomName rejected
+  host.send('settings', { roomName: '外挂开挂房' });
+  assert.equal((await host.next('error')).code, 'profanity_rejected');
+
+  host.send('settings', { roomName: '云海冲刺房', password: '' });
+  const [updated] = await sessions(host, resumed);
+  assert.equal(updated.roomName, '云海冲刺房');
+  assert.equal(updated.hasPassword, false);
+
+  resumed.send('leave');
+  await host.next('session');
+  host.send('leave');
+  assert.equal(await host.closed, 1000);
+});
+
+test('quickmatch: auto-creates when empty, skips password/full/mismatched rooms, joins best open room', async t => {
+  // 1. Empty server -> quickmatch auto-creates a public chase room as host
+  const q1 = connect(t, 'quickmatch', { name: '快匹一', mode: 'chase', chaseLead: '40' });
+  const s1 = await q1.next('session');
+  assert.equal(s1.hostSlot, 0);
+  assert.equal(s1.public, true);
+  assert.equal(s1.mode, 'chase');
+  assert.equal(s1.chaseLeadMeters, 40);
+  assert.equal(s1.hasPassword, false);
+
+  // 2. Another chase quickmatch auto-joins q1's open room
+  const q2 = connect(t, 'quickmatch', { name: '快匹二', mode: 'chase' });
+  const [joined1, joined2] = await sessions(q1, q2);
+  assert.equal(joined2.roomId, s1.roomId);
+  assert.equal(joined1.members.length, 2);
+
+  // 3. Create a password-protected coop room and a full coop room; quickmatch(mode=coop) must skip both and auto-create
+  const lockedCoop = connect(t, 'create', { name: '密码房主', public: '1', mode: 'coop', password: '123' });
+  const lockedSession = await lockedCoop.next('session');
+
+  const fullHost = connect(t, 'create', { name: '满员房主', public: '1', mode: 'coop' });
+  const fullSession = await fullHost.next('session');
+  const fullGuests = [];
+  for (let i = 0; i < 3; i++) {
+    const g = connect(t, 'join', { room: fullSession.roomId, name: `队员${i}` });
+    fullGuests.push(g);
+    await sessions(fullHost, ...fullGuests);
+  }
+
+  const qCoop = connect(t, 'quickmatch', { name: '自由旅人', mode: 'coop' });
+  const sCoop = await qCoop.next('session');
+  assert.notEqual(sCoop.roomId, s1.roomId);
+  assert.notEqual(sCoop.roomId, lockedSession.roomId);
+  assert.notEqual(sCoop.roomId, fullSession.roomId);
+  assert.equal(sCoop.mode, 'coop');
+  assert.equal(sCoop.public, true);
+  assert.equal(sCoop.hostSlot, 0);
+
+  // 4. mode=any prefers the higher-occupancy open room (s1 has 2 players vs sCoop has 1)
+  const qAny = connect(t, 'quickmatch', { name: '随缘行者', mode: 'any' });
+  const [, , joinedAny] = await sessions(q1, q2, qAny);
+  assert.equal(joinedAny.roomId, s1.roomId);
+  assert.equal(joinedAny.members.length, 3);
+
+  // Cleanup all rooms
+  for (const c of [qAny, q2, q1, lockedCoop, qCoop, ...fullGuests, fullHost]) {
+    c.send('leave');
+    await c.closed;
+  }
+});
+
+test('open auth, guest upgrade, token rotation, password reset, profile, leaderboards, friends, moderation & permanent account deletion', async () => {
+  async function api(path, { method = 'GET', body, token } = {}) {
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${httpBase}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json();
+    return { status: res.status, data };
+  }
+
+  // 1. Pre-seeded global store reviewer account & sample leaderboard exist automatically on init
+  // Also verify Web, Steam (app://skychain), and Android Capacitor origins pass CORS cleanly
+  for (const origin of [
+    'https://play.wzdong.xyz',
+    'app://skychain',
+    'https://app.skychain.local',
+    'http://app.skychain.local',
+    'capacitor://localhost',
+  ]) {
+    const corsRes = await fetch(`${httpBase}/api/rooms`, { headers: { Origin: origin } });
+    assert.equal(corsRes.status, 200);
+    assert.equal(corsRes.headers.get('access-control-allow-origin'), origin);
+  }
+
+  const initLb = await api('/api/leaderboard?board=summit&scope=global');
+  assert.equal(initLb.status, 200);
+  assert.ok(initLb.data.entries.some((e) => e.nickname === 'SkyReviewer'));
+  const wrongReviewerLogin = await api('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'reviewer@wzdong.xyz', password: 'wrong-password-123' },
+  });
+  assert.equal(wrongReviewerLogin.status, 401);
+
+  // 2. Register: rejects profanity, rejects short password, succeeds on valid input, rejects duplicates
+  const badNick = await api('/api/auth/register', {
+    method: 'POST',
+    body: { email: 'bad@example.com', password: 'Password123!', nickname: 'fuckuser' },
+  });
+  assert.equal(badNick.status, 400);
+
+  const reg1 = await api('/api/auth/register', {
+    method: 'POST',
+    body: { email: 'alice@example.com', password: 'Password123!', nickname: '云巅爱丽丝' },
+  });
+  assert.equal(reg1.status, 201);
+  assert.ok(reg1.data.accessToken);
+  assert.ok(reg1.data.refreshToken);
+  assert.equal(reg1.data.user.is_guest, false);
+  assert.equal(reg1.data.user.nickname, '云巅爱丽丝');
+  assert.match(reg1.data.user.friend_code, /^SKY[A-Z0-9]{6}$/);
+
+  const dupEmail = await api('/api/auth/register', {
+    method: 'POST',
+    body: { email: 'ALICE@example.com', password: 'Password123!', nickname: '另一个人' },
+  });
+  assert.equal(dupEmail.status, 409);
+  assert.equal(dupEmail.data.error, 'email_taken');
+
+  const dupNick = await api('/api/auth/register', {
+    method: 'POST',
+    body: { email: 'alice2@example.com', password: 'Password123!', nickname: '云巅爱丽丝' },
+  });
+  assert.equal(dupNick.status, 409);
+  assert.equal(dupNick.data.error, 'nickname_taken');
+
+  // 3. Refresh token rotation: succeeds once, replaying old refresh token returns 401
+  const oldRefresh = reg1.data.refreshToken;
+  const refreshed = await api('/api/auth/refresh', {
+    method: 'POST',
+    body: { refreshToken: oldRefresh },
+  });
+  assert.equal(refreshed.status, 200);
+  assert.notEqual(refreshed.data.refreshToken, oldRefresh);
+
+  const replayOld = await api('/api/auth/refresh', {
+    method: 'POST',
+    body: { refreshToken: oldRefresh },
+  });
+  assert.equal(replayOld.status, 401);
+
+  // 4. Forgot password + Reset password flow
+  const forgot = await api('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email: 'alice@example.com', friendCode: reg1.data.user.friend_code },
+  });
+  assert.equal(forgot.status, 200);
+  assert.ok(forgot.data.resetCode);
+
+  const reset = await api('/api/auth/reset-password', {
+    method: 'POST',
+    body: { email: 'alice@example.com', resetCode: forgot.data.resetCode, newPassword: 'NewPassword456!' },
+  });
+  assert.equal(reset.status, 200);
+
+  const oldPwLogin = await api('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'alice@example.com', password: 'Password123!' },
+  });
+  assert.equal(oldPwLogin.status, 401);
+
+  const newPwLogin = await api('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'alice@example.com', password: 'NewPassword456!' },
+  });
+  assert.equal(newPwLogin.status, 200);
+  const aliceToken = newPwLogin.data.accessToken;
+
+  // 5. Guest instant trial -> record runs -> upgrade guest to email/password preserving ALL stats & user_id!
+  const guest = await api('/api/auth/guest', { method: 'POST', body: { nickname: '试玩旅人' } });
+  assert.equal(guest.status, 201);
+  assert.equal(guest.data.user.is_guest, true);
+  const guestId = guest.data.user.id;
+  const guestFriendCode = guest.data.user.friend_code;
+
+  const gRun1 = await api('/api/runs', {
+    method: 'POST',
+    token: guest.data.accessToken,
+    body: { mode: 'solo', altitude: 148.5, summit_sec: 155.2 },
+  });
+  assert.equal(gRun1.status, 201);
+  assert.equal(gRun1.data.user.best_summit_sec, 155.2);
+  assert.ok(gRun1.data.user.achievements.includes('first_summit'));
+
+  const gRun2 = await api('/api/runs', {
+    method: 'POST',
+    token: guest.data.accessToken,
+    body: { mode: 'endless', altitude: 288.4 },
+  });
+  assert.equal(gRun2.status, 201);
+  assert.equal(gRun2.data.user.best_endless_altitude, 288.4);
+
+  const gRun3 = await api('/api/runs', {
+    method: 'POST',
+    token: guest.data.accessToken,
+    body: { mode: 'online_chase', altitude: 120, won: true, role: 'runner' },
+  });
+  assert.equal(gRun3.status, 201);
+  assert.equal(gRun3.data.user.online_chase_wins, 1);
+
+  const upgraded = await api('/api/auth/upgrade', {
+    method: 'POST',
+    token: guest.data.accessToken,
+    body: { email: 'bob@example.com', password: 'BobPassword99!', nickname: '鲍勃攀登王' },
+  });
+  assert.equal(upgraded.status, 200);
+  assert.equal(upgraded.data.user.id, guestId);
+  assert.equal(upgraded.data.user.friend_code, guestFriendCode);
+  assert.equal(upgraded.data.user.is_guest, false);
+  assert.equal(upgraded.data.user.best_summit_sec, 155.2);
+  assert.equal(upgraded.data.user.best_endless_altitude, 288.4);
+  assert.equal(upgraded.data.user.online_chase_wins, 1);
+  const bobToken = upgraded.data.accessToken;
+
+  // 6. Profile customization (avatar_id + cape_color)
+  const patched = await api('/api/profile', {
+    method: 'PATCH',
+    token: bobToken,
+    body: { avatar_id: 'adventurer_jade', cape_color: '#2eb886' },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.data.user.avatar_id, 'adventurer_jade');
+  assert.equal(patched.data.user.cape_color, '#2eb886');
+
+  // 7. Leaderboards (summit / endless / chase) & Friends scope
+  await api('/api/runs', {
+    method: 'POST',
+    token: aliceToken,
+    body: { mode: 'coop', altitude: 148.5, summit_sec: 168.0 },
+  });
+  const summitLb = await api('/api/leaderboard?board=summit&scope=global', { token: bobToken });
+  assert.equal(summitLb.status, 200);
+  assert.equal(summitLb.data.entries[0].nickname, '鲍勃攀登王');
+  assert.equal(summitLb.data.myRank, 1);
+
+  const endlessLb = await api('/api/leaderboard?board=endless&scope=global', { token: bobToken });
+  assert.equal(endlessLb.data.entries[0].nickname, '鲍勃攀登王');
+
+  const addFr = await api('/api/friends', {
+    method: 'POST',
+    token: aliceToken,
+    body: { friendCode: guestFriendCode },
+  });
+  assert.equal(addFr.status, 201);
+  assert.equal(addFr.data.friend.user_id, guestId);
+
+  const friendsLb = await api('/api/leaderboard?board=summit&scope=friends', { token: aliceToken });
+  assert.equal(friendsLb.status, 200);
+  assert.deepEqual(
+    friendsLb.data.entries.map((e) => e.nickname),
+    ['鲍勃攀登王', '云巅爱丽丝']
+  );
+
+  // 8. Moderation: blocklist hides blocked player from leaderboard + 1-click report persists
+  const blk = await api('/api/moderation/blocks', {
+    method: 'POST',
+    token: aliceToken,
+    body: { userId: guestId, nickname: '鲍勃攀登王', reason: 'test_block' },
+  });
+  assert.equal(blk.status, 201);
+
+  const afterBlockLb = await api('/api/leaderboard?board=summit&scope=global', { token: aliceToken });
+  assert.equal(afterBlockLb.data.entries.some((e) => e.user_id === guestId), false);
+
+  const unblk = await api(`/api/moderation/blocks/${encodeURIComponent(guestId)}`, {
+    method: 'DELETE',
+    token: aliceToken,
+  });
+  assert.equal(unblk.status, 200);
+
+  const report = await api('/api/moderation/reports', {
+    method: 'POST',
+    token: aliceToken,
+    body: { targetUserId: guestId, targetNickname: '鲍勃攀登王', category: 'harassment', details: 'test report' },
+  });
+  assert.equal(report.status, 201);
+  assert.ok(report.data.reportId);
+
+  // 9. Logout revokes refresh token
+  const logout = await api('/api/auth/logout', {
+    method: 'POST',
+    body: { refreshToken: newPwLogin.data.refreshToken },
+  });
+  assert.equal(logout.status, 200);
+  const afterLogoutRefresh = await api('/api/auth/refresh', {
+    method: 'POST',
+    body: { refreshToken: newPwLogin.data.refreshToken },
+  });
+  assert.equal(afterLogoutRefresh.status, 401);
+
+  // 10. Permanent account deletion (Google Play & Steam compliance): requires confirm + password
+  const badConfirm = await api('/api/account', {
+    method: 'DELETE',
+    token: bobToken,
+    body: { confirmText: 'NOPE', password: 'BobPassword99!' },
+  });
+  assert.equal(badConfirm.status, 400);
+
+  const badDeletePw = await api('/api/account', {
+    method: 'DELETE',
+    token: bobToken,
+    body: { confirmText: 'DELETE', password: 'WrongPassword!' },
+  });
+  assert.equal(badDeletePw.status, 403);
+
+  const deleted = await api('/api/account', {
+    method: 'DELETE',
+    token: bobToken,
+    body: { confirmText: 'DELETE', password: 'BobPassword99!' },
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.data.deleted, true);
+
+  // Deleted user cannot fetch profile, login, refresh, or appear in leaderboard
+  assert.equal((await api('/api/profile', { token: bobToken })).status, 401);
+  assert.equal(
+    (await api('/api/auth/login', { method: 'POST', body: { email: 'bob@example.com', password: 'BobPassword99!' } }))
+      .status,
+    401
+  );
+  const postDeleteLb = await api('/api/leaderboard?board=summit&scope=global');
+  assert.equal(postDeleteLb.data.entries.some((e) => e.user_id === guestId), false);
 });

@@ -1,0 +1,13 @@
+// Managed by Capacitor CLI (`npx cap sync android`).
+// Additional Capacitor plugins installed in root package.json are linked here automatically.
+
+android {
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // Plugin dependencies populated by `npx cap sync android`
+}

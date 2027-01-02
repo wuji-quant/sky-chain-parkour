@@ -9,6 +9,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { getGamepadState } from '../input/gamepadManager';
 import { setActiveInputDevice } from '../input/inputState';
 import { consumeTouchCameraDelta } from '../input/touchState';
+import { safeRequestPointerLock } from '../platform/iframeHardening';
 
 // Zero-GC module-level scratch pool
 const _touchDelta = { yaw: 0, pitch: 0 };
@@ -49,14 +50,7 @@ export function FollowCamera() {
     const requestLock = () => {
       soundEngine.unlock();
       if (document.pointerLockElement !== dom) {
-        try {
-          const maybePromise = dom.requestPointerLock?.() as unknown as Promise<void> | undefined;
-          if (maybePromise && typeof maybePromise.catch === 'function') {
-            maybePromise.catch(() => {});
-          }
-        } catch {
-          // ignore
-        }
+        void safeRequestPointerLock(dom);
       }
     };
 

@@ -10,9 +10,11 @@ import { applyGhibliRimShader } from '../graphics/ghibliMaterials';
 import { HumanoidAnimator } from '../animation/HumanoidAnimator';
 import { SoftCapeController } from '../animation/SoftCape';
 import { FootstepDustParticles } from './FootstepDustParticles';
+import { resolveAssetUrl } from '../platform/platformAdapter';
 
-const DRACO_PATH = '/draco/';
-useGLTF.preload('/assets/models/adventurer_rigged.glb', DRACO_PATH);
+const DRACO_PATH = resolveAssetUrl('draco/');
+const AVATAR_MODEL_URL = resolveAssetUrl('assets/models/adventurer_rigged.glb');
+useGLTF.preload(AVATAR_MODEL_URL, DRACO_PATH);
 
 interface SquadPalette {
   tunic: string;
@@ -79,7 +81,7 @@ export function CharacterAvatar({ memberIndex }: CharacterAvatarProps) {
 
   const { gl } = useThree();
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
-  const { scene } = useGLTF('/assets/models/adventurer_rigged.glb', DRACO_PATH);
+  const { scene } = useGLTF(AVATAR_MODEL_URL, DRACO_PATH);
 
   const rootRef = useRef<THREE.Group>(null);
   const pal = isChaser

@@ -1,6 +1,14 @@
 import { PHYSICS } from './physics/constants';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { getMenu, gameRunning, sendAction, watchSession } from './network/syncProtocol';
+import {
+  getMenu,
+  gameRunning,
+  joinOrCreateRoom,
+  parseRoomInviteFromUrl,
+  sendAction,
+  setRegion,
+  watchSession,
+} from './network/syncProtocol';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Physics } from '@react-three/rapier';
 import * as THREE from 'three';
@@ -18,6 +26,10 @@ import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TouchControls } from './components/TouchControls';
 import { AccountModal, type AccountModalTab } from './components/AccountModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
+import { LegalModal, type LegalSection } from './components/LegalModal';
+import { SweetSpotGuide3D } from './components/SweetSpotGuide3D';
+import { TapTapAdOverlays } from './components/TapTapAdOverlays';
+import { useAdStore } from './store/adStore';
 import {
   clearPartyForMenu,
   normalizeQualityTier,
@@ -35,12 +47,27 @@ import {
 import type { AIDifficulty } from './physics/chaserAI';
 import { bgmEngine } from './audio/bgmEngine';
 import { soundEngine } from './audio/soundEngine';
-import { useI18n } from './i18n';
+import { setLocale, useI18n } from './i18n';
 import {
   keepScreenOn,
   registerBackButtonHandler,
   setDefaultBackExitPrompt,
 } from './platform/nativeBridge';
+import {
+  getPlatformCapabilities,
+  initPlatformLifecycle,
+  notifyGameplayStart,
+  notifyGameplayStop,
+  notifyHappytime,
+  notifyHostGameMuteChanged,
+  notifyLoadingStart,
+  notifyLoadingStop,
+  subscribeHostMute,
+} from './platform/platformAdapter';
+import { installIframeHardening, safeExitPointerLock } from './platform/iframeHardening';
+import { registerServiceWorker } from './platform/pwaRegister';
+import { getDiscordState, initDiscordActivity, watchDiscordState } from './platform/discordBridge';
+import { handleTapTapSettlement, initTapTapBridge } from './platform/tapTapAds';
 import {
   getSteamProfile,
   saveCloudData,
@@ -56,6 +83,7 @@ function AudioSync({ inGame }: { inGame: boolean }) {
   const muted = useGameStore((s) => s.muted);
   const bgmVolume = useGameStore((s) => s.bgmVolume);
   const sfxVolume = useGameStore((s) => s.sfxVolume);
+  const syncingFromHostRef = useRef(false);
 
   useEffect(() => {
     bgmEngine.init();
@@ -65,6 +93,12 @@ function AudioSync({ inGame }: { inGame: boolean }) {
     bgmEngine.setMuted(state.muted);
     bgmEngine.setBgmVolume(state.bgmVolume);
     bgmEngine.setSfxVolume(state.sfxVolume);
+
+    const unsubHostMute = subscribeHostMute((hostMuted) => {
+      if (useGameStore.getState().muted === hostMuted) return;
+      syncingFromHostRef.current = true;
+      useGameStore.setState({ muted: hostMuted });
+    });
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -86,13 +120,21 @@ function AudioSync({ inGame }: { inGame: boolean }) {
 
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      unsubHostMute();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
   useEffect(() => {
-    soundEngine.setMuted(muted);
-    bgmEngine.setMuted(muted);
+    if (!useAdStore.getState().adPlaying) {
+      soundEngine.setMuted(muted);
+      bgmEngine.setMuted(muted);
+    }
+    if (syncingFromHostRef.current) {
+      syncingFromHostRef.current = false;
+    } else {
+      notifyHostGameMuteChanged(muted);
+    }
   }, [muted]);
 
   useEffect(() => {
@@ -159,34 +201,49 @@ function Ready() {
 
 export default function App() {
   const { session } = useSyncExternalStore(watchSession, getMenu);
+  const discordState = useSyncExternalStore(watchDiscordState, getDiscordState, getDiscordState);
+  const capabilities = useMemo(() => getPlatformCapabilities(), []);
   const { locale, t } = useI18n();
   const [offline, setOffline] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountTab, setAccountTab] = useState<AccountModalTab | undefined>(undefined);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [leaderboardBoard, setLeaderboardBoard] = useState<LeaderboardBoard>('summit');
+  const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
+  const [platformReady, setPlatformReady] = useState(false);
 
   const playing = offline || (!!session && session.phase !== 'lobby');
   const pauseMenu = useGameStore((s) => s.pauseMenuOpen);
+  const shadersWarmed = useGameStore((s) => s.shadersWarmed);
   const qualityTier = useGameStore((s) => s.qualityTier);
   const summitReached = useGameStore((s) => s.summitReached);
   const summitTimeSec = useGameStore((s) => s.summitTimeSec);
   const endlessMode = useGameStore((s) => s.endlessMode);
+  const aiChaseStatus = useGameStore((s) => s.aiChaseStatus);
   const aiChaseResult = useGameStore((s) => s.aiChaseResult);
+  const aiChaseRestartNonce = useGameStore((s) => s.aiChaseRestartNonce);
   const resetNonce = useGameStore((s) => s.resetNonce);
   const renderScale = useRenderScale();
   const fpsCap = useFpsCap();
   const user = useAuthStore((s) => s.user);
+  const adPlaying = useAdStore((s) => s.adPlaying);
+  const reviveOfferOpen = useAdStore((s) => Boolean(s.reviveOffer));
+  const selectedTapTapCape = useAdStore((s) => s.selectedCapeColor);
 
   const modalT = useMemo(() => createModalTranslator(locale, t), [locale, t]);
 
   // Refs to ensure each completed run / achievement is recorded exactly once
   const resetsThisRunRef = useRef(0);
   const prevResetNonceRef = useRef(resetNonce);
+  const handledAiRestartRef = useRef(aiChaseRestartNonce);
+  const runSessionIdRef = useRef(1);
   const recordedOfflineSummitRef = useRef(false);
   const recordedAiChaseRef = useRef<typeof aiChaseResult>(null);
+  const settledAiChaseRef = useRef<typeof aiChaseResult>(null);
   const recordedOnlineKeyRef = useRef<string | null>(null);
   const prevPlayingRef = useRef(false);
+  const loadingStoppedRef = useRef(false);
+  const discordAutoJoinedRef = useRef(false);
 
   // Clean fallback if a dev server or SPA route lands directly on /privacy, /terms, or /account-deletion
   useEffect(() => {
@@ -202,9 +259,40 @@ export default function App() {
     window.location.replace(`${cleanPath}/index.html`);
   }, []);
 
-  // Bootstrap Cloud Auth + Steam profile + Android exit toast on mount
+  // Bootstrap Platform Lifecycle, PWA SW, iframe Hardening, Discord, TapTap, Cloud Auth & Steam on mount
   useEffect(() => {
     let active = true;
+
+    // Platform defaults (locale, region, mobile graphics preset) before UI interaction
+    try {
+      const hasSavedLocale = Boolean(window.localStorage.getItem('skychain_locale_v1'));
+      if (!hasSavedLocale && capabilities.defaultLocaleHint) {
+        setLocale(capabilities.defaultLocaleHint);
+      }
+      const hasSavedRegion = Boolean(window.localStorage.getItem('skychain-region'));
+      if (capabilities.platform === 'discord') {
+        setRegion('cf');
+      } else if (!hasSavedRegion && !parseRoomInviteFromUrl().region) {
+        setRegion(capabilities.preferredRegion);
+      }
+      if (capabilities.platform === 'taptap' && !window.localStorage.getItem('skychain_quality_v7')) {
+        const gs = useGameStore.getState();
+        gs.setQualityTier('smooth');
+        gs.clearToast();
+      }
+    } catch {
+      // ignore storage errors in strict sandboxed frames
+    }
+
+    initTapTapBridge();
+    const uninstallHardening = installIframeHardening();
+    void registerServiceWorker();
+    notifyLoadingStart();
+    void initPlatformLifecycle().finally(() => {
+      if (active) setPlatformReady(true);
+    });
+    void initDiscordActivity();
+
     void useAuthStore.getState().initAuth();
 
     void getSteamProfile().then((steam) => {
@@ -226,17 +314,80 @@ export default function App() {
 
     return () => {
       active = false;
+      uninstallHardening();
       setDefaultBackExitPrompt(null);
     };
-  }, []);
+  }, [capabilities]);
 
-  // Sync logged-in player's cape color, avatar preset & achievements live into the 3D avatar & Steamworks
+  // Signal platform loading complete once SDK is ready & initial shaders are warmed (with 6s safeguard)
   useEffect(() => {
-    useGameStore.getState().setProfileAppearance(user?.cape_color ?? null, user?.avatar_id ?? null);
+    if (!platformReady || loadingStoppedRef.current) return;
+    if (shadersWarmed) {
+      loadingStoppedRef.current = true;
+      notifyLoadingStop();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!loadingStoppedRef.current) {
+        loadingStoppedRef.current = true;
+        notifyLoadingStop();
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [platformReady, shadersWarmed]);
+
+  // Synchronize CrazyGames/host gameplayStart & gameplayStop cleanly with live play state
+  const gameplayActive =
+    playing &&
+    !pauseMenu &&
+    !adPlaying &&
+    !reviveOfferOpen &&
+    !summitReached &&
+    aiChaseStatus !== 'caught' &&
+    aiChaseStatus !== 'escaped' &&
+    (!session || session.phase === 'playing');
+
+  useEffect(() => {
+    if (!platformReady) return;
+    if (gameplayActive) {
+      notifyGameplayStart();
+    } else {
+      notifyGameplayStop();
+    }
+  }, [platformReady, gameplayActive]);
+
+  // Discord Activities: auto-apply Discord nickname & seamlessly join/create voice-channel room
+  useEffect(() => {
+    if (!discordState.active || !discordState.ready) return;
+    const nick = discordState.nickname?.trim();
+    if (nick && !useAuthStore.getState().user) {
+      try {
+        window.localStorage.setItem('skychain-name', nick.slice(0, 16));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (!discordAutoJoinedRef.current && discordState.roomId && !session && !offline) {
+      discordAutoJoinedRef.current = true;
+      const joinNick = useAuthStore.getState().user?.nickname || nick || 'Discord旅人';
+      joinOrCreateRoom(joinNick, discordState.roomId, {
+        region: 'cf',
+        mode: 'coop',
+        casual: true,
+        isPublic: false,
+        roomName: 'Discord Voice Room',
+      });
+    }
+  }, [discordState.active, discordState.ready, discordState.nickname, discordState.roomId, session, offline]);
+
+  // Sync logged-in player's cape color (or TapTap locally unlocked cape), avatar preset & achievements
+  useEffect(() => {
+    const fallbackCape = capabilities.enableAds ? selectedTapTapCape : null;
+    useGameStore.getState().setProfileAppearance(user?.cape_color ?? fallbackCape, user?.avatar_id ?? null);
     if (user?.achievements?.length) {
       void syncAchievementsFromCloud(user.achievements);
     }
-  }, [user?.cape_color, user?.avatar_id, user?.achievements]);
+  }, [user?.cape_color, user?.avatar_id, user?.achievements, capabilities.enableAds, selectedTapTapCape]);
 
   // Keep mobile/native screen awake during active gameplay
   useEffect(() => {
@@ -249,6 +400,10 @@ export default function App() {
   // Register native Android hardware back button handler for modals & gameplay pause
   useEffect(() => {
     return registerBackButtonHandler(() => {
+      if (legalSection) {
+        setLegalSection(null);
+        return true;
+      }
       if (accountOpen) {
         setAccountOpen(false);
         return true;
@@ -268,7 +423,16 @@ export default function App() {
       }
       return false;
     });
-  }, [accountOpen, leaderboardOpen, playing]);
+  }, [legalSection, accountOpen, leaderboardOpen, playing]);
+
+  // Reset TapTap per-run ad state on AI chase restart
+  useEffect(() => {
+    if (aiChaseRestartNonce === handledAiRestartRef.current) return;
+    handledAiRestartRef.current = aiChaseRestartNonce;
+    runSessionIdRef.current += 1;
+    settledAiChaseRef.current = null;
+    useAdStore.getState().resetRunAdState();
+  }, [aiChaseRestartNonce]);
 
   // Track resets during the active run for flawless-climb detection
   useEffect(() => {
@@ -281,16 +445,24 @@ export default function App() {
     if (resetNonce !== prevResetNonceRef.current) {
       prevResetNonceRef.current = resetNonce;
       resetsThisRunRef.current += 1;
+      if (useGameStore.getState().hardResetRequested) {
+        runSessionIdRef.current += 1;
+        recordedOfflineSummitRef.current = false;
+        useAdStore.getState().resetRunAdState();
+      }
     }
   }, [playing, resetNonce]);
 
-  // Record Offline Summit run & unlock Steam achievements
+  // Record Offline Summit run, CrazyGames happytime, TapTap IAA settlement & Steam achievements
   useEffect(() => {
     if (!playing || session || !summitReached || recordedOfflineSummitRef.current) return;
     recordedOfflineSummitRef.current = true;
+    notifyHappytime();
     const gs = useGameStore.getState();
     const sec = summitTimeSec ?? runtimeRef.elapsedSec;
-    const isFlawless = !gs.casualCheckpoints || resetsThisRunRef.current === 0;
+    const reviveTag = useAdStore.getState().getLeaderboardReviveTag();
+    const cleanSummitEligible = !capabilities.enableAds || reviveTag.eligibleForCleanSpeedrun;
+    const isFlawless = cleanSummitEligible && (!gs.casualCheckpoints || resetsThisRunRef.current === 0);
     const unlocked: SteamAchievementId[] = ['first_summit'];
     if (isFlawless) unlocked.push('flawless_climb');
 
@@ -303,17 +475,25 @@ export default function App() {
     void useAuthStore.getState().recordRun({
       mode,
       altitude,
-      summit_sec: Number.isFinite(sec) && sec > 0 ? sec : null,
+      summit_sec: cleanSummitEligible && Number.isFinite(sec) && sec > 0 ? sec : null,
       won: true,
       role: gs.partySize === 1 ? 'solo' : 'coop',
       achievements: unlocked,
     });
     void saveCloudData('best_run', {
       bestAltitude: Math.max(runtimeRef.bestAltitude, altitude),
-      bestSummitSec: sec,
+      bestSummitSec: cleanSummitEligible ? sec : null,
+      revived: !cleanSummitEligible,
       updatedAt: new Date().toISOString(),
     });
-  }, [playing, session, summitReached, summitTimeSec, endlessMode]);
+    if (capabilities.enableAds) {
+      void handleTapTapSettlement({
+        runKey: `offline-summit:${runSessionIdRef.current}`,
+        source: 'summit',
+        altitude,
+      });
+    }
+  }, [playing, session, summitReached, summitTimeSec, endlessMode, capabilities.enableAds]);
 
   // Record AI Chase completion & unlock Chase Master achievement on escape
   useEffect(() => {
@@ -322,6 +502,7 @@ export default function App() {
     const won = aiChaseResult.outcome === 'escaped';
     const achievements: SteamAchievementId[] = won ? ['chase_master'] : [];
     if (won) {
+      notifyHappytime();
       void unlockAchievement('chase_master');
     }
     void useAuthStore.getState().recordRun({
@@ -332,6 +513,20 @@ export default function App() {
       achievements,
     });
   }, [aiChaseResult]);
+
+  // Trigger TapTap IAA settlement XP & restrained interstitial once AI chase settles (after any revive prompt closes)
+  useEffect(() => {
+    if (!capabilities.enableAds || !aiChaseResult) return;
+    if (aiChaseResult.outcome === 'caught' && reviveOfferOpen) return;
+    if (settledAiChaseRef.current === aiChaseResult) return;
+    settledAiChaseRef.current = aiChaseResult;
+    const altitude = Math.max(aiChaseResult.peakAltitude, aiChaseResult.finalAltitude);
+    void handleTapTapSettlement({
+      runKey: `ai-chase:${runSessionIdRef.current}:${aiChaseResult.outcome}`,
+      source: aiChaseResult.outcome === 'escaped' ? 'ai_chase_escaped' : 'ai_chase_caught',
+      altitude,
+    });
+  }, [capabilities.enableAds, aiChaseResult, reviveOfferOpen]);
 
   // Record Online Multiplayer Summit / Chase completion
   useEffect(() => {
@@ -347,7 +542,10 @@ export default function App() {
         (myRole === 'runner' && cr.winner === 'runner') ||
         (myRole === 'chaser' && cr.winner === 'chasers');
       const achievements: SteamAchievementId[] = won ? ['chase_master'] : [];
-      if (won) void unlockAchievement('chase_master');
+      if (won) {
+        notifyHappytime();
+        void unlockAchievement('chase_master');
+      }
       void useAuthStore.getState().recordRun({
         mode: 'online_chase',
         altitude: Math.max(cr.runnerAltitude, runtimeRef.altitude),
@@ -359,6 +557,7 @@ export default function App() {
       return;
     }
 
+    notifyHappytime();
     const sec = session.elapsedMs > 0 ? session.elapsedMs / 1000 : runtimeRef.elapsedSec;
     const achievements: string[] = ['first_summit', 'team_climber'];
     void unlockAchievement('first_summit');
@@ -403,12 +602,26 @@ export default function App() {
     setLeaderboardOpen(true);
   }, []);
 
+  const handleOpenLegal = useCallback((section: LegalSection) => {
+    setLegalSection(section);
+  }, []);
+
+  const handleReturnToMenu = useCallback(() => {
+    safeExitPointerLock();
+    useAdStore.getState().resetRunAdState();
+    setOffline(false);
+  }, []);
+
   const preset = normalizeQualityTier(qualityTier);
   const dpr: [number, number] = [Math.min(1, renderScale), renderScale];
 
   const start = (mode: LocalPlay, chaseOpts?: { leadMeters: ChaseLeadMeters; difficulty: AIDifficulty }) => {
     bgmEngine.unlock();
     soundEngine.unlock();
+    runSessionIdRef.current += 1;
+    settledAiChaseRef.current = null;
+    recordedOfflineSummitRef.current = false;
+    useAdStore.getState().resetRunAdState();
     const state = useGameStore.getState();
     if (mode === 'ai_chase') {
       state.configureAiChase(chaseOpts?.leadMeters ?? 30, chaseOpts?.difficulty ?? 'pressure');
@@ -427,12 +640,14 @@ export default function App() {
     useGameStore.getState().clearToast();
     setAccountOpen(false);
     setLeaderboardOpen(false);
+    setLegalSection(null);
     setOffline(true);
   };
 
   useEffect(() => {
     if (playing) return;
-    if (document.pointerLockElement) document.exitPointerLock();
+    safeExitPointerLock();
+    useAdStore.getState().resetRunAdState();
     const n = session?.members.length ?? 2;
     runtimeRef.partySize = n;
     runtimeRef.activeLeadIndex = 0;
@@ -498,7 +713,7 @@ export default function App() {
           <Physics
             gravity={[0, 0, 0]}
             timeStep={PHYSICS.DT}
-            paused={!playing || (session ? !gameRunning() : pauseMenu)}
+            paused={!playing || (session ? !gameRunning() : pauseMenu) || adPlaying || reviveOfferOpen}
           >
             <LevelBuilder />
             {playing ? (
@@ -513,14 +728,17 @@ export default function App() {
             )}
             <ChainVisual />
           </Physics>
+          {playing && capabilities.enableAds && <SweetSpotGuide3D />}
           <PartyAvatars />
           <PerformanceMonitor />
         </Suspense>
       </Canvas>
       {playing ? (
         <>
-          <HUD />
-          <TouchControls enabled={playing} />
+          <HUD onReturnToMenu={handleReturnToMenu} />
+          <TouchControls
+            enabled={playing && !adPlaying && !reviveOfferOpen && !(summitReached && !endlessMode)}
+          />
           <OnboardingOverlay active={playing && (!session || session.phase === 'playing')} />
           {session ? <MatchOverlay /> : <PreloaderScreen />}
         </>
@@ -529,6 +747,7 @@ export default function App() {
           start={start}
           onOpenAccount={handleOpenAccount}
           onOpenLeaderboard={handleOpenLeaderboard}
+          onOpenLegal={handleOpenLegal}
         />
       )}
       <AccountModal
@@ -543,6 +762,12 @@ export default function App() {
         initialBoard={leaderboardBoard}
         t={modalT}
       />
+      <LegalModal
+        section={legalSection}
+        onClose={() => setLegalSection(null)}
+        locale={locale}
+      />
+      <TapTapAdOverlays />
       <BrandSplash />
     </div>
   );

@@ -3,12 +3,25 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
 import { applyGhibliRimShader, type GhibliRimOptions } from '../graphics/ghibliMaterials';
+import { resolveAssetUrl } from '../platform/platformAdapter';
 
-const DRACO_PATH = '/draco/';
+const DRACO_PATH = resolveAssetUrl('draco/');
 
 declare const __SCENIC_REVISIONS__: Record<string, string>;
 const revisions = __SCENIC_REVISIONS__;
-const scenicUrl = (path: string) => revisions[path] ? `${path}?v=${revisions[path]}` : path;
+
+function normalizeScenicAssetKey(path: string): string {
+  const qIdx = path.indexOf('?');
+  const bare = qIdx !== -1 ? path.slice(0, qIdx) : path;
+  return bare.trim().replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+}
+
+const scenicUrl = (path: string): string => {
+  const key = normalizeScenicAssetKey(path);
+  const resolved = resolveAssetUrl(key);
+  const rev = revisions[key] ?? revisions[`/${key}`];
+  return rev ? `${resolved}?v=${rev}` : resolved;
+};
 
 for (const path of Object.keys(revisions)) {
   if (path.endsWith('.glb')) useGLTF.preload(scenicUrl(path), DRACO_PATH);
@@ -89,8 +102,10 @@ export function useExtractedV11Mesh(
 
   const optsKey = `${extraOpts.edgeHighlight ?? 'd'}|${extraOpts.windSwayAmp ?? 0}|${extraOpts.foliageSss ?? 0}|${extraOpts.foliageSssColor ?? ''}`;
 
+  const normalizedKey = normalizeScenicAssetKey(url);
+
   return useMemo(() => {
-    const cacheKey = `v11|${url}|${rimColor}|${rimStrength}|${optsKey}`;
+    const cacheKey = `v11|${normalizedKey}|${rimColor}|${rimStrength}|${optsKey}`;
     const cached = _extractedV11Cache.get(cacheKey);
     if (cached) return cached;
 
@@ -131,7 +146,7 @@ export function useExtractedV11Mesh(
     };
     _extractedV11Cache.set(cacheKey, entry);
     return entry;
-  }, [scene, url, maxAniso, rimColor, rimStrength, optsKey]);
+  }, [scene, normalizedKey, maxAniso, rimColor, rimStrength, optsKey]);
 }
 
 /**
@@ -223,40 +238,40 @@ export function useScenicMaterialSet() {
   const maxAniso = Math.min(16, gl.capabilities.getMaxAnisotropy());
 
   const t = useTexture({
-    grassA: scenicUrl('/assets/textures/v11_jade_meadow_albedo.webp'),
-    grassN: scenicUrl('/assets/textures/v11_jade_meadow_normal.webp'),
-    grassR: scenicUrl('/assets/textures/v11_jade_meadow_roughness.webp'),
-    grassO: scenicUrl('/assets/textures/v11_jade_meadow_ao.webp'),
+    grassA: scenicUrl('assets/textures/v11_jade_meadow_albedo.webp'),
+    grassN: scenicUrl('assets/textures/v11_jade_meadow_normal.webp'),
+    grassR: scenicUrl('assets/textures/v11_jade_meadow_roughness.webp'),
+    grassO: scenicUrl('assets/textures/v11_jade_meadow_ao.webp'),
 
-    ivoryA: scenicUrl('/assets/textures/v11_ivory_stone_albedo.webp'),
-    ivoryN: scenicUrl('/assets/textures/v11_ivory_stone_normal.webp'),
-    ivoryR: scenicUrl('/assets/textures/v11_ivory_stone_roughness.webp'),
-    ivoryO: scenicUrl('/assets/textures/v11_ivory_stone_ao.webp'),
+    ivoryA: scenicUrl('assets/textures/v11_ivory_stone_albedo.webp'),
+    ivoryN: scenicUrl('assets/textures/v11_ivory_stone_normal.webp'),
+    ivoryR: scenicUrl('assets/textures/v11_ivory_stone_roughness.webp'),
+    ivoryO: scenicUrl('assets/textures/v11_ivory_stone_ao.webp'),
 
-    autumnA: scenicUrl('/assets/textures/v11_autumn_gold_stone_albedo.webp'),
-    autumnN: scenicUrl('/assets/textures/v11_autumn_gold_stone_normal.webp'),
-    autumnR: scenicUrl('/assets/textures/v11_autumn_gold_stone_roughness.webp'),
-    autumnO: scenicUrl('/assets/textures/v11_autumn_gold_stone_ao.webp'),
+    autumnA: scenicUrl('assets/textures/v11_autumn_gold_stone_albedo.webp'),
+    autumnN: scenicUrl('assets/textures/v11_autumn_gold_stone_normal.webp'),
+    autumnR: scenicUrl('assets/textures/v11_autumn_gold_stone_roughness.webp'),
+    autumnO: scenicUrl('assets/textures/v11_autumn_gold_stone_ao.webp'),
 
-    alpineA: scenicUrl('/assets/textures/v11_alpine_ivory_albedo.webp'),
-    alpineN: scenicUrl('/assets/textures/v11_alpine_ivory_normal.webp'),
-    alpineR: scenicUrl('/assets/textures/v11_alpine_ivory_roughness.webp'),
-    alpineO: scenicUrl('/assets/textures/v11_alpine_ivory_ao.webp'),
+    alpineA: scenicUrl('assets/textures/v11_alpine_ivory_albedo.webp'),
+    alpineN: scenicUrl('assets/textures/v11_alpine_ivory_normal.webp'),
+    alpineR: scenicUrl('assets/textures/v11_alpine_ivory_roughness.webp'),
+    alpineO: scenicUrl('assets/textures/v11_alpine_ivory_ao.webp'),
 
-    bronzeA: scenicUrl('/assets/textures/v11_gilded_bronze_albedo.webp'),
-    bronzeN: scenicUrl('/assets/textures/v11_gilded_bronze_normal.webp'),
-    bronzeR: scenicUrl('/assets/textures/v11_gilded_bronze_roughness.webp'),
-    bronzeO: scenicUrl('/assets/textures/v11_gilded_bronze_ao.webp'),
+    bronzeA: scenicUrl('assets/textures/v11_gilded_bronze_albedo.webp'),
+    bronzeN: scenicUrl('assets/textures/v11_gilded_bronze_normal.webp'),
+    bronzeR: scenicUrl('assets/textures/v11_gilded_bronze_roughness.webp'),
+    bronzeO: scenicUrl('assets/textures/v11_gilded_bronze_ao.webp'),
 
-    woodA: scenicUrl('/assets/textures/v11_aged_cedar_albedo.webp'),
-    woodN: scenicUrl('/assets/textures/v11_aged_cedar_normal.webp'),
-    woodR: scenicUrl('/assets/textures/v11_aged_cedar_roughness.webp'),
-    woodO: scenicUrl('/assets/textures/v11_aged_cedar_ao.webp'),
+    woodA: scenicUrl('assets/textures/v11_aged_cedar_albedo.webp'),
+    woodN: scenicUrl('assets/textures/v11_aged_cedar_normal.webp'),
+    woodR: scenicUrl('assets/textures/v11_aged_cedar_roughness.webp'),
+    woodO: scenicUrl('assets/textures/v11_aged_cedar_ao.webp'),
 
-    templeA: scenicUrl('/assets/textures/v11_celestial_marble_albedo.webp'),
-    templeN: scenicUrl('/assets/textures/v11_celestial_marble_normal.webp'),
-    templeR: scenicUrl('/assets/textures/v11_celestial_marble_roughness.webp'),
-    templeO: scenicUrl('/assets/textures/v11_celestial_marble_ao.webp'),
+    templeA: scenicUrl('assets/textures/v11_celestial_marble_albedo.webp'),
+    templeN: scenicUrl('assets/textures/v11_celestial_marble_normal.webp'),
+    templeR: scenicUrl('assets/textures/v11_celestial_marble_roughness.webp'),
+    templeO: scenicUrl('assets/textures/v11_celestial_marble_ao.webp'),
   });
 
   return useMemo(() => {
@@ -420,7 +435,7 @@ export function CheckpointLanternProp({
   scale?: number;
   chunkActive?: boolean;
 }) {
-  const shrineModel = useV11PreparedScene('/assets/models/v11_checkpoint_shrine.glb', 'checkpoint_shrine', '#ffedc4', 0.44);
+  const shrineModel = useV11PreparedScene(resolveAssetUrl('assets/models/v11_checkpoint_shrine.glb'), 'checkpoint_shrine', '#ffedc4', 0.44);
   const crystalRef = useRef<THREE.Mesh>(null);
   const groundShadowMat = useMemo(() => getLanternShadowMat(), []);
 
@@ -459,7 +474,7 @@ export function AqueductArchProp({
   rotationY?: number;
   scale?: number;
 }) {
-  const model = useV11PreparedScene('/assets/models/v11_aqueduct_arch.glb', 'aqueduct_arch', '#d8f0e4', 0.40);
+  const model = useV11PreparedScene(resolveAssetUrl('assets/models/v11_aqueduct_arch.glb'), 'aqueduct_arch', '#d8f0e4', 0.40);
   return (
     <group position={position} rotation={[0, rotationY, 0]} scale={scale}>
       <primitive object={model} />
@@ -476,7 +491,7 @@ export function SnowShrineProp({
   rotationY?: number;
   scale?: number;
 }) {
-  const model = useV11PreparedScene('/assets/models/v11_alpine_shrine_arch.glb', 'alpine_shrine_arch', '#eef4ff', 0.42);
+  const model = useV11PreparedScene(resolveAssetUrl('assets/models/v11_alpine_shrine_arch.glb'), 'alpine_shrine_arch', '#eef4ff', 0.42);
   return (
     <group position={position} rotation={[0, rotationY, 0]} scale={scale}>
       <primitive object={model} />
@@ -493,7 +508,7 @@ export function RuinArchProp({
   rotationY?: number;
   scale?: number;
 }) {
-  const model = useV11PreparedScene('/assets/models/v11_sky_torii_arch.glb', 'sky_torii_arch', '#ffedc4', 0.42);
+  const model = useV11PreparedScene(resolveAssetUrl('assets/models/v11_sky_torii_arch.glb'), 'sky_torii_arch', '#ffedc4', 0.42);
   return (
     <group position={position} rotation={[0, rotationY, 0]} scale={scale}>
       <primitive object={model} />
@@ -514,7 +529,7 @@ export function SummitTempleAltarProp({
   chunkActive?: boolean;
   scale?: number;
 }) {
-  const model = useV11PreparedScene('/assets/models/v11_summit_sky_temple.glb', 'summit_sky_temple', '#fff0b8', 0.50);
+  const model = useV11PreparedScene(resolveAssetUrl('assets/models/v11_summit_sky_temple.glb'), 'summit_sky_temple', '#fff0b8', 0.50);
   const crystalRef = useRef<THREE.Mesh>(null);
   const offsetZ = -3.4 * scale;
 

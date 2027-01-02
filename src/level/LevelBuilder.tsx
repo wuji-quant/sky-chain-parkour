@@ -21,6 +21,7 @@ import {
   useV11PreparedScene,
 } from '../components/ScenicModules';
 import { ChunkFoliageEcosystem, FoliageWindTicker } from '../components/FoliageEcosystem';
+import { resolveAssetUrl } from '../platform/platformAdapter';
 
 // Module-level zero-GC constants & scratch objects
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
@@ -79,14 +80,14 @@ const SHARED_UNIT_BOX_GEOM = new THREE.BoxGeometry(1, 1, 1);
  * Every walkable top surface is hard-verified flush at exact stage Y (<= 0.005m error).
  */
 function ChunkInstancedUnderstructures({ stages, mats }: { stages: LevelStage[]; mats: MaterialSet }) {
-  const lotus = useExtractedV11Mesh('/assets/models/v11_lotus_bounce_dais.glb');
+  const lotus = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_lotus_bounce_dais.glb'));
   const lotusRef = useRef<THREE.InstancedMesh>(null);
-  const islandBase = useExtractedV11Mesh('/assets/models/v11_sky_island_base.glb', '#ffedc4', 0.40);
-  const pillarMesh = useExtractedV11Mesh('/assets/models/v11_carved_pillar.glb', '#ffedc4', 0.42);
-  const archBridgeMesh = useExtractedV11Mesh('/assets/models/v11_stone_arch_bridge.glb', '#ffedc4', 0.42);
-  const stoneBeamMesh = useExtractedV11Mesh('/assets/models/v11_carved_stone_beam.glb', '#ffe2a6', 0.40);
-  const cantileverMesh = useExtractedV11Mesh('/assets/models/v11_cantilever_stone_stairs.glb', '#ffe2a6', 0.44);
-  const boostRampMesh = useExtractedV11Mesh('/assets/models/v11_rune_boost_ramp.glb', '#ffe9a8', 0.46);
+  const islandBase = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_sky_island_base.glb'), '#ffedc4', 0.40);
+  const pillarMesh = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_carved_pillar.glb'), '#ffedc4', 0.42);
+  const archBridgeMesh = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_stone_arch_bridge.glb'), '#ffedc4', 0.42);
+  const stoneBeamMesh = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_carved_stone_beam.glb'), '#ffe2a6', 0.40);
+  const cantileverMesh = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_cantilever_stone_stairs.glb'), '#ffe2a6', 0.44);
+  const boostRampMesh = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_rune_boost_ramp.glb'), '#ffe9a8', 0.46);
 
   const islandRef = useRef<THREE.InstancedMesh>(null);
   const pillarRef = useRef<THREE.InstancedMesh>(null);
@@ -591,7 +592,7 @@ function CrumblePlatform({
   const bodyRef = useRef<RapierRigidBody>(null);
   const meshGroupRef = useRef<THREE.Group>(null);
   const warnRingMatRef = useRef<THREE.MeshStandardMaterial>(null);
-  const slabAsset = useExtractedV11Mesh('/assets/models/v11_crumble_rune_slab.glb', '#ffbb66', 0.50);
+  const slabAsset = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_crumble_rune_slab.glb'), '#ffbb66', 0.50);
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
   const dropOffsetRef = useRef(0);
@@ -990,7 +991,7 @@ function CantileverLedgePlatform({ stage }: { stage: LevelStage }) {
  * 6 joined carved ivory-and-bronze banked curved segments (`v11_rune_boost_ramp.glb`)!
  */
 function BankedSkySlidePlatform({ stage }: { stage: LevelStage }) {
-  const slideAsset = useExtractedV11Mesh('/assets/models/v11_rune_boost_ramp.glb', '#ffedc4', 0.44);
+  const slideAsset = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_rune_boost_ramp.glb'), '#ffedc4', 0.44);
   const cfg = stage.skySlide!;
   const segmentQuats = useMemo(() => {
     const euler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -1110,7 +1111,7 @@ function RuinGauntletPlatform({
   stage: LevelStage;
   mats: MaterialSet;
 }) {
-  const archModel = useV11PreparedScene('/assets/models/v11_celestial_ruin_arch.glb', 'celestial_ruin_arch', '#ffedc4', 0.44);
+  const archModel = useV11PreparedScene(resolveAssetUrl('assets/models/v11_celestial_ruin_arch.glb'), 'celestial_ruin_arch', '#ffedc4', 0.44);
   const [x, y, z] = stage.position;
   const [w, h, d] = stage.size;
   const cfg = stage.ruinGauntlet!;

@@ -13,9 +13,13 @@
     "build:steam": "powershell -ExecutionPolicy Bypass -File scripts/build_steam.ps1 -Target dir -VerifyOffline",
     "build:android": "powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1 -Mode sync-only",
     "build:android:release": "powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1 -Mode release",
-    "generate:store-assets": "node scripts/generate_store_assets.mjs"
+    "generate:store-assets": "node scripts/generate_store_assets.mjs",
+    "build:itch": "node scripts/build_itch_cg.mjs --target=itch",
+    "build:crazygames": "node scripts/build_itch_cg.mjs --target=crazygames",
+    "build:taptap": "node scripts/build_taptap.mjs"
   },
   "dependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "@react-three/postprocessing": "^3.2.2",

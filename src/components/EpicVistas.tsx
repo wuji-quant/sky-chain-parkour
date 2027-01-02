@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useExtractedV11Mesh } from './ScenicModules';
+import { resolveAssetUrl } from '../platform/platformAdapter';
 
 const _dummy = new THREE.Object3D();
 
@@ -10,9 +11,14 @@ const _dummy = new THREE.Object3D();
  * outer cloud horizon (`215m–430m` radius) bathed cleanly in sky aerial perspective!
  */
 export function EpicVistas() {
-  const islandAsset = useExtractedV11Mesh('/assets/models/v11_sky_island_base.glb', '#ffedc4', 0.32, {
-    edgeHighlight: 0.08,
-  });
+  const islandAsset = useExtractedV11Mesh(
+    resolveAssetUrl('assets/models/v11_sky_island_base.glb'),
+    '#ffedc4',
+    0.32,
+    {
+      edgeHighlight: 0.08,
+    }
+  );
   const meshRef = useRef<THREE.InstancedMesh>(null);
 
   const placements = useMemo(() => {

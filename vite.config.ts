@@ -4,11 +4,17 @@ import manifest from './public/assets/manifest_v11.json';
 
 // Static assets have immutable one-year cache headers. Only rebaked assets
 // need a fresh URL, including for returning players with an older deck mesh.
+// Keys are normalized without a leading slash so relative-base builds (`base: './'`)
+// emit zero hardcoded `"/assets/` literals in compiled JS chunks.
 const scenicRevisions = Object.fromEntries(
-  [...Object.values(manifest.models), ...manifest.textures].map(({file, sha256}) => [file, sha256.slice(0, 12)])
+  [...Object.values(manifest.models), ...manifest.textures].map(({file, sha256}) => [
+    file.replace(/^\/+/, ''),
+    sha256.slice(0, 12),
+  ])
 );
 
 export default defineConfig({
+  base: process.env.VITE_RELATIVE_BASE === '1' ? './' : '/',
   plugins: [react()],
   define: { __SCENIC_REVISIONS__: JSON.stringify(scenicRevisions) },
   server: {

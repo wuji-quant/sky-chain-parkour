@@ -3,6 +3,8 @@
  * Zero external runtime dependencies so it typechecks and runs cleanly across all build targets.
  */
 
+import { getPlatformCapabilities } from './platformAdapter';
+
 export type PlatformKind = 'web' | 'steam' | 'android';
 
 export type ServerRegion = 'cn' | 'cf';
@@ -76,6 +78,7 @@ const PRODUCTION_WEB_ORIGIN = 'https://play.wzdong.xyz';
 const CN_WS_ORIGIN = 'wss://ws.wzdong.xyz:37172';
 const CF_WS_ORIGIN = 'wss://play.wzdong.xyz';
 const CAPACITOR_INTERNAL_HOSTS = new Set(['app.skychain.local', 'skychain.app']);
+const THIRD_PARTY_STATIC_PLATFORMS = new Set(['itch', 'crazygames', 'taptap']);
 
 const backHandlers: BackButtonHandler[] = [];
 let backListenersInstalled = false;
@@ -137,11 +140,17 @@ export function getOnlineApiOrigin(): string {
 
   if (typeof window === 'undefined') return PRODUCTION_WEB_ORIGIN;
 
+  const caps = getPlatformCapabilities();
+  if (caps.wsProxyMode === 'same-origin') {
+    return window.location.origin;
+  }
+
   if (
     isNativeApp() ||
     window.location.protocol === 'app:' ||
     window.location.protocol === 'file:' ||
-    CAPACITOR_INTERNAL_HOSTS.has(window.location.hostname)
+    CAPACITOR_INTERNAL_HOSTS.has(window.location.hostname) ||
+    (THIRD_PARTY_STATIC_PLATFORMS.has(caps.platform) && !isLocalDevHost(window.location.hostname))
   ) {
     return PRODUCTION_WEB_ORIGIN;
   }
@@ -160,6 +169,11 @@ export function getOnlineWsOrigin(region: ServerRegion = 'cn'): string {
     return region === 'cf' ? CF_WS_ORIGIN : CN_WS_ORIGIN;
   }
 
+  const caps = getPlatformCapabilities();
+  if (caps.wsProxyMode === 'same-origin') {
+    return (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host;
+  }
+
   if (
     !isNativeApp() &&
     window.location.protocol !== 'app:' &&
@@ -170,7 +184,12 @@ export function getOnlineWsOrigin(region: ServerRegion = 'cn'): string {
   }
 
   if (region === 'cf') {
-    if (!isNativeApp() && window.location.protocol.startsWith('http') && !CAPACITOR_INTERNAL_HOSTS.has(window.location.hostname)) {
+    if (
+      !isNativeApp() &&
+      !THIRD_PARTY_STATIC_PLATFORMS.has(caps.platform) &&
+      window.location.protocol.startsWith('http') &&
+      !CAPACITOR_INTERNAL_HOSTS.has(window.location.hostname)
+    ) {
       return (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host;
     }
     return CF_WS_ORIGIN;
@@ -203,6 +222,7 @@ export async function isFullscreen(): Promise<boolean> {
 
 export async function setFullscreen(enabled: boolean): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+  if (!getPlatformCapabilities().allowCustomFullscreen) return false;
 
   if (window.skychainDesktop) {
     try {
@@ -239,6 +259,7 @@ export async function setFullscreen(enabled: boolean): Promise<boolean> {
 
 export async function toggleFullscreen(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+  if (!getPlatformCapabilities().allowCustomFullscreen) return false;
 
   if (window.skychainDesktop) {
     try {
@@ -322,6 +343,14 @@ export async function keepScreenOn(enabled: boolean): Promise<void> {
 
 export async function openExternalUrl(url: string): Promise<void> {
   if (typeof window === 'undefined') return;
+  if (!getPlatformCapabilities().allowExternalLinks) {
+    try {
+      window.dispatchEvent(new CustomEvent('skychain:external-link-blocked', { detail: { url } }));
+    } catch {
+      // ignore
+    }
+    return;
+  }
 
   if (window.skychainDesktop) {
     try {

@@ -1,5 +1,5 @@
 import { getActiveRoomRegion, getMenu, leaveRoom, REGION_LABELS, sendAction, watchSession } from '../network/syncProtocol';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
 import { CHECKPOINT_LIST, LEVEL_STAGES } from '../level/levelData';
 import { AI_DIFFICULTY_PROFILES } from '../physics/chaserAI';
@@ -18,6 +18,13 @@ import { soundEngine } from '../audio/soundEngine';
 import { useActiveInputDevice } from '../input/inputState';
 import { detectTouchCapable } from '../input/touchState';
 import { useI18n, type TranslationKey } from '../i18n';
+import {
+  getPlatformCapabilities,
+  notifyGameplayStart,
+  notifyGameplayStop,
+} from '../platform/platformAdapter';
+import { toggleFullscreen } from '../platform/nativeBridge';
+import { SettlementDoubleXpCard, SweetSpotOfferPill } from './TapTapAdOverlays';
 
 function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -65,9 +72,10 @@ const HINT_AUTO_FADE_MS = 5000;
  *   adapts glyphs live to KBM / Gamepad (Xbox & PlayStation) / Touch.
  * - Full 4-language i18n (`zh-CN`, `zh-TW`, `en`, `ja`) + 4-Tier granular graphics settings.
  */
-export function HUD() {
+export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
   const { locale, setLocale, t, locales, localeNames } = useI18n();
   const { session } = useSyncExternalStore(watchSession, getMenu);
+  const capabilities = useMemo(() => getPlatformCapabilities(), []);
   const inputDevice = useActiveInputDevice();
   const [showWarpMenu, setShowWarpMenu] = useState(false);
   const [hintsVisible, setHintsVisible] = useState(true);
@@ -345,8 +353,18 @@ export function HUD() {
   const resumePointerLock = () => {
     soundEngine.playUiClick();
     setPauseMenuOpen(false);
+    notifyGameplayStart();
     if (!touchOverlayActive) {
       window.dispatchEvent(new Event('skychain:lock-pointer'));
+    }
+  };
+
+  const handleReturnToMenu = () => {
+    notifyGameplayStop();
+    if (onReturnToMenu) {
+      onReturnToMenu();
+    } else {
+      location.replace(`${window.location.pathname}${window.location.search}`);
     }
   };
 
@@ -717,7 +735,10 @@ export function HUD() {
             data-testid="hud-settings-btn"
             onClick={() => {
               soundEngine.playUiClick();
-              setPauseMenuOpen(!pauseMenuOpen);
+              const nextOpen = !pauseMenuOpen;
+              setPauseMenuOpen(nextOpen);
+              if (nextOpen) notifyGameplayStop();
+              else notifyGameplayStart();
             }}
           >
             <span className="hud-kbd">{pauseGlyph}</span>
@@ -725,6 +746,9 @@ export function HUD() {
           </button>
         </div>
       )}
+
+      {/* TapTap Voluntary 60s Landing Sweet-Spot Offer Pill / Active Timer (upper viewport, keeps landing ring clear!) */}
+      <SweetSpotOfferPill />
 
       {/* Center-Top Toast */}
       {toastMessage && <div className={`hud-toast ${isChaseMode ? 'hud-toast-chase' : ''}`}>{toastMessage}</div>}
@@ -804,7 +828,13 @@ export function HUD() {
 
       {/* ESC Pause, 4-Tier Quality, Granular Graphics, Language & Controls Settings Modal */}
       {pauseMenuOpen && (
-        <div className="hud-modal-backdrop" onClick={() => setPauseMenuOpen(false)}>
+        <div
+          className="hud-modal-backdrop"
+          onClick={() => {
+            setPauseMenuOpen(false);
+            notifyGameplayStart();
+          }}
+        >
           <div className="hud-modal hud-settings-modal" data-testid="hud-settings-modal" onClick={(e) => e.stopPropagation()}>
             <div className="hud-modal-eyebrow">
               {session ? t('settings.eyebrowOnline') : t('settings.eyebrowOffline')}
@@ -1061,6 +1091,19 @@ export function HUD() {
               >
                 {t('settings.perfToggle')}: {showPerfOverlay ? t('common.on') : t('common.off')}
               </button>
+              {capabilities.allowCustomFullscreen && (
+                <button
+                  type="button"
+                  className="hud-btn"
+                  data-testid="hud-fullscreen-btn"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    void toggleFullscreen();
+                  }}
+                >
+                  {locale.startsWith('zh') ? '切换全屏' : locale === 'ja' ? 'フルスクリーン切替' : 'Toggle Fullscreen'}
+                </button>
+              )}
               {!session && !isAiChase && (
                 <>
                   <button
@@ -1124,11 +1167,14 @@ export function HUD() {
               )}
               <button
                 className="hud-btn"
+                data-testid="hud-return-menu-btn"
                 onClick={() => {
                   soundEngine.playUiClick();
                   if (session) {
                     if (confirm(t('settings.leaveRoomConfirm'))) leaveRoom();
-                  } else location.replace('/');
+                  } else {
+                    handleReturnToMenu();
+                  }
                 }}
               >
                 {session ? t('settings.leaveRoom') : t('settings.returnMenu')}
@@ -1171,6 +1217,7 @@ export function HUD() {
                 onClick={() => {
                   soundEngine.playUiClick();
                   setPauseMenuOpen(false);
+                  notifyGameplayStart();
                 }}
               >
                 {t('settings.closeMenuOnly')}
@@ -1269,6 +1316,7 @@ export function HUD() {
                 <strong>{aiChaseResult.leadMeters}m</strong>
               </div>
             </div>
+            <SettlementDoubleXpCard inline />
             <div className="hud-modal-footer">
               <button
                 className="hud-btn hud-btn-primary"
@@ -1282,9 +1330,10 @@ export function HUD() {
               </button>
               <button
                 className="hud-btn"
+                data-testid="ai-chase-return-menu"
                 onClick={() => {
                   soundEngine.playUiClick();
-                  location.replace('/');
+                  handleReturnToMenu();
                 }}
               >
                 {t('result.returnMenu')}
@@ -1309,6 +1358,7 @@ export function HUD() {
               best: runtimeRef.bestAltitude.toFixed(1),
             })}
           </p>
+          <SettlementDoubleXpCard inline />
           <div className="hud-summit-actions">
             <button
               className="hud-btn hud-btn-primary"

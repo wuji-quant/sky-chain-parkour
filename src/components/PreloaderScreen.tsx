@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useProgress } from '@react-three/drei';
 import { useGameStore } from '../store/gameStore';
+import { TapTapHealthNotice } from './TapTapAdOverlays';
 
 /**
  * Smooth Startup Preloader & Shader Warmup Screen:
@@ -55,6 +56,7 @@ export function PreloaderScreen() {
           <strong>{displayPct}%</strong>
         </div>
       </div>
+      <TapTapHealthNotice variant="preloader" />
     </div>
   );
 }

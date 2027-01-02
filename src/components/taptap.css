@@ -1,0 +1,566 @@
+/* TapTap CN H5 Minigame IAA Overlays & 《健康游戏忠告》 */
+/* Pure IAA styling aligned with Sky Chain Parkour's dark-glass sunset-gold palette. */
+/* Lower-center viewport stays 100% clear to preserve airborne landing projection ring! */
+
+/* 1. 《健康游戏忠告》 Notice */
+.tt-health-notice {
+  position: fixed;
+  left: 50%;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  max-width: min(92vw, 760px);
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(16, 17, 24, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 222, 164, 0.22);
+  color: rgba(255, 245, 226, 0.84);
+  font-size: 11px;
+  line-height: 1.45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 35;
+}
+
+.tt-health-notice--splash {
+  z-index: 80;
+}
+
+.tt-health-notice--preloader {
+  z-index: 55;
+}
+
+.tt-health-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #1f1712;
+  background: linear-gradient(135deg, #ffe298, #e8a74a);
+}
+
+.tt-health-text {
+  opacity: 0.92;
+}
+
+/* 2. Shared Buttons */
+.tt-btn {
+  border: 1px solid rgba(255, 224, 168, 0.34);
+  border-radius: 10px;
+  padding: 10px 16px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fff8ea;
+  background: rgba(34, 29, 38, 0.82);
+  cursor: pointer;
+  transition: transform 100ms ease, background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.tt-btn:hover:not(:disabled) {
+  background: rgba(54, 44, 58, 0.92);
+  border-color: rgba(255, 224, 168, 0.62);
+}
+
+.tt-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.tt-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.tt-btn-primary {
+  color: #1e1610;
+  border-color: #ffe5a3;
+  background: linear-gradient(135deg, #ffe49c, #f0ab42);
+  box-shadow: 0 6px 20px rgba(240, 171, 66, 0.32);
+}
+
+.tt-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ffefc2, #f7bb59);
+  border-color: #fff2cc;
+}
+
+.tt-btn-cyan {
+  color: #0c2224;
+  border-color: #9bfcf2;
+  background: linear-gradient(135deg, #86f9ec, #4fd4ca);
+  box-shadow: 0 4px 16px rgba(94, 242, 230, 0.3);
+}
+
+.tt-btn-cyan:hover:not(:disabled) {
+  background: linear-gradient(135deg, #b3fff6, #6ee5dc);
+}
+
+.tt-btn-ghost {
+  background: rgba(20, 18, 26, 0.62);
+  color: rgba(255, 245, 226, 0.88);
+}
+
+.tt-btn-claimed {
+  color: #a8f5c7;
+  border-color: rgba(132, 240, 176, 0.45);
+  background: rgba(22, 54, 38, 0.72);
+}
+
+.tt-btn-sm {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+/* 3. Voluntary Safe Revive Modal */
+.tt-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(10, 12, 18, 0.66);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  pointer-events: auto;
+}
+
+.tt-modal-card {
+  width: min(440px, 92vw);
+  padding: 22px 24px;
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(28, 24, 34, 0.96), rgba(16, 17, 24, 0.96));
+  border: 1px solid rgba(255, 224, 168, 0.38);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.56);
+  color: #fff8ea;
+}
+
+.tt-modal-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffda93;
+  margin-bottom: 6px;
+}
+
+.tt-modal-title {
+  font-family: 'STKaiti', 'KaiTi', 'Songti SC', serif;
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.25;
+  margin-bottom: 10px;
+}
+
+.tt-modal-desc {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: rgba(255, 246, 228, 0.88);
+  margin-bottom: 16px;
+}
+
+.tt-modal-footnote {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: rgba(255, 228, 178, 0.72);
+}
+
+.tt-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 4. Non-Intrusive 60s Landing Sweet-Spot Offer Pill & Active Timer */
+/* Anchored top-center-right so bottom-center projection ring & touch zones stay 100% unobstructed */
+.tt-sweetspot-pill,
+.tt-sweetspot-timer {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 999px;
+  background: rgba(16, 24, 30, 0.86);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(110, 245, 232, 0.56);
+  box-shadow: 0 8px 28px rgba(18, 122, 118, 0.34);
+  color: #ecfffe;
+}
+
+.tt-sweetspot-pill {
+  padding: 7px 10px 7px 16px;
+  max-width: min(92vw, 520px);
+}
+
+.tt-sweetspot-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+.tt-sweetspot-copy strong {
+  color: #ffdf8a;
+  font-size: 12px;
+}
+
+.tt-sweetspot-copy span {
+  color: rgba(236, 255, 254, 0.88);
+}
+
+.tt-sweetspot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tt-pill-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff6e4;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tt-pill-close:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.tt-sweetspot-timer {
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.tt-sweetspot-timer strong {
+  color: #ffdf78;
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+}
+
+.tt-sweetspot-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64f5e8;
+  box-shadow: 0 0 10px #64f5e8;
+  animation: ttPulseDot 1.15s ease-in-out infinite;
+}
+
+@keyframes ttPulseDot {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.32);
+    opacity: 1;
+  }
+}
+
+/* 5. Voluntary Settlement 2x XP & Cape Progression Card */
+.tt-xp-card {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: rgba(22, 20, 30, 0.82);
+  border: 1px solid rgba(255, 224, 168, 0.34);
+  color: #fff8ea;
+  pointer-events: auto;
+  text-align: left;
+}
+
+.tt-xp-card--inline {
+  margin: 12px 0;
+  width: 100%;
+}
+
+.tt-xp-card--floating {
+  position: fixed;
+  right: calc(18px + env(safe-area-inset-right, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  width: min(360px, 90vw);
+  z-index: 48;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+.tt-xp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tt-xp-eyebrow {
+  display: block;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: rgba(255, 228, 174, 0.78);
+}
+
+.tt-xp-earned {
+  font-size: 14px;
+  color: #ffe08a;
+}
+
+.tt-xp-count {
+  font-size: 11.5px;
+  color: #9bfcf2;
+  font-weight: 600;
+}
+
+.tt-xp-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+
+.tt-xp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #64f5e8, #ffda82);
+  transition: width 260ms ease;
+}
+
+.tt-xp-meta {
+  font-size: 11.5px;
+  color: rgba(255, 245, 226, 0.84);
+  margin-bottom: 8px;
+}
+
+.tt-cape-swatches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.tt-cape-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 224, 168, 0.22);
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff6e4;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tt-cape-swatch.is-locked {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.tt-cape-swatch.is-selected {
+  border-color: #ffe28a;
+  background: rgba(255, 214, 118, 0.2);
+}
+
+.tt-cape-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+.tt-cape-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tt-xp-action {
+  width: 100%;
+  padding: 9px 14px;
+  font-size: 13px;
+}
+
+/* 6. Simulated Ad Playback Overlay (QA / Dev Fallback) */
+.tt-sim-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(8, 10, 15, 0.86);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  pointer-events: auto;
+}
+
+.tt-sim-card {
+  width: min(420px, 92vw);
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, rgba(24, 28, 38, 0.98), rgba(14, 16, 24, 0.98));
+  border: 1px solid rgba(110, 245, 232, 0.45);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  color: #fff8ea;
+}
+
+.tt-sim-badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #0d2224;
+  background: linear-gradient(135deg, #86f9ec, #ffdf8a);
+  margin-bottom: 10px;
+}
+
+.tt-sim-title {
+  font-size: 18px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.tt-sim-sub {
+  font-size: 12.5px;
+  color: rgba(255, 246, 228, 0.82);
+  line-height: 1.5;
+  margin-bottom: 14px;
+}
+
+.tt-sim-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.tt-sim-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #64f5e8, #ffd978);
+  transition: width 60ms linear;
+}
+
+.tt-sim-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tt-sim-status {
+  font-size: 11.5px;
+  color: rgba(164, 246, 238, 0.9);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 7. Mobile Landscape Optimization (e.g. 844x390 TapTap H5 viewport) */
+@media (max-height: 460px) {
+  .tt-health-notice {
+    bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 3px 10px;
+    font-size: 9.5px;
+    gap: 6px;
+    max-width: min(94vw, 680px);
+  }
+
+  .tt-health-tag {
+    font-size: 9px;
+    padding: 1px 5px;
+  }
+
+  .tt-modal-card {
+    padding: 14px 18px;
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+
+  .tt-modal-title {
+    font-size: 19px;
+    margin-bottom: 6px;
+  }
+
+  .tt-modal-desc {
+    font-size: 12px;
+    margin-bottom: 10px;
+  }
+
+  .tt-modal-actions {
+    flex-direction: row;
+  }
+
+  .tt-modal-actions .tt-btn {
+    flex: 1;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  .tt-sweetspot-pill {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    padding: 5px 8px 5px 12px;
+    gap: 8px;
+  }
+
+  .tt-sweetspot-copy {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+
+  .tt-sweetspot-timer {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    padding: 4px 11px;
+    font-size: 11.5px;
+  }
+
+  .tt-xp-card {
+    padding: 9px 11px;
+  }
+
+  .tt-xp-card--inline {
+    margin: 8px 0;
+  }
+
+  .tt-cape-swatches {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .tt-cape-swatch {
+    padding: 4px 5px;
+    font-size: 10px;
+  }
+
+  .tt-xp-action {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+
+  .tt-sim-card {
+    padding: 14px 16px;
+  }
+}

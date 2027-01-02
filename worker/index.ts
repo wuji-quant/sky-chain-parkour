@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import routeData from '../room-hub/route.json';
 import { AccountDO } from './auth';
+import { DISCORD_ORIGIN_RE, handleDiscordTokenRequest, stripProxyPrefix } from './discord';
 import { checkProfanity, sanitizeRoomName, sanitizeText } from './moderation';
 
 export { AccountDO };
@@ -135,6 +136,7 @@ interface ResetVote {
 function isAllowedOrigin(origin: string | null): boolean {
   if (!origin) return true;
   if (ALLOWED_ORIGINS.has(origin)) return true;
+  if (DISCORD_ORIGIN_RE.test(origin)) return true;
   return LOCAL_ORIGIN_RE.test(origin);
 }
 
@@ -1276,7 +1278,11 @@ export class RoomDO extends DurableObject<Env> {
       if (!roomNameCheck.ok) {
         return rejectWsUpgrade(4000, 'profanity_rejected', roomNameCheck.reason || '房间名称包含敏感词。');
       }
-      const passwordHash = await hashRoomPassword(url.searchParams.get('password') ?? '');
+      const rawPw = url.searchParams.get('password') ?? '';
+      const passwordHash = rawPw.trim() ? await hashRoomPassword(rawPw) : null;
+      if (this.v2Id !== null && this.v2Members.length > 0) {
+        return new Response('room_exists', { status: 409 });
+      }
 
       this.v2Id = roomId;
       this.v2Members = [];
@@ -1314,6 +1320,104 @@ export class RoomDO extends DurableObject<Env> {
       };
       this.v2Host = member;
       this.v2Runner = member;
+      this.v2Members.push(member);
+      this.v2Attach(member, server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (action === 'join_or_create') {
+      const rawName = url.searchParams.get('name');
+      if (rawName && !checkProfanity(rawName).ok) {
+        return rejectWsUpgrade(4000, 'profanity_rejected', '昵称包含敏感词，请修改后重试。');
+      }
+      const rawPw = url.searchParams.get('password') ?? '';
+      // Compute any optional password hash before the atomic existence check so create is zero-await atomic
+      const precomputedPasswordHash = rawPw.trim() ? await hashRoomPassword(rawPw) : null;
+
+      if (!this.v2Id || this.v2Members.length === 0) {
+        const roomNameCheck = sanitizeRoomName(url.searchParams.get('roomName'));
+        if (!roomNameCheck.ok) {
+          return rejectWsUpgrade(4000, 'profanity_rejected', roomNameCheck.reason || '房间名称包含敏感词。');
+        }
+        this.v2Id = roomId;
+        this.v2Members = [];
+        this.v2Host = null;
+        this.v2Runner = null;
+        this.v2Mode = normalizeMode(url.searchParams.get('mode'));
+        this.v2Casual = url.searchParams.get('casual') !== '0';
+        this.v2Public = url.searchParams.get('public') === '1';
+        this.v2RoomName = roomNameCheck.value;
+        this.v2PasswordHash = precomputedPasswordHash;
+        this.v2ChaseLeadMeters = normalizeChaseLead(url.searchParams.get('chaseLead'));
+        this.v2ChaseHeadStartMs = normalizeChaseHeadStartMs(url.searchParams.get('chaseHeadStartMs'));
+        this.v2ChaseDurationMs = normalizeChaseDurationMs(url.searchParams.get('chaseDurationMs'));
+        this.v2ChaseResult = null;
+        this.v2Round = 0;
+        this.v2Crumbles.clear();
+        this.v2ToLobby();
+
+        const pair = new WebSocketPair();
+        const client = pair[0];
+        const server = pair[1];
+        server.accept();
+
+        const member: V2Member = {
+          ws: null,
+          slot: 0,
+          name: playerName(rawName, 0),
+          token: randomToken(),
+          ready: true,
+          loaded: false,
+          state: null,
+          stateAt: -1,
+          summitAt: null,
+          timer: null,
+        };
+        this.v2Host = member;
+        this.v2Runner = member;
+        this.v2Members.push(member);
+        this.v2Attach(member, server);
+        return new Response(null, { status: 101, webSocket: client });
+      }
+
+      if (this.v2Phase !== 'lobby') {
+        return rejectWsUpgrade(4000, 'in_progress', '该房间正在游戏中，请等待队伍回到大厅。');
+      }
+      if (this.v2Members.length >= MAX_ROOM_PLAYERS) {
+        return rejectWsUpgrade(4004, 'room_full', '房间已满。');
+      }
+      if (!this.v2Joinable) {
+        return rejectWsUpgrade(4000, 'host_reconnecting', '房主正在重连，请稍后再试。');
+      }
+      if (this.v2PasswordHash) {
+        const provided = url.searchParams.get('password');
+        if (!provided) {
+          return rejectWsUpgrade(4001, 'password_required', '该房间需要密码才能加入。');
+        }
+        if (!(await verifyRoomPassword(provided, this.v2PasswordHash))) {
+          return rejectWsUpgrade(4001, 'wrong_password', '房间密码错误，请重试。');
+        }
+      }
+
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      server.accept();
+
+      let slot = 0;
+      while (this.v2Members.some((m) => m.slot === slot)) slot++;
+      const member: V2Member = {
+        ws: null,
+        slot,
+        name: playerName(rawName, slot),
+        token: randomToken(),
+        ready: false,
+        loaded: false,
+        state: null,
+        stateAt: -1,
+        summitAt: null,
+        timer: null,
+      };
       this.v2Members.push(member);
       this.v2Attach(member, server);
       return new Response(null, { status: 101, webSocket: client });
@@ -1591,7 +1695,15 @@ export class RoomDO extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
+    const rawUrl = new URL(request.url);
+    const strippedPathname = stripProxyPrefix(rawUrl.pathname);
+    let url = rawUrl;
+    let effectiveRequest = request;
+    if (strippedPathname !== rawUrl.pathname) {
+      url = new URL(request.url);
+      url.pathname = strippedPathname;
+      effectiveRequest = new Request(url.toString(), request);
+    }
     const origin = request.headers.get('Origin');
 
     if (url.pathname === '/healthz' || url.pathname === '/health') {
@@ -1627,6 +1739,10 @@ export default {
           { status: 403, headers }
         );
       }
+      if (url.pathname === '/api/discord/token') {
+        const resp = await handleDiscordTokenRequest(effectiveRequest, env);
+        return withCors(resp, origin);
+      }
       if (url.pathname === '/api/rooms' && request.method === 'GET') {
         const dirUrl = new URL('https://dir/list');
         const mode = url.searchParams.get('mode');
@@ -1636,7 +1752,7 @@ export default {
         const resp = await env.DIRECTORY.getByName('global').fetch(dirUrl.toString());
         return withCors(resp, origin);
       }
-      const accountResp = await env.ACCOUNTS.getByName('global').fetch(request);
+      const accountResp = await env.ACCOUNTS.getByName('global').fetch(effectiveRequest);
       return withCors(accountResp, origin);
     }
 
@@ -1658,7 +1774,7 @@ export default {
       if (url.searchParams.get('v') === '2') {
         const action = url.searchParams.get('action');
         if (action === 'list') {
-          return env.DIRECTORY.getByName('global').fetch(request);
+          return env.DIRECTORY.getByName('global').fetch(effectiveRequest);
         }
         if (action === 'quickmatch') {
           const rawName = url.searchParams.get('name');
@@ -1676,25 +1792,25 @@ export default {
           );
           const { candidates = [] } = (await pickResp.json()) as { candidates?: string[] };
           for (const candidateId of candidates) {
-            const joinUrl = new URL(request.url);
+            const joinUrl = new URL(effectiveRequest.url);
             joinUrl.searchParams.set('action', 'join');
             joinUrl.searchParams.set('room', candidateId);
             joinUrl.searchParams.set('quickmatchTry', '1');
             const stub = env.ROOMS.getByName(`v2:${candidateId}`);
-            const resp = await stub.fetch(new Request(joinUrl.toString(), request));
+            const resp = await stub.fetch(new Request(joinUrl.toString(), effectiveRequest));
             if (resp.status !== 409) return resp;
           }
           // No open matching public room found -> auto-create a public room and make caller host
           for (let attempt = 0; attempt < 5; attempt++) {
             const roomId = generateCfRoomId();
-            const createUrl = new URL(request.url);
+            const createUrl = new URL(effectiveRequest.url);
             createUrl.searchParams.set('action', 'create');
             createUrl.searchParams.set('room', roomId);
             createUrl.searchParams.set('public', '1');
             createUrl.searchParams.set('mode', modePref === 'chase' ? 'chase' : 'coop');
             createUrl.searchParams.delete('password');
             const stub = env.ROOMS.getByName(`v2:${roomId}`);
-            const resp = await stub.fetch(new Request(createUrl.toString(), request));
+            const resp = await stub.fetch(new Request(createUrl.toString(), effectiveRequest));
             if (resp.status !== 409) return resp;
           }
           return rejectWsUpgrade(4000, 'create_failed', '无法分配空闲房间号，请重试。');
@@ -1702,10 +1818,10 @@ export default {
         if (action === 'create') {
           for (let attempt = 0; attempt < 5; attempt++) {
             const roomId = generateCfRoomId();
-            const forwardUrl = new URL(request.url);
+            const forwardUrl = new URL(effectiveRequest.url);
             forwardUrl.searchParams.set('room', roomId);
             const stub = env.ROOMS.getByName(`v2:${roomId}`);
-            const resp = await stub.fetch(new Request(forwardUrl.toString(), request));
+            const resp = await stub.fetch(new Request(forwardUrl.toString(), effectiveRequest));
             if (resp.status !== 409) return resp;
           }
           return rejectWsUpgrade(4000, 'create_failed', '无法分配空闲房间号，请重试。');
@@ -1715,7 +1831,7 @@ export default {
           return rejectWsUpgrade(4000, 'invalid_room', '房间号格式无效，请检查后重试。');
         }
         const stub = env.ROOMS.getByName(`v2:${roomId}`);
-        return stub.fetch(request);
+        return stub.fetch(effectiveRequest);
       }
 
       const roomId = sanitizeRoomId(url.searchParams.get('room'));
@@ -1726,9 +1842,9 @@ export default {
         );
       }
       const stub = env.ROOMS.getByName(roomId);
-      return stub.fetch(request);
+      return stub.fetch(effectiveRequest);
     }
 
-    return env.ASSETS.fetch(request);
+    return env.ASSETS.fetch(effectiveRequest);
   },
 } satisfies ExportedHandler<Env>;

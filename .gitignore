@@ -40,3 +40,9 @@ desktop/steam_appid.txt
 android/keystore.properties
 *.jks
 *.keystore
+
+# Free platform release ZIPs & staging build directories
+release/
+.build-itch/
+.build-crazygames/
+.build-taptap/

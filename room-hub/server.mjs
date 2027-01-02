@@ -26,6 +26,9 @@ const ALLOWED_ORIGINS = new Set([
   ...EXTRA_ORIGINS,
 ]);
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
+const DISCORD_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)+discordsays\.com$/i;
+const MAX_TOKEN_BODY_BYTES = 16 * 1024;
+const MAX_DISCORD_CODE_LENGTH = 512;
 
 const MAX_ROOM_PLAYERS = 4;
 const MAX_MESSAGE_BYTES = 8192;
@@ -36,7 +39,188 @@ const MAX_MISSED_PONGS = 2;
 function isAllowedOrigin(origin) {
   if (!origin) return true; // Non-browser probes / curl / CLI smoke tests
   if (ALLOWED_ORIGINS.has(origin)) return true;
+  if (DISCORD_ORIGIN_RE.test(origin)) return true;
   return LOCAL_ORIGIN_RE.test(origin);
+}
+
+function stripProxyPrefix(pathname) {
+  if (pathname === '/.proxy' || pathname === '/.proxy/') return '/';
+  if (pathname.startsWith('/.proxy/')) return pathname.slice('/.proxy'.length);
+  return pathname;
+}
+
+function writeJson(res, status, payload) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        reject(new Error('body_too_large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+function buildDiscordAvatarUrl(id, avatar) {
+  if (!id || !avatar) return null;
+  const ext = avatar.startsWith('a_') ? 'gif' : 'png';
+  return `https://cdn.discordapp.com/avatars/${encodeURIComponent(id)}/${encodeURIComponent(avatar)}.${ext}?size=128`;
+}
+
+async function handleDiscordTokenHttp(req, res) {
+  if (req.method !== 'POST') {
+    writeJson(res, 405, { error: 'method_not_allowed', message: 'Method not allowed' });
+    return;
+  }
+
+  let rawBody = '';
+  try {
+    rawBody = await readRequestBody(req, MAX_TOKEN_BODY_BYTES);
+  } catch (err) {
+    if (err?.message === 'body_too_large') {
+      writeJson(res, 413, { error: 'body_too_large', message: 'Request body too large' });
+      return;
+    }
+    writeJson(res, 400, { error: 'invalid_body', message: 'Failed to read request body' });
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    writeJson(res, 400, { error: 'invalid_json', message: 'Request body must be valid JSON' });
+    return;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    writeJson(res, 400, { error: 'invalid_body', message: 'Request body must be a JSON object' });
+    return;
+  }
+
+  const rawCode = parsed.code;
+  if (typeof rawCode !== 'string' || !rawCode.trim() || rawCode.trim().length > MAX_DISCORD_CODE_LENGTH) {
+    writeJson(res, 400, { error: 'invalid_code', message: 'Missing or invalid authorization code' });
+    return;
+  }
+  const code = rawCode.trim();
+
+  const clientId = (process.env.DISCORD_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.DISCORD_CLIENT_SECRET || '').trim();
+  if (!clientId || !clientSecret) {
+    writeJson(res, 200, {
+      configured: false,
+      fallback: true,
+      message: 'Discord OAuth secrets not configured; using guest nickname',
+    });
+    return;
+  }
+
+  let tokenResp;
+  try {
+    const form = new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: 'authorization_code',
+      code,
+    });
+    tokenResp = await fetch('https://discord.com/api/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+  } catch {
+    writeJson(res, 502, {
+      configured: true,
+      error: 'discord_upstream_error',
+      message: 'Failed to reach Discord OAuth endpoint',
+    });
+    return;
+  }
+
+  if (!tokenResp.ok) {
+    writeJson(res, 502, {
+      configured: true,
+      error: 'discord_token_exchange_failed',
+      message: 'Discord OAuth token exchange failed',
+    });
+    return;
+  }
+
+  let tokenPayload;
+  try {
+    tokenPayload = await tokenResp.json();
+  } catch {
+    writeJson(res, 502, {
+      configured: true,
+      error: 'discord_invalid_token_response',
+      message: 'Invalid Discord token response',
+    });
+    return;
+  }
+
+  const accessToken = typeof tokenPayload?.access_token === 'string' ? tokenPayload.access_token : '';
+  if (!accessToken) {
+    writeJson(res, 502, {
+      configured: true,
+      error: 'discord_missing_access_token',
+      message: 'Discord response omitted access_token',
+    });
+    return;
+  }
+
+  let user = null;
+  try {
+    const meResp = await fetch('https://discord.com/api/users/@me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (meResp.ok) {
+      const me = await meResp.json();
+      if (typeof me?.id === 'string' && typeof me?.username === 'string') {
+        const avatar = typeof me.avatar === 'string' ? me.avatar : null;
+        user = {
+          id: me.id,
+          username: me.username,
+          global_name: typeof me.global_name === 'string' ? me.global_name : null,
+          avatar,
+          avatar_url: buildDiscordAvatarUrl(me.id, avatar),
+        };
+      }
+    }
+  } catch {
+    // Non-fatal: Discord SDK authenticate() still supplies user profile from client RPC
+  }
+
+  writeJson(res, 200, {
+    configured: true,
+    access_token: accessToken,
+    user,
+  });
 }
 
 function applyCors(req, res) {
@@ -120,6 +304,11 @@ server.on('request', (req, res) => {
     return;
   }
 
+  const strippedPathname = stripProxyPrefix(url.pathname);
+  if (strippedPathname !== url.pathname) {
+    url.pathname = strippedPathname;
+  }
+
   if (url.pathname === '/healthz' || url.pathname === '/health') {
     applyCors(req, res);
     if (req.method === 'OPTIONS') {
@@ -164,6 +353,10 @@ server.on('request', (req, res) => {
       res.end(JSON.stringify({ error: 'origin_forbidden', message: 'Origin not allowed' }));
       return;
     }
+    if (url.pathname === '/api/discord/token') {
+      void handleDiscordTokenHttp(req, res);
+      return;
+    }
     if (url.pathname === '/api/rooms' && req.method === 'GET') {
       const modeFilter = url.searchParams.get('mode') || 'any';
       const includePassword = url.searchParams.get('includePassword') !== '0';
@@ -204,6 +397,10 @@ server.on('upgrade', (req, socket, head) => {
   } catch {
     socket.destroy();
     return;
+  }
+  const strippedPathname = stripProxyPrefix(url.pathname);
+  if (strippedPathname !== url.pathname) {
+    url.pathname = strippedPathname;
   }
   if (url.pathname !== '/ws' && url.pathname !== '/ws/') {
     rejectUpgrade(socket, '404 Not Found', JSON.stringify({ error: 'not_found', message: 'Unknown WebSocket path' }));

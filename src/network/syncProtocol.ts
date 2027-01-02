@@ -1,4 +1,5 @@
 import { getOnlineApiOrigin, getOnlineWsOrigin, isNativeApp } from '../platform/nativeBridge';
+import { getDiscordProxyPrefix, isDiscordEnvironment } from '../platform/discordBridge';
 
 export interface Vec3Tuple {
   x: number;
@@ -153,6 +154,7 @@ export function parseRoomInviteFromUrl(search?: string): { roomId: string | null
 
 export function getRegionHintFromCode(code: string): ServerRegion | null {
   const cleaned = code.trim().toLowerCase();
+  if (/^cd[a-z0-9]{10}$/.test(cleaned)) return 'cf';
   if (!/^[a-z0-9]{6}$/.test(cleaned)) return null;
   // Distinct room-code namespaces: Cloudflare fallback rooms always start with 'c'; Sichuan never does.
   return cleaned.startsWith('c') ? 'cf' : 'cn';
@@ -164,7 +166,11 @@ export function otherRegion(region: ServerRegion): ServerRegion {
 
 export function buildInviteUrl(roomId: string, region: ServerRegion): string {
   const origin =
-    typeof window !== 'undefined' && !isNativeApp() && window.location.protocol.startsWith('http') && window.location.hostname !== 'app.skychain.local'
+    typeof window !== 'undefined' &&
+    !isNativeApp() &&
+    !isDiscordEnvironment() &&
+    window.location.protocol.startsWith('http') &&
+    window.location.hostname !== 'app.skychain.local'
       ? window.location.origin
       : 'https://play.wzdong.xyz';
   return `${origin}/?room=${encodeURIComponent(roomId.toLowerCase())}&server=${region}`;
@@ -172,6 +178,7 @@ export function buildInviteUrl(roomId: string, region: ServerRegion): string {
 
 function loadInitialRegion(): ServerRegion {
   if (typeof window === 'undefined') return 'cn';
+  if (isDiscordEnvironment()) return 'cf';
   const fromUrl = parseRoomInviteFromUrl().region;
   if (fromUrl) return fromUrl;
   try {
@@ -249,6 +256,15 @@ type RetryAction =
       password?: string;
     }
   | { kind: 'join'; name: string; room: string; password?: string }
+  | {
+      kind: 'join_or_create';
+      name: string;
+      room: string;
+      mode: RoomGameMode;
+      casual: boolean;
+      isPublic: boolean;
+      roomName?: string;
+    }
   | {
       kind: 'quickmatch';
       name: string;
@@ -328,10 +344,17 @@ export function gameSeconds() {
 }
 
 function getEndpointBase(region: ServerRegion): string {
+  if (isDiscordEnvironment() && typeof window !== 'undefined') {
+    const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    return `${proto}${window.location.host}`;
+  }
   return getOnlineWsOrigin(region);
 }
 
 function getHttpApiBase(region: ServerRegion): string {
+  if (isDiscordEnvironment() && typeof window !== 'undefined') {
+    return `${window.location.origin}${getDiscordProxyPrefix()}`.replace(/\/+$/, '');
+  }
   if (import.meta.env.VITE_API_ORIGIN) return String(import.meta.env.VITE_API_ORIGIN).replace(/\/+$/, '');
   const local =
     typeof window !== 'undefined' &&
@@ -360,8 +383,10 @@ function normalizePublicRoom(raw: Record<string, unknown>, fallbackRegion: Serve
 }
 
 function endpoint(params: Record<string, string>, region: ServerRegion = menu.region) {
-  const base = getEndpointBase(region);
-  const url = new URL('/ws', base);
+  const effectiveRegion: ServerRegion = isDiscordEnvironment() ? 'cf' : region;
+  const base = getEndpointBase(effectiveRegion);
+  const prefix = isDiscordEnvironment() ? getDiscordProxyPrefix() : '';
+  const url = new URL(`${prefix}/ws`, base);
   url.search = new URLSearchParams({ v: '2', ...params }).toString();
   return url.href;
 }
@@ -372,36 +397,51 @@ function formatTransportError(
   code: number,
   action?: string
 ): { message: string; errorCode: string; canSwitch: boolean } {
-  const label = REGION_LABELS[region];
+  const discordMode = isDiscordEnvironment();
+  const label = discordMode ? 'Discord 代理线路' : REGION_LABELS[region];
   const altLabel = REGION_LABELS[otherRegion(region)];
-  const portHint = region === 'cn' ? '（37172 非标端口可能被当前网络/代理拦截）' : '（当前网络到 Cloudflare 节点异常）';
-  const actionLabel = action === 'create' ? '创建大厅' : action === 'join' ? '加入房间' : action === 'list' ? '获取房间列表' : '连接';
+  const portHint = discordMode
+    ? '（请确认 Discord Activity 代理映射已就绪）'
+    : region === 'cn'
+      ? '（37172 非标端口可能被当前网络/代理拦截）'
+      : '（当前网络到 Cloudflare 节点异常）';
+  const actionLabel =
+    action === 'create'
+      ? '创建大厅'
+      : action === 'join'
+        ? '加入房间'
+        : action === 'join_or_create'
+          ? '加入语音房间'
+          : action === 'list'
+            ? '获取房间列表'
+            : '连接';
+  const switchTail = discordMode ? '，请稍后重试。' : `，可切换${altLabel}重试。`;
 
   if (phase === 'handshake') {
     return {
-      message: `${actionLabel}超时：无法连接到${label}${portHint}，可切换${altLabel}重试。`,
+      message: `${actionLabel}超时：无法连接到${label}${portHint}${switchTail}`,
       errorCode: 'connect_timeout',
-      canSwitch: true,
+      canSwitch: !discordMode,
     };
   }
   if (phase === 'session_wait') {
     return {
-      message: `已连接${label}但等待大厅响应超时，网络波动较大，请重试或切换${altLabel}。`,
+      message: `已连接${label}但等待大厅响应超时，网络波动较大${discordMode ? '，请重试。' : `，请重试或切换${altLabel}。`}`,
       errorCode: 'session_timeout',
-      canSwitch: true,
+      canSwitch: !discordMode,
     };
   }
   if (code === 1006) {
     return {
-      message: `无法建立到${label}的加密连接${portHint}，请检查网络或切换${altLabel}。`,
+      message: `无法建立到${label}的加密连接${portHint}${discordMode ? '，请稍后重试。' : `，请检查网络或切换${altLabel}。`}`,
       errorCode: 'ws_unreachable',
-      canSwitch: true,
+      canSwitch: !discordMode,
     };
   }
   return {
-    message: `与${label}的连接意外断开（代码 ${code}），请重试或切换${altLabel}。`,
+    message: `与${label}的连接意外断开（代码 ${code}）${discordMode ? '，请重试。' : `，请重试或切换${altLabel}。`}`,
     errorCode: `close_${code}`,
-    canSwitch: true,
+    canSwitch: !discordMode,
   };
 }
 
@@ -466,9 +506,10 @@ export async function fetchPublicRoomsHttp(
   region: ServerRegion = menu.region,
   modeFilter: RoomGameMode | 'any' = 'any'
 ): Promise<PublicRoom[]> {
+  const effectiveRegion: ServerRegion = isDiscordEnvironment() ? 'cf' : region;
   try {
-    const base = getHttpApiBase(region);
-    const url = new URL('/api/rooms', base);
+    const base = getHttpApiBase(effectiveRegion);
+    const url = new URL(`${base}/api/rooms`);
     if (modeFilter !== 'any') url.searchParams.set('mode', modeFilter);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
@@ -477,7 +518,7 @@ export async function fetchPublicRoomsHttp(
       if (res.ok) {
         const data = (await res.json()) as { rooms?: Record<string, unknown>[] };
         if (Array.isArray(data.rooms)) {
-          return data.rooms.map((r) => normalizePublicRoom(r, region));
+          return data.rooms.map((r) => normalizePublicRoom(r, effectiveRegion));
         }
       }
     } finally {
@@ -486,7 +527,7 @@ export async function fetchPublicRoomsHttp(
   } catch {
     // Fall back to WS action=list seamlessly
   }
-  return listRooms(region, modeFilter);
+  return listRooms(effectiveRegion, modeFilter);
 }
 
 type Action =
@@ -596,6 +637,27 @@ type Incoming =
   | { type: 'error'; code?: string; message: string }
   | { type: 'welcome' };
 
+function updateRoomUrlParams(roomId: string | null, region?: ServerRegion): void {
+  if (typeof window === 'undefined') return;
+  // Never mutate URL search params inside Discord Activities (preserves frame_id/instance_id/platform/guild_id/channel_id)
+  if (isDiscordEnvironment()) return;
+  try {
+    const url = new URL(window.location.href);
+    if (roomId) {
+      url.searchParams.set('room', roomId);
+      if (region) url.searchParams.set('server', region);
+    } else {
+      url.searchParams.delete('room');
+      url.searchParams.delete('server');
+    }
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+    history.replaceState(null, '', nextUrl);
+  } catch {
+    // Sandboxed iframes with opaque origins may disallow replaceState
+  }
+}
+
 let lastServerErrorCode = '';
 let lastServerErrorMsg = '';
 
@@ -609,7 +671,7 @@ function handle(data: Incoming, region: ServerRegion, notice = '') {
       activeRoomRegion = region;
       persist(JSON.stringify({ room: s.roomId, token: ticket, region, savedAt: Date.now() }));
       deadline = 0;
-      history.replaceState(null, '', '/?room=' + encodeURIComponent(s.roomId) + '&server=' + region);
+      updateRoomUrlParams(s.roomId, region);
       elapsed = s.elapsedMs;
       stamp = performance.now();
       patch({
@@ -689,7 +751,7 @@ function stop(error = '', errorCode = '', errorCanSwitch = false) {
   deadline = 0;
   persist('');
   flushGame();
-  history.replaceState(null, '', '/');
+  updateRoomUrlParams(null);
   patch({
     session: null,
     status: 'idle',
@@ -709,8 +771,10 @@ export function leaveRoom() {
 export function joinRoom(name: string, room: string, explicitRegion?: ServerRegion, password?: string) {
   const cleaned = room.trim().toLowerCase();
   const prevRegion = menu.region;
-  const inferred = explicitRegion ?? getRegionHintFromCode(cleaned) ?? prevRegion;
-  if (inferred !== prevRegion) {
+  const inferred: ServerRegion = isDiscordEnvironment()
+    ? 'cf'
+    : (explicitRegion ?? getRegionHintFromCode(cleaned) ?? prevRegion);
+  if (inferred !== prevRegion && !isDiscordEnvironment()) {
     try {
       localStorage.setItem(REGION_STORAGE_KEY, inferred);
     } catch {
@@ -723,12 +787,53 @@ export function joinRoom(name: string, room: string, explicitRegion?: ServerRegi
   if (password) params.password = password;
   connect(params, {
     region: inferred,
-    crossProbeAllowed: !explicitRegion,
+    crossProbeAllowed: !explicitRegion && !isDiscordEnvironment(),
     autoNotice:
-      !explicitRegion && inferred !== prevRegion
+      !explicitRegion && !isDiscordEnvironment() && inferred !== prevRegion
         ? `已根据房间号自动对齐至${REGION_LABELS[inferred]}`
         : '',
   });
+}
+
+export function joinOrCreateRoom(
+  name: string,
+  roomId: string,
+  options?: {
+    region?: ServerRegion;
+    mode?: RoomGameMode;
+    casual?: boolean;
+    isPublic?: boolean;
+    roomName?: string;
+  }
+) {
+  const cleaned = roomId.trim().toLowerCase();
+  const region: ServerRegion = isDiscordEnvironment()
+    ? 'cf'
+    : (options?.region ?? getRegionHintFromCode(cleaned) ?? menu.region);
+  const mode: RoomGameMode = options?.mode ?? 'coop';
+  const casual = options?.casual !== false;
+  const isPublic = options?.isPublic === true;
+  const roomName = options?.roomName?.trim() || undefined;
+  lastRetryAction = {
+    kind: 'join_or_create',
+    name,
+    room: cleaned,
+    mode,
+    casual,
+    isPublic,
+    roomName,
+  };
+  patch({ region, lobbyNotice: '' });
+  const params: Record<string, string> = {
+    action: 'join_or_create',
+    room: cleaned,
+    name,
+    mode,
+    casual: casual ? '1' : '0',
+    public: isPublic ? '1' : '0',
+  };
+  if (roomName) params.roomName = roomName;
+  connect(params, { region });
 }
 
 export function createRoom(
@@ -740,7 +845,7 @@ export function createRoom(
   chaseLeadMeters: 20 | 30 | 40 = 30,
   options?: { roomName?: string; password?: string }
 ) {
-  const region = explicitRegion ?? menu.region;
+  const region: ServerRegion = isDiscordEnvironment() ? 'cf' : (explicitRegion ?? menu.region);
   lastRetryAction = {
     kind: 'create',
     name,
@@ -775,7 +880,7 @@ export function quickMatch(
     roomName?: string;
   }
 ) {
-  const region = options?.region ?? menu.region;
+  const region: ServerRegion = isDiscordEnvironment() ? 'cf' : (options?.region ?? menu.region);
   lastRetryAction = {
     kind: 'quickmatch',
     name,
@@ -797,7 +902,7 @@ export function quickMatch(
 }
 
 export function switchRegionAndRetry() {
-  const next = otherRegion(menu.region);
+  const next: ServerRegion = isDiscordEnvironment() ? 'cf' : otherRegion(menu.region);
   setRegion(next);
   if (!lastRetryAction) return;
   if (lastRetryAction.kind === 'create') {
@@ -815,6 +920,14 @@ export function switchRegionAndRetry() {
       region: next,
       casual: lastRetryAction.casual,
       chaseLeadMeters: lastRetryAction.chaseLeadMeters,
+      roomName: lastRetryAction.roomName,
+    });
+  } else if (lastRetryAction.kind === 'join_or_create') {
+    joinOrCreateRoom(lastRetryAction.name, lastRetryAction.room, {
+      region: next,
+      mode: lastRetryAction.mode,
+      casual: lastRetryAction.casual,
+      isPublic: lastRetryAction.isPublic,
       roomName: lastRetryAction.roomName,
     });
   } else {
@@ -835,7 +948,7 @@ const SESSION_TIMEOUT_MS = 7000;
 const CONNECTED_SILENCE_MS = 12000;
 
 function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
-  const region = opts.region ?? menu.region;
+  const region: ServerRegion = isDiscordEnvironment() ? 'cf' : (opts.region ?? menu.region);
   const attempt = opts.attempt ?? 0;
   clearTimeout(retryTimer);
   const prev = ws;
@@ -959,16 +1072,19 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
           : code === 4003
             ? '房主已将你移出房间。'
             : `连接被服务器关闭（代码 ${code}）。`);
-      const canSwitch = ![
-        'room_full',
-        'room_started',
-        'kicked',
-        'host_reconnecting',
-        'room_not_found',
-        'password_required',
-        'wrong_password',
-        'profanity_rejected',
-      ].includes(lastServerErrorCode);
+      const canSwitch =
+        !isDiscordEnvironment() &&
+        ![
+          'room_full',
+          'room_started',
+          'in_progress',
+          'kicked',
+          'host_reconnecting',
+          'room_not_found',
+          'password_required',
+          'wrong_password',
+          'profanity_rejected',
+        ].includes(lastServerErrorCode);
       stop(errMsg, lastServerErrorCode || `close_${code}`, canSwitch);
       return;
     }

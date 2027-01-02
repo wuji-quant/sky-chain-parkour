@@ -62,6 +62,9 @@ import {
 } from '../input/inputState';
 import { consumeTouchJumpEdge, resetTouchState, touchState } from '../input/touchState';
 import { t } from '../i18n';
+import { safeExitPointerLock } from '../platform/iframeHardening';
+import { isTapTapMode } from '../platform/tapTapAds';
+import { SOLO_BIG_FALL_THRESHOLD_M, useAdStore } from '../store/adStore';
 
 const MAX_P = PHYSICS.MAX_PARTY_SIZE;
 const POSE_TTL_MS = 750;
@@ -286,6 +289,8 @@ export function PlayerController() {
   const pendingSpawnRef = useRef<string | null>(null);
   const pendingMountWaitRef = useRef(0);
   const summitSoundRef = useRef(false);
+  const tapTapPeakAltRef = useRef(0);
+  const tapTapLastGroundedAltRef = useRef(0);
 
   function clearInput() {
     keysRef.current.clear();
@@ -359,11 +364,11 @@ export function PlayerController() {
             break;
           case 'chase_caught':
             soundEngine.playCrumbleRumble();
-            if (document.pointerLockElement) document.exitPointerLock();
+            safeExitPointerLock();
             break;
           case 'chase_escaped':
             soundEngine.playSummitFanfare();
-            if (document.pointerLockElement) document.exitPointerLock();
+            safeExitPointerLock();
             break;
           case 'summit_reached':
             if (!summitSoundRef.current) soundEngine.playSummitFanfare();
@@ -1239,6 +1244,36 @@ export function PlayerController() {
       if (!running) return;
     }
 
+    // ==================== TAPTAP VOLUNTARY REVIVE WARP (READ-ONLY PHYSICS HOOK) ====================
+    if (!isOnlineRoom && isTapTapMode()) {
+      const reviveWarp = useAdStore.getState().consumeReviveWarp();
+      if (reviveWarp) {
+        const targetAlt = Math.max(0, reviveWarp.pos[1] - 1.85);
+        const targetChunk = Math.max(0, Math.floor(targetAlt / PHYSICS.CHUNK_HEIGHT));
+        runtimeRef.activeChunkIdx = targetChunk;
+        useGameStore.setState({
+          activeChunkIdx: targetChunk,
+          zone: getZoneForAltitude(targetAlt),
+          pauseMenuOpen: false,
+          ...(isAiChase ? { aiChaseStatus: 'running', aiChaseResult: null } : {}),
+        });
+        if (isAiChase) {
+          teleportSingleSlot(0, reviveWarp.stageId ?? '', reviveWarp.pos);
+          chaserAI.reset('S01');
+          const aiDiag = chaserAI.getDiagnostics();
+          runtimeRef.party[1].pos.set(aiDiag.pos[0], aiDiag.pos[1], aiDiag.pos[2]);
+          runtimeRef.party[1].vel.set(0, 0, 0);
+          bodyRefs.current[1]?.setTranslation({ x: aiDiag.pos[0], y: aiDiag.pos[1], z: aiDiag.pos[2] }, true);
+          bodyRefs.current[1]?.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        } else {
+          teleportParty(reviveWarp.pos);
+        }
+        tapTapPeakAltRef.current = targetAlt;
+        tapTapLastGroundedAltRef.current = targetAlt;
+        return;
+      }
+    }
+
     // ==================== SINGLE-PLAYER AI CHASE INITIALIZATION / RESTART ====================
     if (isAiChase && handledAiRestartRef.current !== store.aiChaseRestartNonce) {
       const leadPreset = CHASE_SPAWN_PRESETS[store.aiChaseLeadMeters] ?? CHASE_SPAWN_PRESETS[30];
@@ -1298,6 +1333,8 @@ export function PlayerController() {
         aiChaseResult: null,
       });
       clearInput();
+      tapTapPeakAltRef.current = leadPreset.altitude;
+      tapTapLastGroundedAltRef.current = leadPreset.altitude;
       settleFramesRef.current = 2;
       return;
     }
@@ -1321,12 +1358,18 @@ export function PlayerController() {
         pendingMountWaitRef.current = 0;
         handledResetNonceRef.current = store.resetNonce;
         runtimeRef.focusAltitudeY = runtimeRef.party[0].pos.y;
+        const resetAlt = Math.max(0, runtimeRef.party[0].pos.y - PHYSICS.PLAYER_FOOT_OFFSET);
+        tapTapPeakAltRef.current = resetAlt;
+        tapTapLastGroundedAltRef.current = resetAlt;
         return;
       }
       handledResetNonceRef.current = store.resetNonce;
       const isHard = store.hardResetRequested || !store.casualCheckpoints;
       const spawn = isHard ? INITIAL_SPAWN : store.activeCheckpointPos;
       teleportParty(spawn, isHard ? 'start' : store.activeCheckpointId);
+      const resetAlt = Math.max(0, spawn[1] - 1.85);
+      tapTapPeakAltRef.current = resetAlt;
+      tapTapLastGroundedAltRef.current = resetAlt;
       return;
     }
 
@@ -1334,6 +1377,9 @@ export function PlayerController() {
       const target = store.warpTarget;
       store.consumeWarp();
       teleportParty(target);
+      const warpAlt = Math.max(0, target[1] - 1.85);
+      tapTapPeakAltRef.current = warpAlt;
+      tapTapLastGroundedAltRef.current = warpAlt;
       return;
     }
 
@@ -2348,6 +2394,11 @@ export function PlayerController() {
         if (!aiChaseFrozen && store.aiChaseStatus === 'running' && minChaserDist < 1.35) {
           soundEngine.playCrumbleRumble();
           store.finishAiChase('caught');
+          if (isTapTapMode()) {
+            const ad = useAdStore.getState();
+            ad.recordBandFailure(rAlt);
+            ad.offerRevive({ reason: 'chase_caught', dropMeters: 0 });
+          }
           return;
         }
       }
@@ -2375,12 +2426,26 @@ export function PlayerController() {
     // The hub checks the submitted pose against the void threshold.
     if (isOnlineRoom && lead.pos.y < PHYSICS.VOID_RESET_Y) return;
     if (isAiChase && lead.pos.y < PHYSICS.VOID_RESET_Y) {
+      if (isTapTapMode()) {
+        useAdStore.getState().recordBandFailure(tapTapPeakAltRef.current);
+      }
       store.triggerReset(false);
       return;
     }
     if (!isOnlineRoom && !isAiChase && (allBelowVoid || anyDeepFall)) {
+      if (isTapTapMode()) {
+        const peakAlt = tapTapPeakAltRef.current;
+        const ad = useAdStore.getState();
+        ad.recordBandFailure(peakAlt);
+        if (peakAlt >= SOLO_BIG_FALL_THRESHOLD_M) {
+          ad.offerRevive({ reason: 'big_fall', dropMeters: peakAlt });
+        }
+      }
       const spawn = store.casualCheckpoints ? store.activeCheckpointPos : INITIAL_SPAWN;
       teleportParty(spawn, store.casualCheckpoints ? store.activeCheckpointId : 'start');
+      const respawnAlt = Math.max(0, spawn[1] - 1.85);
+      tapTapPeakAltRef.current = respawnAlt;
+      tapTapLastGroundedAltRef.current = respawnAlt;
       store.showToast(
         store.casualCheckpoints
           ? `坠入云海，已返回 ${store.activeCheckpointLabel}`
@@ -2394,6 +2459,29 @@ export function PlayerController() {
     if (hudAccumRef.current >= 0.1) {
       const stepDt = hudAccumRef.current;
       hudAccumRef.current = 0;
+
+      // TapTap read-only safe-platform / big-fall / 3-fail altitude-band tracker (ZERO jump physics changes!)
+      if (!isOnlineRoom && isTapTapMode() && lead.grounded && lead.ledgeState === 'none') {
+        const leadFootAlt = Math.max(0, lead.pos.y - PHYSICS.PLAYER_FOOT_OFFSET);
+        const ad = useAdStore.getState();
+        const peakDrop = tapTapPeakAltRef.current - leadFootAlt;
+        if (!isAiChase && peakDrop >= SOLO_BIG_FALL_THRESHOLD_M) {
+          ad.recordBandFailure(tapTapPeakAltRef.current);
+          ad.offerRevive({ reason: 'big_fall', dropMeters: peakDrop });
+          tapTapPeakAltRef.current = leadFootAlt;
+          tapTapLastGroundedAltRef.current = leadFootAlt;
+        } else {
+          if (tapTapLastGroundedAltRef.current - leadFootAlt >= 4.5) {
+            ad.recordBandFailure(tapTapLastGroundedAltRef.current);
+          }
+          if (!ad.reviveOffer && leadFootAlt >= tapTapPeakAltRef.current - 3) {
+            ad.recordSafePlatform([lead.pos.x, leadFootAlt + 1.85, lead.pos.z], leadFootAlt);
+          }
+          tapTapPeakAltRef.current = Math.max(tapTapPeakAltRef.current, leadFootAlt);
+          tapTapLastGroundedAltRef.current = leadFootAlt;
+          ad.clearBandFailuresIfClimbed(leadFootAlt);
+        }
+      }
 
       const highestFootAlt = isChaseMode
         ? Math.max(0, runtimeRef.party[leadIdx].pos.y - PHYSICS.PLAYER_FOOT_OFFSET)
@@ -2464,7 +2552,7 @@ export function PlayerController() {
 
     const s = useGameStore.getState();
     if (gp.pauseJustPressed) {
-      if (document.pointerLockElement) document.exitPointerLock();
+      safeExitPointerLock();
       soundEngine.playUiClick();
       s.setPauseMenuOpen(!s.pauseMenuOpen);
       return;

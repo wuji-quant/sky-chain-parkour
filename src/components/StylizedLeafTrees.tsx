@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { CylinderCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { useExtractedV11Mesh } from './ScenicModules';
+import { resolveAssetUrl } from '../platform/platformAdapter';
 import { runtimeRef, useGameStore } from '../store/gameStore';
 
 export type StylizedTreeVariant = 'pine' | 'broadleaf' | 'sakura';
@@ -92,25 +93,25 @@ export function InstancedForestLayer({
   const shadowRes = useMemo(() => getShadowDiscResources(), []);
 
   // Pure bpy + Cycles baked sculpted clumped canopy trees (1 draw call per variant!)
-  const jadeTree = useExtractedV11Mesh('/assets/models/v11_sky_tree_jade.glb', '#ffe9a8', 0.42, {
+  const jadeTree = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_sky_tree_jade.glb'), '#ffe9a8', 0.42, {
     edgeHighlight: 0.06,
     windSwayAmp: 0.14,
     foliageSss: 0.42,
     foliageSssColor: '#a8d474',
   });
-  const ginkgoTree = useExtractedV11Mesh('/assets/models/v11_sky_tree_ginkgo.glb', '#fff2b6', 0.46, {
+  const ginkgoTree = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_sky_tree_ginkgo.glb'), '#fff2b6', 0.46, {
     edgeHighlight: 0.06,
     windSwayAmp: 0.15,
     foliageSss: 0.48,
     foliageSssColor: '#f5cc64',
   });
-  const alpineTree = useExtractedV11Mesh('/assets/models/v11_sky_tree_alpine.glb', '#eef5ff', 0.42, {
+  const alpineTree = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_sky_tree_alpine.glb'), '#eef5ff', 0.42, {
     edgeHighlight: 0.07,
     windSwayAmp: 0.10,
     foliageSss: 0.32,
     foliageSssColor: '#b4cfc4',
   });
-  const skyBush = useExtractedV11Mesh('/assets/models/v11_sky_bush.glb', '#ffe9a8', 0.40, {
+  const skyBush = useExtractedV11Mesh(resolveAssetUrl('assets/models/v11_sky_bush.glb'), '#ffe9a8', 0.40, {
     edgeHighlight: 0.05,
     windSwayAmp: 0.08,
     foliageSss: 0.38,

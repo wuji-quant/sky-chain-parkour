@@ -1,4 +1,5 @@
 import { soundEngine } from './soundEngine';
+import { resolveAssetUrl } from '../platform/platformAdapter';
 
 export type BgmTrackId = 'bgm_sky_meadow' | 'bgm_cloud_ascent' | 'bgm_celestial_summit';
 
@@ -26,9 +27,9 @@ declare global {
 }
 
 const TRACK_URLS: Record<BgmTrackId, string> = {
-  bgm_sky_meadow: '/assets/audio/bgm_sky_meadow.mp3',
-  bgm_cloud_ascent: '/assets/audio/bgm_cloud_ascent.mp3',
-  bgm_celestial_summit: '/assets/audio/bgm_celestial_summit.mp3',
+  bgm_sky_meadow: resolveAssetUrl('assets/audio/bgm_sky_meadow.mp3'),
+  bgm_cloud_ascent: resolveAssetUrl('assets/audio/bgm_cloud_ascent.mp3'),
+  bgm_celestial_summit: resolveAssetUrl('assets/audio/bgm_celestial_summit.mp3'),
 };
 
 const INITIAL_FADE_IN_SEC = 1.2;

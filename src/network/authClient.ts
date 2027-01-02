@@ -1,5 +1,6 @@
 // Typed HTTP client for Sky Chain Parkour Open Accounts, Profiles, Leaderboards, Friends & Moderation.
 import { getOnlineApiOrigin } from '../platform/nativeBridge';
+import { getDiscordProxyPrefix, isDiscordEnvironment } from '../platform/discordBridge';
 
 export type AvatarPresetId =
   | 'adventurer_jade'
@@ -154,6 +155,9 @@ export class ApiError extends Error {
 const TOKEN_STORAGE_KEY = 'skychain-auth-tokens-v1';
 
 export function getApiBaseUrl(): string {
+  if (isDiscordEnvironment() && typeof window !== 'undefined') {
+    return `${window.location.origin}${getDiscordProxyPrefix()}`.replace(/\/+$/, '');
+  }
   return getOnlineApiOrigin().replace(/\/+$/, '');
 }
 

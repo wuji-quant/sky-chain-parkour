@@ -1015,3 +1015,211 @@ test('open auth, guest upgrade, token rotation, password reset, profile, leaderb
   const postDeleteLb = await api('/api/leaderboard?board=summit&scope=global');
   assert.equal(postDeleteLb.data.entries.some((e) => e.user_id === guestId), false);
 });
+
+test('discord activities: join_or_create auto-room, mode toggle, in_progress/room_full, /.proxy stripping, /api/discord/token & *.discordsays.com CORS/WS', async (t) => {
+  function connectCustom(wsUrl, options = {}) {
+    const ws = new WebSocket(wsUrl, options);
+    const inbox = on(ws, 'message', { close: ['close'] });
+    const closed = once(ws, 'close').then(([code]) => code);
+    t.after(() => { if (ws.readyState !== WebSocket.CLOSED) ws.terminate(); });
+    return {
+      ws,
+      closed,
+      send(type, fields) { ws.send(JSON.stringify({ type, ...fields })); },
+      async next(type, timeout = 2500) {
+        let timer;
+        try {
+          const { value, done } = await Promise.race([
+            inbox.next(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Timed out waiting for ' + type)), timeout);
+            }),
+          ]);
+          assert.equal(done, false, 'socket closed before ' + type);
+          const data = JSON.parse(value[0]);
+          assert.equal(data.type, type, data.message || 'expected ' + type);
+          return data;
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    };
+  }
+
+  // 1. CORS & WebSocket origin allowance for https://*.discordsays.com (and rejection of spoofed origins)
+  const discordOrigin = 'https://123456.discordsays.com';
+  const preflight = await fetch(`${httpBase}/api/discord/token`, {
+    method: 'OPTIONS',
+    headers: { Origin: discordOrigin },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), discordOrigin);
+
+  const discordRoomsCors = await fetch(`${httpBase}/api/rooms`, {
+    headers: { Origin: discordOrigin },
+  });
+  assert.equal(discordRoomsCors.status, 200);
+  assert.equal(discordRoomsCors.headers.get('access-control-allow-origin'), discordOrigin);
+
+  for (const badOrigin of [
+    'https://evildiscordsays.com',
+    'http://123456.discordsays.com',
+    'https://123456.discordsays.com.evil.com',
+  ]) {
+    const forbiddenHttp = await fetch(`${httpBase}/api/rooms`, {
+      headers: { Origin: badOrigin },
+    });
+    assert.equal(forbiddenHttp.status, 403);
+
+    const wsReject = await new Promise((resolve) => {
+      const ws = new WebSocket(`${base}?v=2&action=list`, { headers: { Origin: badOrigin } });
+      ws.once('unexpected-response', (_req, res) => resolve(res.statusCode));
+      ws.once('open', () => {
+        ws.terminate();
+        resolve(101);
+      });
+      ws.once('error', () => resolve(-1));
+    });
+    assert.equal(wsReject, 403);
+  }
+
+  // 2. POST /api/discord/token: graceful unconfigured fallback + /.proxy prefix + strict body validation
+  for (const tokenPath of ['/api/discord/token', '/.proxy/api/discord/token']) {
+    const okRes = await fetch(`${httpBase}${tokenPath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: discordOrigin },
+      body: JSON.stringify({ code: 'test-oauth-code-123' }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('access-control-allow-origin'), discordOrigin);
+    const okData = await okRes.json();
+    assert.equal(okData.configured, false);
+    assert.equal(okData.fallback, true);
+    assert.match(okData.message, /not configured/i);
+  }
+
+  const badJsonRes = await fetch(`${httpBase}/api/discord/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{not-valid-json',
+  });
+  assert.equal(badJsonRes.status, 400);
+  assert.equal((await badJsonRes.json()).error, 'invalid_json');
+
+  const arrayBodyRes = await fetch(`${httpBase}/api/discord/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '[]',
+  });
+  assert.equal(arrayBodyRes.status, 400);
+  assert.equal((await arrayBodyRes.json()).error, 'invalid_body');
+
+  for (const invalidPayload of [{}, { code: '' }, { code: '   ' }, { code: 12345 }]) {
+    const badCodeRes = await fetch(`${httpBase}/api/discord/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(invalidPayload),
+    });
+    assert.equal(badCodeRes.status, 400);
+    assert.equal((await badCodeRes.json()).error, 'invalid_code');
+  }
+
+  const getTokenRes = await fetch(`${httpBase}/api/discord/token`, { method: 'GET' });
+  assert.equal(getTokenRes.status, 405);
+
+  // 3. action=join_or_create: first player creates exact roomId as host; second joins exact same room; /.proxy/ws & discordsays origin work
+  const voiceRoomId = 'cd1a2b3c4d5e';
+  const proxyWsBase = base.replace('/ws', '/.proxy/ws');
+
+  const p1 = connectCustom(
+    `${proxyWsBase}?${new URLSearchParams({
+      v: '2',
+      action: 'join_or_create',
+      room: voiceRoomId,
+      name: '语音房主',
+      mode: 'coop',
+      casual: '1',
+      public: '0',
+    })}`,
+    { headers: { Origin: discordOrigin } }
+  );
+  const s1 = await p1.next('session');
+  assert.equal(s1.roomId, voiceRoomId);
+  assert.equal(s1.slot, 0);
+  assert.equal(s1.hostSlot, 0);
+  assert.equal(s1.mode, 'coop');
+  assert.equal(s1.public, false);
+  assert.equal(s1.casual, true);
+  assert.equal(s1.members.length, 1);
+
+  const p2 = connectCustom(
+    `${base}?${new URLSearchParams({
+      v: '2',
+      action: 'join_or_create',
+      room: voiceRoomId.toUpperCase(),
+      name: '语音频道队员',
+      mode: 'coop',
+      casual: '1',
+      public: '0',
+    })}`,
+    { headers: { Origin: discordOrigin } }
+  );
+  const [afterJoin1, afterJoin2] = await sessions(p1, p2);
+  assert.equal(afterJoin2.roomId, voiceRoomId);
+  assert.equal(afterJoin2.slot, 1);
+  assert.equal(afterJoin1.members.length, 2);
+
+  // Host can toggle mode coop <-> chase inside the Discord auto-room lobby
+  p1.send('settings', { mode: 'chase' });
+  const [chaseLobby] = await sessions(p1, p2);
+  assert.equal(chaseLobby.mode, 'chase');
+  assert.deepEqual(chaseLobby.members.map((m) => m.role), ['runner', 'chaser']);
+
+  p1.send('settings', { mode: 'coop' });
+  const [coopLobby] = await sessions(p1, p2);
+  assert.equal(coopLobby.mode, 'coop');
+  assert.deepEqual(coopLobby.members.map((m) => m.role), ['coop', 'coop']);
+
+  // Fill to 4 players -> 5th join_or_create receives structured room_full (4004)
+  const p3 = connect(t, 'join_or_create', { room: voiceRoomId, name: '队员三' });
+  await sessions(p1, p2, p3);
+  const p4 = connect(t, 'join_or_create', { room: voiceRoomId, name: '队员四' });
+  await sessions(p1, p2, p3, p4);
+
+  const p5 = connect(t, 'join_or_create', { room: voiceRoomId, name: '第五人' });
+  const fullErr = await p5.next('error');
+  assert.equal(fullErr.code, 'room_full');
+  assert.equal(await p5.closed, 4004);
+
+  // Leave p3 & p4, start match -> late join_or_create receives structured in_progress (4000)
+  p4.send('leave');
+  assert.equal(await p4.closed, 1000);
+  await sessions(p1, p2, p3);
+  p3.send('leave');
+  assert.equal(await p3.closed, 1000);
+  await sessions(p1, p2);
+
+  p2.send('ready', { ready: true });
+  await sessions(p1, p2);
+  p1.send('start');
+  const [started] = await sessions(p1, p2);
+  assert.equal(started.phase, 'loading');
+
+  const late = connect(t, 'join_or_create', { room: voiceRoomId, name: '迟到玩家' });
+  const inProgressErr = await late.next('error');
+  assert.equal(inProgressErr.code, 'in_progress');
+  assert.equal(await late.closed, 4000);
+
+  // Invalid roomId rejected cleanly
+  const badRoom = connect(t, 'join_or_create', { room: 'bad room!', name: '旅人' });
+  const badRoomErr = await badRoom.next('error');
+  assert.equal(badRoomErr.code, 'invalid_room');
+  assert.equal(await badRoom.closed, 4000);
+
+  // Cleanup
+  p2.send('leave');
+  assert.equal(await p2.closed, 1000);
+  await p1.next('session');
+  p1.send('leave');
+  assert.equal(await p1.closed, 1000);
+});

@@ -6,6 +6,7 @@ import {
   gameSeconds,
   getActiveRoomRegion,
   getMenu,
+  joinOrCreateRoom,
   joinRoom,
   leaveRoom,
   otherRegion,
@@ -45,10 +46,30 @@ import {
   openExternalUrl,
   quitApp,
   registerBackButtonHandler,
+  toggleFullscreen,
 } from '../platform/nativeBridge';
+import { getPlatformCapabilities } from '../platform/platformAdapter';
+import { safeExitPointerLock } from '../platform/iframeHardening';
+import { getDiscordState, watchDiscordState } from '../platform/discordBridge';
 import { PublicLobbyBrowser } from './PublicLobbyBrowser';
 import type { AccountModalTab } from './AccountModal';
+import type { LegalSection } from './LegalModal';
+import { TapTapHealthNotice } from './TapTapAdOverlays';
 import './menu.css';
+
+function clearRoomInviteFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('room');
+    url.searchParams.delete('server');
+    url.searchParams.delete('region');
+    const qs = url.searchParams.toString();
+    history.replaceState(null, '', `${url.pathname}${qs ? `?${qs}` : ''}${url.hash}`);
+  } catch {
+    // ignore opaque-origin sandbox restrictions
+  }
+}
 
 export type LocalPlay = 'solo' | 'local' | 'ai' | 'ai_chase';
 type Page = 'home' | 'online' | 'create' | 'join' | 'browse' | 'offline' | 'ai_chase' | 'settings' | 'help';
@@ -1151,6 +1172,7 @@ function Lobby({ s, noticeBanner }: { s: OnlineSession; noticeBanner: string }) 
 
 function MenuSettingsPanel() {
   const { locale, setLocale, t } = useI18n();
+  const capabilities = useMemo(() => getPlatformCapabilities(), []);
   const qualityTier = useGameStore((s) => s.qualityTier);
   const renderScale = useGameStore((s) => s.renderScale);
   const shadowQuality = useGameStore((s) => s.shadowQuality);
@@ -1391,6 +1413,19 @@ function MenuSettingsPanel() {
         >
           {t('settings.replayTutorial')}
         </button>
+        {capabilities.allowCustomFullscreen && (
+          <button
+            type="button"
+            className="settings-pill"
+            data-testid="menu-fullscreen-btn"
+            onClick={() => {
+              soundEngine.playUiClick();
+              void toggleFullscreen();
+            }}
+          >
+            {locale.startsWith('zh') ? '全屏' : locale === 'ja' ? '全画面' : 'Fullscreen'}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1400,14 +1435,18 @@ export function GameMenu({
   start,
   onOpenAccount,
   onOpenLeaderboard,
+  onOpenLegal,
 }: {
   start: (mode: LocalPlay, chaseOpts?: { leadMeters: ChaseLeadMeters; difficulty: AIDifficulty }) => void;
   onOpenAccount?: (tab?: AccountModalTab) => void;
   onOpenLeaderboard?: (board?: LeaderboardBoard) => void;
+  onOpenLegal?: (section: LegalSection) => void;
 }) {
   const { locale, setLocale, t } = useI18n();
   const copy = MENU_COPY[locale];
   const modalT = useMemo(() => createModalTranslator(locale, t), [locale, t]);
+  const capabilities = useMemo(() => getPlatformCapabilities(), []);
+  const discordState = useSyncExternalStore(watchDiscordState, getDiscordState, getDiscordState);
 
   const { session: s, status, statusDetail, error, errorCanSwitch, region, lobbyNotice } =
     useSyncExternalStore(watchSession, getMenu);
@@ -1420,6 +1459,7 @@ export function GameMenu({
   const [code, setCode] = useState(invitation.roomId?.toUpperCase() || '');
   const [joinPassword, setJoinPassword] = useState('');
   const [roomMode, setRoomMode] = useState<RoomGameMode>('coop');
+  const [discordMode, setDiscordMode] = useState<RoomGameMode>('coop');
   const [casual, setCasual] = useState(true);
   const [listed, setListed] = useState(false);
   const [roomName, setRoomName] = useState('');
@@ -1439,12 +1479,14 @@ export function GameMenu({
     clearError();
   };
 
-  // Sync cloud account nickname into multiplayer name box automatically
+  // Sync cloud account nickname or Discord nickname into multiplayer name box automatically
   useEffect(() => {
     if (user?.nickname) {
       setName(user.nickname);
+    } else if (discordState.active && discordState.nickname) {
+      setName((prev) => prev || discordState.nickname);
     }
-  }, [user?.nickname]);
+  }, [user?.nickname, discordState.active, discordState.nickname]);
 
   // Play match-found chime when joining/creating a room or when a teammate enters
   useEffect(() => {
@@ -1465,10 +1507,10 @@ export function GameMenu({
       lastMemberCount.current = 0;
       if (lastRoom.current) {
         lastRoom.current = false;
-        setPage('online');
+        setPage(discordState.active ? 'home' : 'online');
       }
     }
-  }, [s]);
+  }, [s, discordState.active]);
 
   const busy = status === 'joining' || status === 'reconnecting';
   const home = page === 'home' && !s;
@@ -1476,7 +1518,7 @@ export function GameMenu({
     soundEngine.playUiClick();
     if (s || busy) leaveRoom();
     else if (['create', 'join', 'browse'].includes(page)) {
-      history.replaceState(null, '', '/');
+      clearRoomInviteFromUrl();
       go('online');
     } else go('home');
   };
@@ -1506,9 +1548,16 @@ export function GameMenu({
     return () => removeEventListener('keydown', onKey);
   });
 
-  const effectiveName = (name || user?.nickname || '').trim();
+  const effectiveName = (
+    name ||
+    user?.nickname ||
+    (discordState.active ? discordState.nickname : '') ||
+    (capabilities.instantGuestEntry ? (locale.startsWith('zh') ? '云端旅人' : 'SkyClimber') : '')
+  ).trim();
   const avatarMeta = user ? AVATAR_PRESETS.find((a) => a.id === user.avatar_id) ?? AVATAR_PRESETS[1] : null;
   const nativeApp = isNativeApp();
+  const showRouteSelector = capabilities.wsProxyMode !== 'same-origin';
+  const isTapTap = capabilities.platform === 'taptap';
 
   const option = (label: string, action: () => void, note?: string, testId?: string) => (
     <button className="choice" data-testid={testId} onClick={action}>
@@ -1541,12 +1590,29 @@ export function GameMenu({
     </label>
   );
 
-  const openComplianceLink = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
+  const openComplianceLink = (e: React.MouseEvent<HTMLAnchorElement>, path: string, section: LegalSection) => {
     soundEngine.playUiClick();
+    if (!capabilities.allowExternalLinks) {
+      e.preventDefault();
+      onOpenLegal?.(section);
+      return;
+    }
     if (getPlatform() === 'android') {
       e.preventDefault();
       void openExternalUrl(`https://play.wzdong.xyz${path}`);
     }
+  };
+
+  const handleDiscordVoiceJoin = () => {
+    if (!discordState.roomId) return;
+    soundEngine.playUiClick();
+    joinOrCreateRoom(effectiveName || discordState.nickname || 'Discord旅人', discordState.roomId, {
+      region: 'cf',
+      mode: discordMode,
+      casual: true,
+      isPublic: false,
+      roomName: 'Discord Voice Room',
+    });
   };
 
   const altRegionLabel = otherRegion(region) === 'cn' ? t('menu.cnServer') : t('menu.cfServer');
@@ -1596,6 +1662,18 @@ export function GameMenu({
                 </button>
               )}
             </>
+          ) : isTapTap ? (
+            <button
+              type="button"
+              className="topbar-pill"
+              data-testid="menu-account-btn"
+              onClick={() => {
+                soundEngine.playUiClick();
+                onOpenAccount?.('login');
+              }}
+            >
+              游客试玩就绪 · 免费畅玩
+            </button>
           ) : (
             <button
               type="button"
@@ -1671,6 +1749,67 @@ export function GameMenu({
           <>
             <h1>{t('menu.title')}</h1>
             <div className="menu-subtitle">{t('menu.subtitle')}</div>
+            {discordState.active && discordState.roomId ? (
+              <div className="discord-voice-card" data-testid="discord-quick-join-card">
+                <div className="discord-voice-head">
+                  <span className="discord-voice-badge">DISCORD ACTIVITY</span>
+                  <strong data-testid="discord-derived-room">{discordState.roomId.toUpperCase()}</strong>
+                </div>
+                <div className="discord-voice-meta">
+                  {locale.startsWith('zh')
+                    ? `同语音频道好友自动进同一房间 · 当前昵称：${effectiveName || discordState.nickname}`
+                    : `Auto-match with voice channel friends · Nickname: ${effectiveName || discordState.nickname}`}
+                </div>
+                <div className="toggle discord-mode-toggle">
+                  <button
+                    type="button"
+                    data-testid="discord-mode-coop"
+                    aria-pressed={discordMode === 'coop'}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setDiscordMode('coop');
+                    }}
+                  >
+                    {t('menu.modeCoop')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="discord-mode-chase"
+                    aria-pressed={discordMode === 'chase'}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setDiscordMode('chase');
+                    }}
+                  >
+                    {t('menu.modeChase')}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="primary discord-join-cta"
+                  data-testid="discord-quick-join-btn"
+                  onClick={handleDiscordVoiceJoin}
+                >
+                  {locale.startsWith('zh') ? '一键加入语音频道房间' : 'Join Voice Channel Room'}
+                </button>
+              </div>
+            ) : capabilities.instantGuestEntry ? (
+              <button
+                type="button"
+                className="primary instant-play-cta"
+                data-testid="menu-instant-play-btn"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  start('solo');
+                }}
+              >
+                {locale.startsWith('zh')
+                  ? '▶ 立即开始单人攀登（免登录试玩）'
+                  : locale === 'ja'
+                    ? '▶ 今すぐソロで遊ぶ（ゲスト即プレイ）'
+                    : '▶ Play Now (Instant Guest)'}
+              </button>
+            ) : null}
             {option(t('menu.multiplayer'), () => go('online'), t('menu.multiplayerDesc'), 'menu-online')}
             <button
               className="choice"
@@ -1707,35 +1846,77 @@ export function GameMenu({
               </button>
             )}
             <footer className="menu-compliance-footer" data-testid="menu-compliance-footer">
-              <a
-                href="/privacy/"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="footer-privacy"
-                onClick={(e) => openComplianceLink(e, '/privacy/')}
-              >
-                {t('compliance.privacy')}
-              </a>
-              <span>·</span>
-              <a
-                href="/terms/"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="footer-terms"
-                onClick={(e) => openComplianceLink(e, '/terms/')}
-              >
-                {t('compliance.terms')}
-              </a>
-              <span>·</span>
-              <a
-                href="/account-deletion/"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="footer-account-deletion"
-                onClick={(e) => openComplianceLink(e, '/account-deletion/')}
-              >
-                {t('compliance.accountDeletion')}
-              </a>
+              {capabilities.allowExternalLinks ? (
+                <>
+                  <a
+                    href="/privacy/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="footer-privacy"
+                    onClick={(e) => openComplianceLink(e, '/privacy/', 'privacy')}
+                  >
+                    {t('compliance.privacy')}
+                  </a>
+                  <span>·</span>
+                  <a
+                    href="/terms/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="footer-terms"
+                    onClick={(e) => openComplianceLink(e, '/terms/', 'terms')}
+                  >
+                    {t('compliance.terms')}
+                  </a>
+                  <span>·</span>
+                  <a
+                    href="/account-deletion/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="footer-account-deletion"
+                    onClick={(e) => openComplianceLink(e, '/account-deletion/', 'account-deletion')}
+                  >
+                    {t('compliance.accountDeletion')}
+                  </a>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="legal-link-btn"
+                    data-testid="footer-privacy"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onOpenLegal?.('privacy');
+                    }}
+                  >
+                    {t('compliance.privacy')}
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    className="legal-link-btn"
+                    data-testid="footer-terms"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onOpenLegal?.('terms');
+                    }}
+                  >
+                    {t('compliance.terms')}
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    className="legal-link-btn"
+                    data-testid="footer-account-deletion"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onOpenLegal?.('account-deletion');
+                    }}
+                  >
+                    {t('compliance.accountDeletion')}
+                  </button>
+                </>
+              )}
             </footer>
           </>
         ) : page === 'offline' ? (
@@ -1827,14 +2008,26 @@ export function GameMenu({
           <>
             <h2>{t('menu.multiplayer')}</h2>
             {nickname}
-            <RouteSelector region={region} onChange={setRegion} />
+            {showRouteSelector && <RouteSelector region={region} onChange={setRegion} />}
+            {discordState.active && discordState.roomId && (
+              <button
+                type="button"
+                className="primary discord-join-cta"
+                data-testid="online-discord-quick-join-btn"
+                onClick={handleDiscordVoiceJoin}
+              >
+                {locale.startsWith('zh')
+                  ? `一键加入语音频道房间 (${discordState.roomId.toUpperCase()})`
+                  : `Join Voice Room (${discordState.roomId.toUpperCase()})`}
+              </button>
+            )}
             <button
               type="button"
               className="primary quickmatch-cta"
               data-testid="menu-quick-match-btn"
               onClick={() => {
                 soundEngine.playUiClick();
-                quickMatch(effectiveName, 'any', { region });
+                quickMatch(effectiveName, 'any', { region: showRouteSelector ? region : 'cf' });
               }}
             >
               ⚡ {t('menu.quickMatch')}
@@ -1847,7 +2040,7 @@ export function GameMenu({
           <>
             <h2>{t('menu.createRoom')}</h2>
             <p>{roomMode === 'chase' ? copy.chaseSummary : copy.coopSummary}</p>
-            <RouteSelector region={region} onChange={setRegion} />
+            {showRouteSelector && <RouteSelector region={region} onChange={setRegion} />}
             <label className="entry compact-entry">
               {copy.roomNameLabel}
               <input
@@ -1909,13 +2102,15 @@ export function GameMenu({
               }}
             >
               {nickname}
-              <RouteSelector
-                region={region}
-                onChange={(r) => {
-                  setInviteRegion(r);
-                  setRegion(r);
-                }}
-              />
+              {showRouteSelector && (
+                <RouteSelector
+                  region={region}
+                  onChange={(r) => {
+                    setInviteRegion(r);
+                    setRegion(r);
+                  }}
+                />
+              )}
               <label className="entry">
                 {t('menu.roomCode')}
                 <input
@@ -1962,10 +2157,10 @@ export function GameMenu({
           </>
         ) : page === 'browse' ? (
           <>
-            <RouteSelector region={region} onChange={setRegion} />
+            {showRouteSelector && <RouteSelector region={region} onChange={setRegion} />}
             <PublicLobbyBrowser
               playerName={effectiveName}
-              region={region}
+              region={showRouteSelector ? region : 'cf'}
               onJoined={() => soundEngine.playUiClick()}
               t={modalT}
             />
@@ -2015,6 +2210,7 @@ export function GameMenu({
           </div>
         )}
       </section>
+      <TapTapHealthNotice variant="menu" />
     </main>
   );
 }
@@ -2069,7 +2265,7 @@ export function MatchOverlay() {
     (done || status === 'reconnecting' || lost.length > 0 || waiting.length > 0 || s.phase === 'loading');
 
   useEffect(() => {
-    if (show && document.pointerLockElement) document.exitPointerLock();
+    if (show) safeExitPointerLock();
   }, [show]);
 
   if (!s) return null;

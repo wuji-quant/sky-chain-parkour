@@ -50,6 +50,7 @@ function error(ws, message, code, errorCode = 'invalid_action') {
 
 const CN_FIRST_CHARS = '0123456789abdefghijklmnopqrstuvwxyz'; // Reserve 'c' for Cloudflare fallback rooms
 const BASE36_CHARS = '0123456789abcdefghijklmnopqrstuvwxyz';
+const V2_ROOM_ID_RE = /^[a-z0-9]{1,32}$/i;
 function generateCnRoomId() {
   let id = CN_FIRST_CHARS[randomInt(CN_FIRST_CHARS.length)];
   for (let i = 1; i < 6; i++) id += BASE36_CHARS[randomInt(BASE36_CHARS.length)];
@@ -683,12 +684,16 @@ export class SessionHub {
     return rooms;
   }
 
-  #createRoom(ws, query) {
-    let id;
-    do { id = generateCnRoomId(); } while (this.#rooms.has(id));
+  #createRoomWithId(ws, id, query) {
     const room = new Room(id, query, () => this.#rooms.delete(id));
     this.#rooms.set(id, room);
     return room.join(ws, query.get('name'));
+  }
+
+  #createRoom(ws, query) {
+    let id;
+    do { id = generateCnRoomId(); } while (this.#rooms.has(id));
+    return this.#createRoomWithId(ws, id, query);
   }
 
   accept(ws, query) {
@@ -736,6 +741,41 @@ export class SessionHub {
         return error(ws, '房间名称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
       }
       return this.#createRoom(ws, query);
+    }
+    if (action === 'join_or_create') {
+      const roomId = query.get('room')?.trim().toLowerCase();
+      if (!roomId || !V2_ROOM_ID_RE.test(roomId)) {
+        return error(ws, '房间号格式无效，请检查后重试。', 4000, 'invalid_room');
+      }
+      const rawName = query.get('name');
+      if (rawName && !checkProfanity(rawName).ok) {
+        return error(ws, '昵称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+      }
+      const existing = this.#rooms.get(roomId);
+      if (!existing) {
+        const rawRoomName = query.get('roomName');
+        if (rawRoomName && !sanitizeRoomName(rawRoomName).ok) {
+          return error(ws, '房间名称包含敏感词，请修改后重试。', 4000, 'profanity_rejected');
+        }
+        return this.#createRoomWithId(ws, roomId, query);
+      }
+      if (existing.phase !== 'lobby') {
+        return error(ws, '该房间正在游戏中，请等待队伍回到大厅。', 4000, 'in_progress');
+      }
+      if (existing.members.length >= SEATS) {
+        return error(ws, '房间已满。', 4004, 'room_full');
+      }
+      if (!existing.joinable) {
+        return error(ws, '房主正在重连，请稍后再试。', 4000, 'host_reconnecting');
+      }
+      if (existing.hasPassword) {
+        const provided = query.get('password');
+        if (!provided) return error(ws, '该房间需要密码才能加入。', 4001, 'password_required');
+        if (!verifyRoomPassword(provided, existing.passwordHash)) {
+          return error(ws, '房间密码错误，请重试。', 4001, 'wrong_password');
+        }
+      }
+      return existing.join(ws, rawName);
     }
     if (action !== 'join' && action !== 'resume') return error(ws, '房间操作无效。', 4000, 'invalid_action');
     const roomId = query.get('room')?.trim().toLowerCase();

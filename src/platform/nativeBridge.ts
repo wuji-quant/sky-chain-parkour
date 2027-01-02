@@ -66,11 +66,20 @@ interface CapacitorLikeGlobal {
   };
 }
 
+export interface SkyChainNetTestConfig {
+  cnWsUrl?: string;
+  cfWsUrl?: string;
+  cnApiUrl?: string;
+  cfApiUrl?: string;
+  cnFallbackMs?: number;
+}
+
 declare global {
   interface Window {
     skychainDesktop?: DesktopBridgeGlobal;
     SkyChainAndroid?: AndroidBridgeGlobal;
     Capacitor?: CapacitorLikeGlobal;
+    __SKYCHAIN_NET_TEST__?: SkyChainNetTestConfig;
   }
 }
 
@@ -158,10 +167,39 @@ export function getOnlineApiOrigin(): string {
   return window.location.origin;
 }
 
+function sanitizeWsOverride(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return /^wss?:\/\//i.test(trimmed) ? trimmed : '';
+}
+
+function readQueryParam(name: string): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return new URLSearchParams(window.location.search).get(name)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function getRegionWsOverride(region: ServerRegion): string {
+  if (typeof window !== 'undefined') {
+    const testCfg = window.__SKYCHAIN_NET_TEST__;
+    const fromGlobal = sanitizeWsOverride(region === 'cn' ? testCfg?.cnWsUrl : testCfg?.cfWsUrl);
+    if (fromGlobal) return fromGlobal;
+    const fromQuery = sanitizeWsOverride(readQueryParam(region === 'cn' ? 'cnWsUrl' : 'cfWsUrl'));
+    if (fromQuery) return fromQuery;
+  }
+  return sanitizeWsOverride(readViteEnv(region === 'cn' ? 'VITE_CN_WS_ORIGIN' : 'VITE_CF_WS_ORIGIN'));
+}
+
 /**
- * Returns the WebSocket origin for CN direct or CF global multiplayer rooms.
+ * Returns the WebSocket origin for CF global (default) or CN direct multiplayer rooms.
  */
-export function getOnlineWsOrigin(region: ServerRegion = 'cn'): string {
+export function getOnlineWsOrigin(region: ServerRegion = 'cf'): string {
+  const regionOverride = getRegionWsOverride(region);
+  if (regionOverride) return regionOverride;
+
   const configured = readViteEnv('VITE_ROOM_ORIGIN');
   if (configured) return configured;
 

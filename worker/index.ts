@@ -12,11 +12,16 @@ const GRACE_MS = 30_000;
 const RESET_VOTE_MS = 10_000;
 const SUMMIT_POSE_MAX_AGE_MS = 1500;
 const CHASE_CAPTURE_DIST = 1.45;
+const CHASE_CAPTURE_MAX_COMP = 0.45;
+const CHASE_CAPTURE_MAX_DIST = 1.9;
 const CHASE_POSE_MAX_AGE_MS = 2500;
 const CHASE_DEFAULT_LEAD = 30;
 const CHASE_DEFAULT_HEAD_START_MS = 6000;
 const CHASE_DEFAULT_DURATION_MS = 180_000;
 const DIRECTORY_TTL_MS = 2 * 60 * 60 * 1000;
+const DO_LOCATION_HINT: DurableObjectLocationHint = 'apac';
+const DO_APAC_OPTIONS: DurableObjectNamespaceGetDurableObjectOptions = { locationHint: DO_LOCATION_HINT };
+const DIRECTORY_SINGLETON_NAME = 'directory-apac-v1';
 const ROOM_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 const V2_ROOM_ID_RE = /^[a-z0-9]{1,32}$/i;
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -59,10 +64,11 @@ const CRUMBLE_IDS = new Set(routeData.crumbleIds);
 const CRUMBLE_CYCLE_MS = routeData.crumbleCycleMs;
 const VOID_RESET_Y = routeData.voidResetY;
 const FOOT_OFFSET = routeData.footOffset;
-const VALID_ANIMS = new Set([
+const VALID_ANIMS = [
   'idle', 'walk', 'run', 'jump_start', 'jump_ascend', 'jump_apex', 'fall',
   'land', 'ledge_hang', 'ledge_shimmy', 'ledge_mantle', 'dangle', 'brace',
-]);
+] as const;
+const ANIM_TO_INDEX = new Map<string, number>(VALID_ANIMS.map((name, idx) => [name, idx]));
 
 interface PeerAttachment {
   clientId: string;
@@ -84,6 +90,36 @@ interface IncomingClientMessage {
   roomName?: unknown;
   password?: unknown;
   slot?: unknown;
+  t?: unknown;
+  i?: unknown;
+  k?: unknown;
+  p?: unknown;
+  v?: unknown;
+  y?: unknown;
+  f?: unknown;
+  a?: unknown;
+}
+
+interface CompactStateWire {
+  t: 's';
+  i?: number;
+  k: number;
+  p: [number, number, number];
+  v: [number, number, number];
+  y: number;
+  f: number;
+  a: number;
+}
+
+interface ValidatedPlayerState {
+  tick: number;
+  id: number;
+  position: Vec3;
+  velocity: Vec3;
+  yaw: number;
+  grounded: boolean;
+  bracing: boolean;
+  animState: string;
 }
 
 interface PublicRoomEntry {
@@ -122,7 +158,8 @@ interface V2Member {
   token: string;
   ready: boolean;
   loaded: boolean;
-  state: { type: 'state'; slot: number; payload: Record<string, unknown> } | null;
+  state: ValidatedPlayerState | null;
+  stateRaw: string | null;
   stateAt: number;
   summitAt: number | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -323,6 +360,100 @@ function vector(v: unknown): Vec3 | null {
   return { x: obj.x, y: obj.y, z: obj.z };
 }
 
+function round3(n: number): number {
+  const r = Math.round(n * 1000) / 1000;
+  return r === 0 ? 0 : r;
+}
+
+function round2(n: number): number {
+  const r = Math.round(n * 100) / 100;
+  return r === 0 ? 0 : r;
+}
+
+function encodeCompactState(state: ValidatedPlayerState, slot: number): CompactStateWire {
+  const a = ANIM_TO_INDEX.get(state.animState) ?? 0;
+  const f = (state.grounded ? 1 : 0) | (state.bracing ? 2 : 0);
+  return {
+    t: 's',
+    i: slot,
+    k: state.tick,
+    p: [round3(state.position.x), round3(state.position.y), round3(state.position.z)],
+    v: [round2(state.velocity.x), round2(state.velocity.y), round2(state.velocity.z)],
+    y: round3(state.yaw),
+    f,
+    a,
+  };
+}
+
+function decodeCompactState(msg: IncomingClientMessage, slot: number): ValidatedPlayerState | null {
+  if (msg.t !== 's') return null;
+  if (typeof msg.k !== 'number' || !Number.isSafeInteger(msg.k) || msg.k < 0) return null;
+  if (!Array.isArray(msg.p) || msg.p.length !== 3 || !Array.isArray(msg.v) || msg.v.length !== 3) {
+    return null;
+  }
+  const [px, py, pz] = msg.p;
+  const [vx, vy, vz] = msg.v;
+  if (
+    !bounded(px, -10000, 10000) ||
+    !bounded(py, -10000, 10000) ||
+    !bounded(pz, -10000, 10000) ||
+    !bounded(vx, -10000, 10000) ||
+    !bounded(vy, -10000, 10000) ||
+    !bounded(vz, -10000, 10000) ||
+    !bounded(msg.y, -10000, 10000)
+  ) {
+    return null;
+  }
+  if (typeof msg.f !== 'number' || !Number.isInteger(msg.f) || msg.f < 0 || msg.f > 3) {
+    return null;
+  }
+  if (
+    typeof msg.a !== 'number' ||
+    !Number.isInteger(msg.a) ||
+    msg.a < 0 ||
+    msg.a >= VALID_ANIMS.length
+  ) {
+    return null;
+  }
+  return {
+    tick: msg.k,
+    id: slot,
+    position: { x: round3(px), y: round3(py), z: round3(pz) },
+    velocity: { x: round2(vx), y: round2(vy), z: round2(vz) },
+    yaw: round3(msg.y),
+    grounded: (msg.f & 1) !== 0,
+    bracing: (msg.f & 2) !== 0,
+    animState: VALID_ANIMS[msg.a],
+  };
+}
+
+function computeChaseEffectiveCaptureDist(
+  rPos: Vec3,
+  rVel: Vec3,
+  rStateAt: number,
+  cPos: Vec3,
+  cVel: Vec3,
+  cStateAt: number,
+  dist3D: number
+): number {
+  if (dist3D <= CHASE_CAPTURE_DIST) return CHASE_CAPTURE_DIST;
+  if (dist3D > CHASE_CAPTURE_MAX_DIST) return CHASE_CAPTURE_DIST;
+  const poseAgeGapSec = Math.abs(rStateAt - cStateAt) / 1000;
+  const invDist = dist3D > 1e-6 ? 1 / dist3D : 0;
+  const closingSpeed = Math.max(
+    0,
+    ((cVel.x - rVel.x) * (rPos.x - cPos.x) +
+      (cVel.y - rVel.y) * (rPos.y - cPos.y) +
+      (cVel.z - rVel.z) * (rPos.z - cPos.z)) *
+      invDist
+  );
+  if (poseAgeGapSec <= 0.001 && closingSpeed <= 0.25) {
+    return CHASE_CAPTURE_DIST;
+  }
+  const comp = Math.min(CHASE_CAPTURE_MAX_COMP, poseAgeGapSec * closingSpeed * 0.5 + 0.12);
+  return Math.min(CHASE_CAPTURE_MAX_DIST, CHASE_CAPTURE_DIST + comp);
+}
+
 function validateGamePacket(
   type: 'state' | 'pull' | 'chain' | 'event',
   raw: unknown,
@@ -346,7 +477,7 @@ function validateGamePacket(
         typeof p.grounded !== 'boolean' ||
         typeof p.bracing !== 'boolean' ||
         typeof p.animState !== 'string' ||
-        !VALID_ANIMS.has(p.animState)
+        !ANIM_TO_INDEX.has(p.animState)
       ) {
         return null;
       }
@@ -443,9 +574,9 @@ function isLaterCheckpoint(next: string, current: string): boolean {
   return CHECKPOINT_IDS.indexOf(next) > CHECKPOINT_IDS.indexOf(current);
 }
 
-function standingOn(state: Record<string, unknown>) {
+function standingOn(state: ValidatedPlayerState) {
   if (!state.grounded) return undefined;
-  const pos = state.position as Vec3;
+  const pos = state.position;
   const footY = pos.y - FOOT_OFFSET;
   return CHECKPOINTS.find(
     (cp) =>
@@ -687,7 +818,7 @@ export class RoomDO extends DurableObject<Env> {
         this.v2ScheduleChaseTimer();
         return;
       }
-      const rPos = this.v2Runner?.state?.payload?.position as Vec3 | undefined;
+      const rPos = this.v2Runner?.state?.position;
       const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.v2ChaseLeadMeters;
       this.v2FinishChase('runner', 'survived', undefined, alt, 0);
     }, remaining);
@@ -706,7 +837,7 @@ export class RoomDO extends DurableObject<Env> {
   private syncDirectory(): void {
     const roomId = this.v2Id;
     if (!roomId) return;
-    const dir = this.env.DIRECTORY.getByName('global');
+    const dir = this.env.DIRECTORY.getByName(DIRECTORY_SINGLETON_NAME, DO_APAC_OPTIONS);
     const shouldList = this.v2Members.length > 0 && this.v2Public && this.v2Joinable && this.v2Host;
     const task = shouldList
       ? dir.fetch('https://dir/upsert', {
@@ -753,6 +884,7 @@ export class RoomDO extends DurableObject<Env> {
       m.ready = m === this.v2Host;
       m.loaded = false;
       m.state = null;
+      m.stateRaw = null;
       m.stateAt = -1;
       m.summitAt = null;
     }
@@ -807,10 +939,21 @@ export class RoomDO extends DurableObject<Env> {
     this.syncDirectory();
   }
 
-  private v2Broadcast(packet: Record<string, unknown>, except?: V2Member): void {
+  private v2BroadcastRaw(raw: string, except?: V2Member): void {
     for (const m of this.v2Members) {
-      if (m !== except) sendJson(m.ws, packet);
+      if (m === except) continue;
+      const ws = m.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) continue;
+      try {
+        ws.send(raw);
+      } catch {
+        // closed or errored socket handled by close listener
+      }
     }
+  }
+
+  private v2Broadcast(packet: Record<string, unknown>, except?: V2Member): void {
+    this.v2BroadcastRaw(JSON.stringify(packet), except);
   }
 
   private v2Error(ws: WebSocket | null, message: string, code?: number, errorCode = 'invalid_action'): void {
@@ -846,6 +989,10 @@ export class RoomDO extends DurableObject<Env> {
         msg = JSON.parse(ev.data) as IncomingClientMessage;
       } catch {
         this.v2Error(ws, '消息格式不正确。', undefined, 'invalid_message');
+        return;
+      }
+      if (msg && msg.t === 's') {
+        this.v2PlayCompactState(member, msg);
         return;
       }
       if (!msg || typeof msg.type !== 'string') {
@@ -900,7 +1047,7 @@ export class RoomDO extends DurableObject<Env> {
       this.v2PasswordHash = null;
       if (oldId) {
         this.ctx.waitUntil(
-          this.env.DIRECTORY.getByName('global')
+          this.env.DIRECTORY.getByName(DIRECTORY_SINGLETON_NAME, DO_APAC_OPTIONS)
             .fetch('https://dir/delete', { method: 'POST', body: JSON.stringify({ roomId: oldId }) })
             .catch(() => {})
         );
@@ -950,6 +1097,8 @@ export class RoomDO extends DurableObject<Env> {
     this.v2Crumbles.clear();
     for (const m of this.v2Members) {
       m.state = null;
+      m.stateRaw = null;
+      m.stateAt = -1;
       m.summitAt = null;
     }
     this.v2Broadcast({
@@ -1096,6 +1245,7 @@ export class RoomDO extends DurableObject<Env> {
         for (const m of this.v2Members) {
           m.loaded = false;
           m.state = null;
+          m.stateRaw = null;
           m.stateAt = -1;
           m.summitAt = null;
         }
@@ -1124,6 +1274,7 @@ export class RoomDO extends DurableObject<Env> {
         this.v2ChaseResult = null;
         for (const m of this.v2Members) {
           m.state = null;
+          m.stateRaw = null;
           m.stateAt = -1;
           m.summitAt = null;
         }
@@ -1210,6 +1361,17 @@ export class RoomDO extends DurableObject<Env> {
     this.v2Publish();
   }
 
+  private v2PlayCompactState(member: V2Member, msg: IncomingClientMessage): void {
+    if (this.v2RunningSince === null) return;
+    const elapsedMs = this.v2ElapsedMs;
+    const data = decodeCompactState(msg, member.slot);
+    if (!data) {
+      this.v2Error(member.ws, '游戏消息无效。', undefined, 'invalid_message');
+      return;
+    }
+    this.v2Move(member, data, elapsedMs);
+  }
+
   private v2Play(member: V2Member, type: 'state' | 'pull' | 'chain' | 'event', payload: unknown): void {
     if (this.v2RunningSince === null) return;
     if (this.v2Mode === 'chase' && (type === 'chain' || type === 'pull')) return;
@@ -1223,11 +1385,11 @@ export class RoomDO extends DurableObject<Env> {
       this.v2Error(member.ws, '游戏消息无效。', undefined, 'invalid_message');
       return;
     }
-    const packet = { type, slot: member.slot, payload: data };
     if (type === 'state') {
-      this.v2Move(member, packet as { type: 'state'; slot: number; payload: Record<string, unknown> }, elapsedMs);
+      this.v2Move(member, data as unknown as ValidatedPlayerState, elapsedMs);
       return;
     }
+    const packet = { type, slot: member.slot, payload: data };
     if (type !== 'event') {
       this.v2Broadcast(packet, member);
       return;
@@ -1247,15 +1409,15 @@ export class RoomDO extends DurableObject<Env> {
 
   private v2Move(
     member: V2Member,
-    packet: { type: 'state'; slot: number; payload: Record<string, unknown> },
+    state: ValidatedPlayerState,
     elapsedMs: number
   ): void {
-    const state = packet.payload;
-    const pos = state.position as Vec3;
+    const pos = state.position;
 
     if (this.v2Mode === 'chase') {
       if (pos.y < VOID_RESET_Y) {
         member.state = null;
+        member.stateRaw = null;
         member.stateAt = -1;
         this.v2Broadcast({
           type: 'event',
@@ -1270,39 +1432,53 @@ export class RoomDO extends DurableObject<Env> {
         });
         return;
       }
-      member.state = packet;
+      const raw = JSON.stringify(encodeCompactState(state, member.slot));
+      member.state = state;
+      member.stateRaw = raw;
       member.stateAt = elapsedMs;
-      this.v2Broadcast(packet, member);
+      this.v2BroadcastRaw(raw, member);
 
       if (elapsedMs >= this.v2ChaseDurationMs) {
-        const rPos = this.v2Runner?.state?.payload?.position as Vec3 | undefined;
+        const rPos = this.v2Runner?.state?.position;
         const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.v2ChaseLeadMeters;
-        this.v2FinishChase('runner', 'survived', undefined, alt, Number(state.tick) || 0);
+        this.v2FinishChase('runner', 'survived', undefined, alt, state.tick);
         return;
       }
 
       if (member === this.v2Runner) {
         const cp = standingOn(state);
         if (cp?.id === 'summit') {
-          this.v2FinishChase('runner', 'summit', undefined, cp.y, Number(state.tick) || 0);
+          this.v2FinishChase('runner', 'summit', undefined, cp.y, state.tick);
           return;
         }
       }
 
       if (this.v2Runner?.state && elapsedMs - this.v2Runner.stateAt <= CHASE_POSE_MAX_AGE_MS) {
-        const rPos = this.v2Runner.state.payload.position as Vec3;
+        const rPos = this.v2Runner.state.position;
+        const rVel = this.v2Runner.state.velocity;
         for (const other of this.v2Members) {
           if (other === this.v2Runner || !other.state) continue;
           if (elapsedMs - other.stateAt > CHASE_POSE_MAX_AGE_MS) continue;
-          const cPos = other.state.payload.position as Vec3;
+          const cPos = other.state.position;
+          const cVel = other.state.velocity;
           const dist3D = Math.hypot(rPos.x - cPos.x, rPos.y - cPos.y, rPos.z - cPos.z);
-          if (dist3D <= CHASE_CAPTURE_DIST) {
+          if (dist3D > CHASE_CAPTURE_MAX_DIST) continue;
+          const effectiveDist = computeChaseEffectiveCaptureDist(
+            rPos,
+            rVel,
+            this.v2Runner.stateAt,
+            cPos,
+            cVel,
+            other.stateAt,
+            dist3D
+          );
+          if (dist3D <= effectiveDist) {
             this.v2FinishChase(
               'chasers',
               'caught',
               other.slot,
               Math.max(0, rPos.y - FOOT_OFFSET),
-              Number(state.tick) || 0
+              state.tick
             );
             return;
           }
@@ -1317,8 +1493,11 @@ export class RoomDO extends DurableObject<Env> {
       }
       return;
     }
-    member.state = packet;
-    this.v2Broadcast(packet, member);
+    const raw = JSON.stringify(encodeCompactState(state, member.slot));
+    member.state = state;
+    member.stateRaw = raw;
+    member.stateAt = elapsedMs;
+    this.v2BroadcastRaw(raw, member);
     const cp = standingOn(state);
     member.summitAt = cp?.id === 'summit' ? elapsedMs : null;
     if (!cp || !isLaterCheckpoint(cp.id, this.v2CheckpointId)) return;
@@ -1400,6 +1579,7 @@ export class RoomDO extends DurableObject<Env> {
         ready: true,
         loaded: false,
         state: null,
+        stateRaw: null,
         stateAt: -1,
         summitAt: null,
         timer: null,
@@ -1455,6 +1635,7 @@ export class RoomDO extends DurableObject<Env> {
           ready: true,
           loaded: false,
           state: null,
+          stateRaw: null,
           stateAt: -1,
           summitAt: null,
           timer: null,
@@ -1500,6 +1681,7 @@ export class RoomDO extends DurableObject<Env> {
         ready: false,
         loaded: false,
         state: null,
+        stateRaw: null,
         stateAt: -1,
         summitAt: null,
         timer: null,
@@ -1537,7 +1719,13 @@ export class RoomDO extends DurableObject<Env> {
       this.v2Attach(member, server);
       if (this.v2Phase === 'playing') {
         for (const other of this.v2Members) {
-          if (other.state) sendJson(server, other.state);
+          if (other.stateRaw && server.readyState === WebSocket.OPEN) {
+            try {
+              server.send(other.stateRaw);
+            } catch {
+              // ignore
+            }
+          }
         }
         for (const trigger of this.v2Crumbles.values()) {
           const trigElapsed = trigger.payload.elapsedMs;
@@ -1592,6 +1780,7 @@ export class RoomDO extends DurableObject<Env> {
       ready: false,
       loaded: false,
       state: null,
+      stateRaw: null,
       stateAt: -1,
       summitAt: null,
       timer: null,
@@ -1812,6 +2001,7 @@ export default {
         ok: true,
         service: 'sky-room-hub-cf',
         region: 'cf',
+        doLocationHint: DO_LOCATION_HINT,
         protocols: [1, 2],
         routeSummit: CHECKPOINTS.at(-1)?.y ?? null,
         routeCheckpoints: CHECKPOINTS.length,
@@ -1841,7 +2031,7 @@ export default {
         const includePassword = url.searchParams.get('includePassword');
         if (mode) dirUrl.searchParams.set('mode', mode);
         if (includePassword) dirUrl.searchParams.set('includePassword', includePassword);
-        const resp = await env.DIRECTORY.getByName('global').fetch(dirUrl.toString());
+        const resp = await env.DIRECTORY.getByName(DIRECTORY_SINGLETON_NAME, DO_APAC_OPTIONS).fetch(dirUrl.toString());
         return withCors(resp, origin, env.ALLOWED_ORIGINS);
       }
       const accountResp = await env.ACCOUNTS.getByName('global').fetch(effectiveRequest);
@@ -1871,7 +2061,7 @@ export default {
       if (url.searchParams.get('v') === '2') {
         const action = url.searchParams.get('action');
         if (action === 'list') {
-          return env.DIRECTORY.getByName('global').fetch(effectiveRequest);
+          return env.DIRECTORY.getByName(DIRECTORY_SINGLETON_NAME, DO_APAC_OPTIONS).fetch(effectiveRequest);
         }
         if (action === 'quickmatch') {
           const rawName = url.searchParams.get('name');
@@ -1883,7 +2073,7 @@ export default {
             return rejectWsUpgrade(4000, 'profanity_rejected', '房间名称包含敏感词，请修改后重试。');
           }
           const modePref = url.searchParams.get('mode') || 'any';
-          const dir = env.DIRECTORY.getByName('global');
+          const dir = env.DIRECTORY.getByName(DIRECTORY_SINGLETON_NAME, DO_APAC_OPTIONS);
           const pickResp = await dir.fetch(
             `https://dir/quickmatch-pick?mode=${encodeURIComponent(modePref)}`
           );
@@ -1893,7 +2083,7 @@ export default {
             joinUrl.searchParams.set('action', 'join');
             joinUrl.searchParams.set('room', candidateId);
             joinUrl.searchParams.set('quickmatchTry', '1');
-            const stub = env.ROOMS.getByName(`v2:${candidateId}`);
+            const stub = env.ROOMS.getByName(`v2:${candidateId}`, DO_APAC_OPTIONS);
             const resp = await stub.fetch(new Request(joinUrl.toString(), effectiveRequest));
             if (resp.status !== 409) return resp;
           }
@@ -1906,7 +2096,7 @@ export default {
             createUrl.searchParams.set('public', '1');
             createUrl.searchParams.set('mode', modePref === 'chase' ? 'chase' : 'coop');
             createUrl.searchParams.delete('password');
-            const stub = env.ROOMS.getByName(`v2:${roomId}`);
+            const stub = env.ROOMS.getByName(`v2:${roomId}`, DO_APAC_OPTIONS);
             const resp = await stub.fetch(new Request(createUrl.toString(), effectiveRequest));
             if (resp.status !== 409) return resp;
           }
@@ -1917,7 +2107,7 @@ export default {
             const roomId = generateCfRoomId();
             const forwardUrl = new URL(effectiveRequest.url);
             forwardUrl.searchParams.set('room', roomId);
-            const stub = env.ROOMS.getByName(`v2:${roomId}`);
+            const stub = env.ROOMS.getByName(`v2:${roomId}`, DO_APAC_OPTIONS);
             const resp = await stub.fetch(new Request(forwardUrl.toString(), effectiveRequest));
             if (resp.status !== 409) return resp;
           }
@@ -1927,7 +2117,7 @@ export default {
         if (!roomId || !V2_ROOM_ID_RE.test(roomId)) {
           return rejectWsUpgrade(4000, 'invalid_room', '房间号格式无效，请检查后重试。');
         }
-        const stub = env.ROOMS.getByName(`v2:${roomId}`);
+        const stub = env.ROOMS.getByName(`v2:${roomId}`, DO_APAC_OPTIONS);
         return stub.fetch(effectiveRequest);
       }
 
@@ -1938,7 +2128,7 @@ export default {
           { status: 400 }
         );
       }
-      const stub = env.ROOMS.getByName(roomId);
+      const stub = env.ROOMS.getByName(roomId, DO_APAC_OPTIONS);
       return stub.fetch(effectiveRequest);
     }
 

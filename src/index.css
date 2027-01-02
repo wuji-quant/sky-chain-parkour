@@ -1369,3 +1369,171 @@ body,
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+/* ================= Real-Time HUD RTT Signal Pill & Subtle CN->CF Weak Fallback Notice ================= */
+.hud-rtt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(20, 18, 26, 0.58);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 224, 168, 0.24);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 246, 228, 0.92);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  transition: border-color 180ms ease, color 180ms ease;
+}
+
+.hud-rtt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: #b9c4cf;
+  box-shadow: 0 0 6px rgba(185, 196, 207, 0.55);
+}
+
+.hud-rtt-pill.hud-rtt-pending .hud-rtt-dot {
+  animation: hudRttPulse 1.25s ease-in-out infinite;
+}
+
+.hud-rtt-pill.hud-rtt-green {
+  border-color: rgba(94, 242, 160, 0.45);
+}
+
+.hud-rtt-pill.hud-rtt-green .hud-rtt-dot {
+  background: #5ef2a0;
+  box-shadow: 0 0 8px #5ef2a0;
+}
+
+.hud-rtt-pill.hud-rtt-green .hud-rtt-ms {
+  color: #5ef2a0;
+}
+
+.hud-rtt-pill.hud-rtt-yellow {
+  border-color: rgba(255, 212, 102, 0.52);
+}
+
+.hud-rtt-pill.hud-rtt-yellow .hud-rtt-dot {
+  background: #ffd466;
+  box-shadow: 0 0 8px #ffd466;
+}
+
+.hud-rtt-pill.hud-rtt-yellow .hud-rtt-ms {
+  color: #ffd466;
+}
+
+.hud-rtt-pill.hud-rtt-red {
+  border-color: rgba(255, 110, 110, 0.56);
+}
+
+.hud-rtt-pill.hud-rtt-red .hud-rtt-dot {
+  background: #ff6e6e;
+  box-shadow: 0 0 8px #ff6e6e;
+}
+
+.hud-rtt-pill.hud-rtt-red .hud-rtt-ms {
+  color: #ff6e6e;
+}
+
+.hud-rtt-ms {
+  letter-spacing: 0.01em;
+}
+
+.hud-rtt-region {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: rgba(255, 240, 210, 0.14);
+  color: rgba(255, 244, 224, 0.86);
+}
+
+@keyframes hudRttPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+/* Zero-Disruption Translucent Corner Notice for Silent CN->CF Fallback (NEVER red, NEVER blocking) */
+.weak-fallback-notice {
+  position: fixed;
+  top: calc(62px + env(safe-area-inset-top, 0px));
+  right: calc(18px + env(safe-area-inset-right, 0px));
+  z-index: 42;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(320px, 78vw);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(20, 26, 36, 0.68);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(138, 226, 212, 0.36);
+  color: rgba(232, 248, 245, 0.9);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+  pointer-events: none;
+  opacity: 0.94;
+  transform: translateY(0);
+  transition: opacity 420ms ease, transform 420ms ease;
+}
+
+.weak-fallback-notice.is-fading {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.weak-fallback-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: #7ce8d0;
+  box-shadow: 0 0 6px rgba(124, 232, 208, 0.7);
+}
+
+/* CF Default Recommended Pill inside GameMenu RouteSelector */
+.route-bar .toggle button {
+  width: auto;
+  min-width: 102px;
+  padding: 7px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.route-default-tag {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+  background: rgba(94, 242, 160, 0.18);
+  border: 1px solid rgba(94, 242, 160, 0.45);
+  color: #8bf5bc;
+  white-space: nowrap;
+}
+
+@media (max-height: 460px) {
+  .hud-rtt-pill {
+    padding: 3px 8px;
+    font-size: 10.5px;
+  }
+
+  .weak-fallback-notice {
+    top: calc(48px + env(safe-area-inset-top, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px));
+    font-size: 10.5px;
+    padding: 4px 10px;
+  }
+}

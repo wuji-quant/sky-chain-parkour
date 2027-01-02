@@ -269,7 +269,7 @@ export default function App() {
       if (!hasSavedLocale && capabilities.defaultLocaleHint) {
         setLocale(capabilities.defaultLocaleHint);
       }
-      const hasSavedRegion = Boolean(window.localStorage.getItem('skychain-region'));
+      const hasSavedRegion = Boolean(window.localStorage.getItem('skychain-region-v2'));
       if (capabilities.platform === 'discord') {
         setRegion('cf');
       } else if (!hasSavedRegion && !parseRoomInviteFromUrl().region) {

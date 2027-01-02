@@ -1397,3 +1397,71 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     'compliance.copyright': '© Sky Chain Parkour',
   },
 };
+
+export type NetworkTranslationKey =
+  | 'net.rttPending'
+  | 'net.rttTooltip'
+  | 'net.cfDefaultTag'
+  | 'net.cfRecommendedHint'
+  | 'net.cnOptionalHint'
+  | 'net.silentFallbackNotice'
+  | 'net.regionCfShort'
+  | 'net.regionCnShort';
+
+export const NETWORK_TRANSLATIONS: Record<Locale, Record<NetworkTranslationKey, string>> = {
+  'zh-CN': {
+    'net.rttPending': '-- ms',
+    'net.rttTooltip': '实时网络延迟 ({region}) · 抖动 {jitter}ms',
+    'net.cfDefaultTag': '推荐',
+    'net.cfRecommendedHint': '默认推荐 · 亚太低延迟加速 (443)',
+    'net.cnOptionalHint': '可选直连 · 四川节点（1.5s 无响应自动切 CF）',
+    'net.silentFallbackNotice': '直连线路较慢，已自动切换至 CF 加速服',
+    'net.regionCfShort': 'CF',
+    'net.regionCnShort': 'CN',
+  },
+  'zh-TW': {
+    'net.rttPending': '-- ms',
+    'net.rttTooltip': '即時網路延遲 ({region}) · 抖動 {jitter}ms',
+    'net.cfDefaultTag': '推薦',
+    'net.cfRecommendedHint': '預設推薦 · 亞太低延遲加速 (443)',
+    'net.cnOptionalHint': '可選直連 · 四川節點（1.5s 無回應自動切 CF）',
+    'net.silentFallbackNotice': '直連線路較慢，已自動切換至 CF 加速服',
+    'net.regionCfShort': 'CF',
+    'net.regionCnShort': 'CN',
+  },
+  en: {
+    'net.rttPending': '-- ms',
+    'net.rttTooltip': 'Live Latency ({region}) · Jitter {jitter}ms',
+    'net.cfDefaultTag': 'Default',
+    'net.cfRecommendedHint': 'Recommended Default · APAC Low-Latency Edge (443)',
+    'net.cnOptionalHint': 'Optional CN Direct (auto-switches to CF after 1.5s)',
+    'net.silentFallbackNotice': 'CN direct slow — switched smoothly to CF Edge',
+    'net.regionCfShort': 'CF',
+    'net.regionCnShort': 'CN',
+  },
+  ja: {
+    'net.rttPending': '-- ms',
+    'net.rttTooltip': 'リアルタイム遅延 ({region}) · ジッター {jitter}ms',
+    'net.cfDefaultTag': '推奨',
+    'net.cfRecommendedHint': 'デフォルト推奨 · APAC 低遅延エッジ (443)',
+    'net.cnOptionalHint': '任意直結 · 中国ノード（1.5秒で自動 CF 切替）',
+    'net.silentFallbackNotice': '直結回線が高遅延のため CF エッジへ自動切替しました',
+    'net.regionCfShort': 'CF',
+    'net.regionCnShort': 'CN',
+  },
+};
+
+export function tNetwork(
+  locale: Locale,
+  key: NetworkTranslationKey,
+  params?: Record<string, string | number>
+): string {
+  const dict = NETWORK_TRANSLATIONS[locale] ?? NETWORK_TRANSLATIONS.en;
+  let text = dict[key] ?? NETWORK_TRANSLATIONS.en[key] ?? key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      text = text.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return text;
+}

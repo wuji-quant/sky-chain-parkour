@@ -1,4 +1,12 @@
-import { getActiveRoomRegion, getMenu, leaveRoom, REGION_LABELS, sendAction, watchSession } from '../network/syncProtocol';
+import {
+  clearWeakNotice,
+  getActiveRoomRegion,
+  getMenu,
+  leaveRoom,
+  REGION_LABELS,
+  sendAction,
+  watchSession,
+} from '../network/syncProtocol';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PHYSICS, ZONE_LABELS } from '../physics/constants';
 import { CHECKPOINT_LIST, LEVEL_STAGES } from '../level/levelData';
@@ -18,6 +26,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { useActiveInputDevice } from '../input/inputState';
 import { detectTouchCapable } from '../input/touchState';
 import { useI18n, type TranslationKey } from '../i18n';
+import { tNetwork } from '../i18n/translations';
 import {
   getPlatformCapabilities,
   notifyGameplayStart,
@@ -74,12 +83,14 @@ const HINT_AUTO_FADE_MS = 5000;
  */
 export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
   const { locale, setLocale, t, locales, localeNames } = useI18n();
-  const { session } = useSyncExternalStore(watchSession, getMenu);
+  const { session, weakNotice, weakNoticeNonce } = useSyncExternalStore(watchSession, getMenu);
   const capabilities = useMemo(() => getPlatformCapabilities(), []);
   const inputDevice = useActiveInputDevice();
   const [showWarpMenu, setShowWarpMenu] = useState(false);
   const [hintsVisible, setHintsVisible] = useState(true);
   const [isTouchCapable, setIsTouchCapable] = useState<boolean>(() => detectTouchCapable());
+  const [weakVisible, setWeakVisible] = useState(false);
+  const [weakFading, setWeakFading] = useState(false);
 
   // Discrete Zustand subscriptions ONLY (no rapid numbers!)
   const gameMode = useGameStore((s) => s.gameMode);
@@ -180,8 +191,12 @@ export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
   const chaseArrowWrapRef = useRef<HTMLDivElement>(null);
   const chaseArrowGlyphRef = useRef<HTMLSpanElement>(null);
   const chaseArrowTextRef = useRef<HTMLSpanElement>(null);
+  const rttBadgeRef = useRef<HTMLDivElement>(null);
+  const rttMsRef = useRef<HTMLSpanElement>(null);
+  const rttRegionRef = useRef<HTMLSpanElement>(null);
 
   const normalizedTier = normalizeQualityTier(qualityTier);
+  const isOnlineHud = Boolean(session) || roomStatus === 'connected';
   const isAiChase = gameMode === 'ai_chase';
   const isOnlineChase = gameMode === 'online_chase' || session?.mode === 'chase';
   const isChaseMode = isAiChase || isOnlineChase;
@@ -211,6 +226,27 @@ export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
     const id = window.setTimeout(() => setHintsVisible(false), HINT_AUTO_FADE_MS);
     return () => window.clearTimeout(id);
   }, [hintRevealNonce, inputDevice.activeDevice]);
+
+  // Auto-fade subtle corner weak fallback notice after 3.5s (NEVER blocking, pointer-events: none)
+  useEffect(() => {
+    if (!weakNotice) {
+      setWeakVisible(false);
+      setWeakFading(false);
+      return;
+    }
+    setWeakVisible(true);
+    setWeakFading(false);
+    const fadeTimer = window.setTimeout(() => setWeakFading(true), 3100);
+    const clearTimer = window.setTimeout(() => {
+      setWeakVisible(false);
+      setWeakFading(false);
+      clearWeakNotice();
+    }, 3500);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [weakNotice, weakNoticeNonce]);
 
   useEffect(() => {
     const syncDom = () => {
@@ -267,6 +303,34 @@ export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
         }
         if (perfMemRef.current) {
           perfMemRef.current.textContent = `G:${p.geometries} · T:${p.textures}`;
+        }
+      }
+
+      if (isOnlineHud && rttBadgeRef.current) {
+        const net = runtimeRef.network;
+        const rtt = net.rttMs;
+        const reg = net.region ?? getActiveRoomRegion();
+        const hasRtt = rtt !== null && Number.isFinite(rtt) && rtt >= 0;
+        const rounded = hasRtt ? Math.round(rtt) : null;
+        const tier: 'pending' | 'green' | 'yellow' | 'red' =
+          rounded === null ? 'pending' : rounded < 90 ? 'green' : rounded <= 160 ? 'yellow' : 'red';
+        const badge = rttBadgeRef.current;
+        badge.classList.toggle('hud-rtt-pending', tier === 'pending');
+        badge.classList.toggle('hud-rtt-green', tier === 'green');
+        badge.classList.toggle('hud-rtt-yellow', tier === 'yellow');
+        badge.classList.toggle('hud-rtt-red', tier === 'red');
+        badge.dataset.signal = tier;
+        badge.dataset.region = reg;
+        badge.title = tNetwork(locale, 'net.rttTooltip', {
+          region: reg.toUpperCase(),
+          jitter: Math.round(net.jitterMs),
+        });
+        if (rttMsRef.current) {
+          rttMsRef.current.textContent = rounded === null ? tNetwork(locale, 'net.rttPending') : `${rounded} ms`;
+        }
+        if (rttRegionRef.current) {
+          rttRegionRef.current.textContent =
+            reg === 'cf' ? tNetwork(locale, 'net.regionCfShort') : tNetwork(locale, 'net.regionCnShort');
         }
       }
 
@@ -342,7 +406,7 @@ export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
     syncDom();
     const id = window.setInterval(syncDom, 100);
     return () => window.clearInterval(id);
-  }, [endlessMode, showPerfOverlay, isChaseMode, t]);
+  }, [endlessMode, showPerfOverlay, isChaseMode, isOnlineHud, locale, t]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -518,6 +582,27 @@ export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
             </span>
           </div>
         </div>
+
+        {/* Real-Time RTT Signal Pill (10Hz DOM ref, zero React re-renders, visible on desktop & mobile!) */}
+        {isOnlineHud && (
+          <div
+            ref={rttBadgeRef}
+            className="hud-rtt-pill hud-rtt-pending"
+            data-testid="hud-rtt-badge"
+            data-signal="pending"
+            data-region={runtimeRef.network.region}
+          >
+            <span className="hud-rtt-dot" />
+            <span ref={rttMsRef} className="hud-rtt-ms">
+              {tNetwork(locale, 'net.rttPending')}
+            </span>
+            <span ref={rttRegionRef} className="hud-rtt-region">
+              {runtimeRef.network.region === 'cf'
+                ? tNetwork(locale, 'net.regionCfShort')
+                : tNetwork(locale, 'net.regionCnShort')}
+            </span>
+          </div>
+        )}
 
         {/* Compact Top-Left Chain Tension Bar (only in 2-4 player Co-op -> ZERO bottom-center overlap!) */}
         {!isChaseMode && partySize > 1 && (
@@ -752,6 +837,19 @@ export function HUD({ onReturnToMenu }: { onReturnToMenu?: () => void } = {}) {
 
       {/* Center-Top Toast */}
       {toastMessage && <div className={`hud-toast ${isChaseMode ? 'hud-toast-chase' : ''}`}>{toastMessage}</div>}
+
+      {/* Zero-Disruption Translucent Corner Notice for Silent CN->CF Fallback */}
+      {weakVisible && weakNotice && (
+        <div
+          className={`weak-fallback-notice ${weakFading ? 'is-fading' : ''}`}
+          data-testid="weak-fallback-notice"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="weak-fallback-dot" />
+          <span>{weakNotice.includes('CN') ? tNetwork(locale, 'net.silentFallbackNotice') : weakNotice}</span>
+        </div>
+      )}
 
       {/* Upper-Center Ledge Grab Prompt (kept strictly out of lower-center landing zone!) */}
       {anyLedgeHang && (

@@ -7,6 +7,14 @@ import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import route from './route.json' with { type: 'json' };
+import {
+  VALID_ANIMS,
+  computeChaseEffectiveCaptureDist,
+  decodeCompactState,
+  encodeCompactState,
+  round2,
+  round3,
+} from './packets.mjs';
 
 const cwd = import.meta.dirname;
 let base, httpBase, server;
@@ -47,6 +55,21 @@ function connect(t, action, params = {}) {
   return {
     ws, closed,
     send(type, fields) { ws.send(JSON.stringify({ type, ...fields })); },
+    sendRaw(obj) { ws.send(JSON.stringify(obj)); },
+    async nextRaw(timeout = 2500) {
+      let timer;
+      try {
+        const { value, done } = await Promise.race([
+          inbox.next(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Timed out waiting for raw message')), timeout);
+          }),
+        ]);
+        assert.equal(done, false, 'socket closed before raw message');
+        const raw = value[0].toString();
+        return { raw, data: JSON.parse(raw) };
+      } finally { clearTimeout(timer); }
+    },
     async next(type, timeout = 2500) {
       let timer;
       try {
@@ -58,6 +81,11 @@ function connect(t, action, params = {}) {
         ]);
         assert.equal(done, false, 'socket closed before ' + type);
         const data = JSON.parse(value[0]);
+        if (type === 'state' && data.t === 's') {
+          const decoded = decodeCompactState(data, data.i);
+          assert.ok(decoded, 'invalid compact state packet on wire');
+          return { type: 'state', slot: data.i, payload: decoded };
+        }
         assert.equal(data.type, type, data.message || 'expected ' + type);
         if (type === 'error') assert.match(data.message, /[\u4e00-\u9fff]/);
         return data;
@@ -134,7 +162,11 @@ function onPlatform(id, overrides) {
 async function move(sender, receiver, payload) {
   sender.send('state', { payload });
   const frame = await receiver.next('state');
-  assert.deepEqual(frame.payload.position, payload.position);
+  assert.deepEqual(frame.payload.position, {
+    x: round3(payload.position.x),
+    y: round3(payload.position.y),
+    z: round3(payload.position.z),
+  });
 }
 
 test('deployable route matches the current level and physics settings', async () => {
@@ -1464,4 +1496,226 @@ test('custom ALLOWED_ORIGINS env (exact + safe wildcards, unsafe wildcards ignor
     assert.equal(wsRes.ok, false, `Expected WS reject for ${badOrigin}`);
     assert.equal(wsRes.status, 403, `Expected WS 403 for ${badOrigin}`);
   }
+});
+
+test('compact state wire protocol: >= 40% smaller, encode/broadcast/decode parity, and legacy compatibility', async (t) => {
+  const { a, b } = await startPair(t);
+
+  const samplePose = {
+    id: 1,
+    tick: 4820,
+    position: { x: 12.3456, y: 64.7891, z: -8.1234 },
+    velocity: { x: 3.456, y: 7.891, z: -1.234 },
+    yaw: 1.5708,
+    grounded: false,
+    bracing: false,
+    animState: 'jump_ascend',
+  };
+
+  // 1. Verify compact wire packet is >= 40% smaller than legacy wire packet
+  const legacyWire = JSON.stringify({ type: 'state', slot: 1, payload: samplePose });
+  const compactWire = JSON.stringify(encodeCompactState(samplePose, 1));
+  const legacyBytes = Buffer.byteLength(legacyWire, 'utf8');
+  const compactBytes = Buffer.byteLength(compactWire, 'utf8');
+  const savedPct = ((legacyBytes - compactBytes) / legacyBytes) * 100;
+  assert.ok(savedPct >= 40, `Expected >=40% size reduction, got ${savedPct.toFixed(1)}% (${legacyBytes} -> ${compactBytes})`);
+  assert.ok(compactBytes <= 100, `Expected compact packet <= 100 bytes, got ${compactBytes}`);
+
+  // 2. Compact uplink -> server authoritative slot stamp & single-serialize broadcast -> compact downlink parity
+  const spoofedCompact = { ...encodeCompactState(samplePose), i: 99 };
+  a.sendRaw(spoofedCompact);
+  const { raw: wireFromA, data: compactFromA } = await b.nextRaw();
+  assert.equal(compactFromA.t, 's');
+  assert.equal(compactFromA.i, 0, 'server must overwrite client slot authoritatively');
+  assert.equal(compactFromA.k, samplePose.tick);
+  assert.deepEqual(compactFromA.p, [12.346, 64.789, -8.123]);
+  assert.deepEqual(compactFromA.v, [3.46, 7.89, -1.23]);
+  assert.equal(compactFromA.y, 1.571);
+  assert.equal(compactFromA.f, 0);
+  assert.equal(compactFromA.a, VALID_ANIMS.indexOf('jump_ascend'));
+  assert.equal('type' in compactFromA, false);
+  assert.equal('payload' in compactFromA, false);
+  assert.ok(Buffer.byteLength(wireFromA, 'utf8') <= 100);
+
+  const decodedFromA = decodeCompactState(compactFromA, compactFromA.i);
+  assert.deepEqual(decodedFromA, {
+    id: 0,
+    tick: 4820,
+    position: { x: 12.346, y: 64.789, z: -8.123 },
+    velocity: { x: 3.46, y: 7.89, z: -1.23 },
+    yaw: 1.571,
+    grounded: false,
+    bracing: false,
+    animState: 'jump_ascend',
+  });
+
+  // 3. Round-trip every canonical animation index (0..12) and all 4 flag bitmasks (0..3)
+  for (let idx = 0; idx < VALID_ANIMS.length; idx++) {
+    const flags = idx % 4;
+    const snap = {
+      ...samplePose,
+      tick: 5000 + idx,
+      grounded: (flags & 1) !== 0,
+      bracing: (flags & 2) !== 0,
+      animState: VALID_ANIMS[idx],
+    };
+    a.sendRaw(encodeCompactState(snap));
+    const { data } = await b.nextRaw();
+    assert.equal(data.t, 's');
+    assert.equal(data.a, idx);
+    assert.equal(data.f, flags);
+    const dec = decodeCompactState(data, data.i);
+    assert.equal(dec.animState, VALID_ANIMS[idx]);
+    assert.equal(dec.grounded, snap.grounded);
+    assert.equal(dec.bracing, snap.bracing);
+  }
+
+  // 4. Legacy { type: 'state', payload } backward compatibility -> accepted & broadcast compactly
+  const legacyPose = {
+    tick: 6001,
+    id: 99,
+    position: { x: -4.2546, y: 18.5004, z: 3.1112 },
+    velocity: { x: -1.234, y: 0.567, z: 2.345 },
+    yaw: -0.7854,
+    grounded: true,
+    bracing: true,
+    animState: 'brace',
+  };
+  b.send('state', { payload: legacyPose });
+  const { raw: wireFromLegacy, data: compactFromLegacy } = await a.nextRaw();
+  assert.equal(compactFromLegacy.t, 's');
+  assert.equal(compactFromLegacy.i, 1);
+  assert.equal(compactFromLegacy.k, 6001);
+  assert.deepEqual(compactFromLegacy.p, [round3(legacyPose.position.x), round3(legacyPose.position.y), round3(legacyPose.position.z)]);
+  assert.deepEqual(compactFromLegacy.v, [round2(legacyPose.velocity.x), round2(legacyPose.velocity.y), round2(legacyPose.velocity.z)]);
+  assert.equal(compactFromLegacy.y, round3(legacyPose.yaw));
+  assert.equal(compactFromLegacy.f, 3);
+  assert.equal(compactFromLegacy.a, VALID_ANIMS.indexOf('brace'));
+  assert.ok(Buffer.byteLength(wireFromLegacy, 'utf8') < Buffer.byteLength(JSON.stringify({ type: 'state', slot: 1, payload: legacyPose }), 'utf8') * 0.6);
+
+  // 5. Malformed compact packets are rejected cleanly with invalid_message error
+  for (const bad of [
+    { t: 's', k: -1, p: [0, 0, 0], v: [0, 0, 0], y: 0, f: 0, a: 0 },
+    { t: 's', k: 1, p: [0, 0], v: [0, 0, 0], y: 0, f: 0, a: 0 },
+    { t: 's', k: 1, p: [0, 0, 0], v: [0, 0, 0], y: 0, f: 4, a: 0 },
+    { t: 's', k: 1, p: [0, 0, 0], v: [0, 0, 0], y: 0, f: 0, a: 99 },
+  ]) {
+    a.sendRaw(bad);
+    const err = await a.next('error');
+    assert.equal(err.code, 'invalid_message');
+  }
+
+  b.send('leave');
+  await a.next('session');
+  a.send('leave');
+  assert.equal(await a.closed, 1000);
+});
+
+test('chase capture lag compensation: accepts high-speed close lag capture <= 1.90m, rejects > 2.0m & stationary > 1.45m', async (t) => {
+  // Pure unit checks for computeChaseEffectiveCaptureDist
+  const rPos = { x: 21.0, y: 32.3, z: -9.2 };
+  const zeroVel = { x: 0, y: 0, z: 0 };
+
+  // Stationary + same timestamp -> stays strictly at 1.45m base
+  const effStationary = computeChaseEffectiveCaptureDist(
+    rPos, zeroVel, 1000,
+    { x: 19.45, y: 32.3, z: -9.2 }, zeroVel, 1000,
+    1.55
+  );
+  assert.equal(effStationary, 1.45);
+
+  // High-speed closing + 140ms pose age gap -> compensated up to <= 1.90m
+  const effClosing = computeChaseEffectiveCaptureDist(
+    rPos, zeroVel, 1000,
+    { x: 19.25, y: 32.3, z: -9.2 }, { x: 7.0, y: 0, z: 0 }, 1140,
+    1.75
+  );
+  assert.ok(effClosing >= 1.75 && effClosing <= 1.9, `Expected 1.75 <= ${effClosing} <= 1.90`);
+
+  // Hard cap: raw distance > 1.90m NEVER gets expanded
+  const effTooFar = computeChaseEffectiveCaptureDist(
+    rPos, zeroVel, 1000,
+    { x: 18.95, y: 32.3, z: -9.2 }, { x: 9.0, y: 0, z: 0 }, 1200,
+    2.05
+  );
+  assert.equal(effTooFar, 1.45);
+
+  // Live WS chase room verification
+  const runner = connect(t, 'create', {
+    name: '追风者',
+    mode: 'chase',
+    chaseLead: '30',
+    chaseHeadStartMs: '0',
+    chaseDurationMs: '15000',
+  });
+  const s0 = await runner.next('session');
+  const chaser = connect(t, 'join', { room: s0.roomId, name: '追捕者' });
+  await sessions(runner, chaser);
+  chaser.send('ready', { ready: true });
+  await sessions(runner, chaser);
+  runner.send('start');
+  await sessions(runner, chaser);
+  runner.send('loaded');
+  await sessions(runner, chaser);
+  chaser.send('loaded');
+  await sessions(runner, chaser);
+
+  // 1. Runner stationary at x=21.0; chaser sprints toward runner at 2.05m away after 140ms -> MUST NOT catch!
+  runner.sendRaw(encodeCompactState({
+    ...pose,
+    tick: 100,
+    position: { x: 21.0, y: 32.3, z: -9.2 },
+    velocity: { x: 0, y: 0, z: 0 },
+  }));
+  await chaser.next('state');
+
+  await sleep(140);
+  chaser.sendRaw(encodeCompactState({
+    ...pose,
+    tick: 101,
+    position: { x: 18.95, y: 32.3, z: -9.2 }, // 2.05m > 1.90m hard cap!
+    velocity: { x: 8.0, y: 0, z: 0 },
+    animState: 'run',
+  }));
+  await runner.next('state');
+
+  // Verify room is still playing via ping/pong (no capture event preceded pong!)
+  runner.send('ping', { ts: 777 });
+  const pongAfterMiss = await runner.next('pong');
+  assert.equal(pongAfterMiss.ts, 777);
+
+  // 2. Now chaser closes to 1.75m at 7.5 m/s with >130ms pose age gap -> lag-compensated capture succeeds!
+  runner.sendRaw(encodeCompactState({
+    ...pose,
+    tick: 102,
+    position: { x: 21.0, y: 32.3, z: -9.2 },
+    velocity: { x: 0, y: 0, z: 0 },
+  }));
+  await chaser.next('state');
+
+  await sleep(140);
+  chaser.sendRaw(encodeCompactState({
+    ...pose,
+    tick: 103,
+    position: { x: 19.25, y: 32.3, z: -9.2 }, // 1.75m <= ~1.90m compensated!
+    velocity: { x: 7.5, y: 0, z: 0 },
+    animState: 'run',
+  }));
+  await runner.next('state');
+
+  const [evR, evC] = await Promise.all([runner.next('event'), chaser.next('event')]);
+  assert.equal(evR.payload.type, 'chase_caught');
+  assert.equal(evR.payload.catcherSlot, 1);
+  assert.equal(evR.payload.runnerSlot, 0);
+  assert.deepEqual(evR, evC);
+
+  const [fin] = await sessions(runner, chaser);
+  assert.equal(fin.phase, 'finished');
+  assert.equal(fin.chaseResult.winner, 'chasers');
+  assert.equal(fin.chaseResult.reason, 'caught');
+
+  chaser.send('leave');
+  await runner.next('session');
+  runner.send('leave');
+  assert.equal(await runner.closed, 1000);
 });

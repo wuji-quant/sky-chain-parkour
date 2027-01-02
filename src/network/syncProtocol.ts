@@ -1,4 +1,10 @@
-import { getOnlineApiOrigin, getOnlineWsOrigin, isNativeApp } from '../platform/nativeBridge';
+import {
+  getOnlineApiOrigin,
+  getOnlineWsOrigin,
+  getRegionWsOverride,
+  isNativeApp,
+} from '../platform/nativeBridge';
+import { getPlatformCapabilities } from '../platform/platformAdapter';
 import { getDiscordProxyPrefix, isDiscordEnvironment } from '../platform/discordBridge';
 
 export interface Vec3Tuple {
@@ -83,6 +89,126 @@ export interface PullEventPacket {
 
 export type RoomConnectionStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting' | 'fallback';
 
+export const VALID_ANIMS: readonly PlayerAnimState[] = [
+  'idle',
+  'walk',
+  'run',
+  'jump_start',
+  'jump_ascend',
+  'jump_apex',
+  'fall',
+  'land',
+  'ledge_hang',
+  'ledge_shimmy',
+  'ledge_mantle',
+  'dangle',
+  'brace',
+] as const;
+
+const ANIM_TO_INDEX = new Map<PlayerAnimState, number>(
+  VALID_ANIMS.map((name, idx) => [name, idx])
+);
+
+export interface CompactStatePacket {
+  t: 's';
+  i?: number;
+  k: number;
+  p: [number, number, number];
+  v: [number, number, number];
+  y: number;
+  f: number;
+  a: number;
+}
+
+export interface StatePacketBytesReport {
+  legacyBytes: number;
+  compactBytes: number;
+  savedPct: number;
+}
+
+function round3(n: number): number {
+  const r = Math.round(n * 1000) / 1000;
+  return r === 0 ? 0 : r;
+}
+
+function round2(n: number): number {
+  const r = Math.round(n * 100) / 100;
+  return r === 0 ? 0 : r;
+}
+
+export function encodeCompactState(
+  payload: PlayerStateSnapshot,
+  includeSlot = false
+): CompactStatePacket {
+  const a = ANIM_TO_INDEX.get(payload.animState) ?? 0;
+  const f = (payload.grounded ? 1 : 0) | (payload.bracing ? 2 : 0);
+  const out: CompactStatePacket = {
+    t: 's',
+    k: payload.tick,
+    p: [round3(payload.position.x), round3(payload.position.y), round3(payload.position.z)],
+    v: [round2(payload.velocity.x), round2(payload.velocity.y), round2(payload.velocity.z)],
+    y: round3(payload.yaw),
+    f,
+    a,
+  };
+  if (includeSlot) out.i = payload.id;
+  return out;
+}
+
+export function decodeCompactState(packet: CompactStatePacket): PlayerStateSnapshot | null {
+  if (!packet || packet.t !== 's') return null;
+  if (typeof packet.i !== 'number' || !Number.isInteger(packet.i) || packet.i < 0) return null;
+  if (typeof packet.k !== 'number' || !Number.isSafeInteger(packet.k) || packet.k < 0) return null;
+  if (!Array.isArray(packet.p) || packet.p.length !== 3 || !Array.isArray(packet.v) || packet.v.length !== 3) {
+    return null;
+  }
+  const [px, py, pz] = packet.p;
+  const [vx, vy, vz] = packet.v;
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(pz) ||
+    !Number.isFinite(vx) ||
+    !Number.isFinite(vy) ||
+    !Number.isFinite(vz) ||
+    !Number.isFinite(packet.y)
+  ) {
+    return null;
+  }
+  if (!Number.isInteger(packet.f) || packet.f < 0 || packet.f > 3) return null;
+  if (!Number.isInteger(packet.a) || packet.a < 0 || packet.a >= VALID_ANIMS.length) return null;
+  return {
+    id: packet.i,
+    tick: packet.k,
+    position: { x: px, y: py, z: pz },
+    velocity: { x: vx, y: vy, z: vz },
+    yaw: packet.y,
+    grounded: (packet.f & 1) !== 0,
+    bracing: (packet.f & 2) !== 0,
+    animState: VALID_ANIMS[packet.a],
+  };
+}
+
+export function measureStatePacketBytes(): StatePacketBytesReport {
+  const sample: PlayerStateSnapshot = {
+    id: 1,
+    tick: 4820,
+    position: { x: 12.3456, y: 64.7891, z: -8.1234 },
+    velocity: { x: 3.456, y: 7.891, z: -1.234 },
+    yaw: 1.5708,
+    grounded: false,
+    bracing: false,
+    animState: 'jump_ascend',
+  };
+  const legacyJson = JSON.stringify({ type: 'state', slot: sample.id, payload: sample });
+  const compactJson = JSON.stringify(encodeCompactState(sample, true));
+  const encoder = new TextEncoder();
+  const legacyBytes = encoder.encode(legacyJson).length;
+  const compactBytes = encoder.encode(compactJson).length;
+  const savedPct = Math.round(((legacyBytes - compactBytes) / legacyBytes) * 1000) / 10;
+  return { legacyBytes, compactBytes, savedPct };
+}
+
 export interface RoomNetworkState {
   status: RoomConnectionStatus;
   mode: 'offline' | 'host' | 'client';
@@ -93,6 +219,8 @@ export interface RoomNetworkState {
   onlineCount: number;
   maxPlayers: number;
   fallbackReason: string | null;
+  rttMs: number | null;
+  jitterMs: number;
 }
 
 export type NetworkEnvelope =
@@ -111,11 +239,15 @@ export const REGION_LABELS: Record<ServerRegion, string> = {
   cf: 'Cloudflare 全球服',
 };
 export const REGION_HINTS: Record<ServerRegion, string> = {
-  cn: '四川直连 · 低延迟',
-  cf: '443 端口 · 防拦截',
+  cn: '国内直连 · 可选备用',
+  cf: '亚太加速 · 443 防拦截',
 };
-const REGION_STORAGE_KEY = 'skychain-region';
+const REGION_STORAGE_KEY = 'skychain-region-v2';
 const STORE_KEY = 'skychain-resume-v2';
+export const CN_SILENT_FALLBACK_MS = 1500;
+const RTT_HEARTBEAT_MS = 3000;
+const INITIAL_PING_DELAY_MS = 250;
+const SILENT_CN_FALLBACK_NOTICE = 'CN 线路暂不可用，已自动切换至 Cloudflare 亚太节点';
 
 function normalizeRegion(raw: string | null | undefined): ServerRegion | null {
   if (!raw) return null;
@@ -177,15 +309,35 @@ export function buildInviteUrl(roomId: string, region: ServerRegion): string {
 }
 
 function loadInitialRegion(): ServerRegion {
-  if (typeof window === 'undefined') return 'cn';
+  if (typeof window === 'undefined') return 'cf';
   if (isDiscordEnvironment()) return 'cf';
   const fromUrl = parseRoomInviteFromUrl().region;
   if (fromUrl) return fromUrl;
   try {
-    return normalizeRegion(localStorage.getItem(REGION_STORAGE_KEY)) ?? 'cn';
+    const stored = normalizeRegion(localStorage.getItem(REGION_STORAGE_KEY));
+    if (stored) return stored;
   } catch {
-    return 'cn';
+    // ignore storage errors
   }
+  return getPlatformCapabilities().preferredRegion ?? 'cf';
+}
+
+function persistRegionSelection(region: ServerRegion): void {
+  try {
+    localStorage.setItem(REGION_STORAGE_KEY, region);
+  } catch {
+    /* optional */
+  }
+}
+
+function getCnSilentFallbackMs(): number {
+  if (typeof window !== 'undefined') {
+    const custom = window.__SKYCHAIN_NET_TEST__?.cnFallbackMs;
+    if (typeof custom === 'number' && Number.isFinite(custom) && custom >= 50 && custom <= 15_000) {
+      return custom;
+    }
+  }
+  return CN_SILENT_FALLBACK_MS;
 }
 
 export type RoomGameMode = 'coop' | 'chase';
@@ -274,7 +426,7 @@ type RetryAction =
       roomName?: string;
     };
 
-type MenuState = {
+export type MenuState = {
   session: OnlineSession | null;
   status: 'idle' | 'joining' | 'connected' | 'reconnecting';
   statusDetail: string;
@@ -283,7 +435,22 @@ type MenuState = {
   errorCanSwitch: boolean;
   region: ServerRegion;
   lobbyNotice: string;
+  weakNotice: string;
+  weakNoticeNonce: number;
 };
+
+export interface WeakNoticeState {
+  message: string;
+  nonce: number;
+}
+
+export interface NetworkTelemetry {
+  rttMs: number | null;
+  lastRttMs: number | null;
+  jitterMs: number;
+  region: ServerRegion;
+  status: MenuState['status'];
+}
 
 const initialRegion = loadInitialRegion();
 let menu: MenuState = {
@@ -295,11 +462,20 @@ let menu: MenuState = {
   errorCanSwitch: false,
   region: initialRegion,
   lobbyNotice: '',
+  weakNotice: '',
+  weakNoticeNonce: 0,
 };
 let activeRoomRegion: ServerRegion = initialRegion;
 let lastRetryAction: RetryAction | null = null;
 
+let telemetryRttMs: number | null = null;
+let telemetryLastRttMs: number | null = null;
+let telemetryJitterMs = 0;
+
 const changes = new Set<() => void>();
+const weakNoticeListeners = new Set<(notice: WeakNoticeState) => void>();
+const telemetryListeners = new Set<(telemetry: NetworkTelemetry) => void>();
+
 export function watchSession(fn: () => void) {
   changes.add(fn);
   return () => {
@@ -312,10 +488,92 @@ export const getRegion = () => menu.region;
 export const getActiveRoomRegion = () => activeRoomRegion;
 export let onlineGame = false;
 
+export function getNetworkTelemetry(): NetworkTelemetry {
+  return {
+    rttMs: telemetryRttMs,
+    lastRttMs: telemetryLastRttMs,
+    jitterMs: telemetryJitterMs,
+    region: menu.session ? activeRoomRegion : menu.region,
+    status: menu.status,
+  };
+}
+
+function notifyTelemetryListeners(): void {
+  if (telemetryListeners.size === 0) return;
+  const snapshot = getNetworkTelemetry();
+  for (const fn of telemetryListeners) {
+    try {
+      fn(snapshot);
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+}
+
+export function subscribeNetworkTelemetry(
+  fn: (telemetry: NetworkTelemetry) => void
+): () => void {
+  telemetryListeners.add(fn);
+  fn(getNetworkTelemetry());
+  return () => {
+    telemetryListeners.delete(fn);
+  };
+}
+
+export function getWeakNotice(): WeakNoticeState {
+  return { message: menu.weakNotice, nonce: menu.weakNoticeNonce };
+}
+
+export function watchWeakNotice(fn: (notice: WeakNoticeState) => void): () => void {
+  weakNoticeListeners.add(fn);
+  return () => {
+    weakNoticeListeners.delete(fn);
+  };
+}
+
+export function clearWeakNotice(): void {
+  if (!menu.weakNotice) return;
+  patch({ weakNotice: '' });
+  const snapshot: WeakNoticeState = { message: '', nonce: menu.weakNoticeNonce };
+  for (const fn of weakNoticeListeners) fn(snapshot);
+}
+
+function emitWeakNotice(message: string, extraPatch?: Partial<MenuState>): void {
+  const nextNonce = menu.weakNoticeNonce + 1;
+  patch({
+    ...extraPatch,
+    weakNotice: message,
+    weakNoticeNonce: nextNonce,
+  });
+  const snapshot: WeakNoticeState = { message, nonce: nextNonce };
+  for (const fn of weakNoticeListeners) fn(snapshot);
+}
+
+function activateSilentCnFallback(): void {
+  persistRegionSelection('cf');
+  if (!menu.session) activeRoomRegion = 'cf';
+  emitWeakNotice(SILENT_CN_FALLBACK_NOTICE, {
+    region: 'cf',
+    error: '',
+    errorCode: '',
+    errorCanSwitch: false,
+  });
+}
+
 function patch(data: Partial<MenuState>) {
+  const prevRegion = menu.region;
+  const prevStatus = menu.status;
+  const prevHasSession = Boolean(menu.session);
   menu = { ...menu, ...data };
   onlineGame = !!menu.session;
   for (const fn of changes) fn();
+  if (
+    menu.region !== prevRegion ||
+    menu.status !== prevStatus ||
+    Boolean(menu.session) !== prevHasSession
+  ) {
+    notifyTelemetryListeners();
+  }
 }
 
 export function clearError() {
@@ -323,11 +581,7 @@ export function clearError() {
 }
 
 export function setRegion(region: ServerRegion) {
-  try {
-    localStorage.setItem(REGION_STORAGE_KEY, region);
-  } catch {
-    /* optional */
-  }
+  persistRegionSelection(region);
   patch({ region, error: '', errorCode: '', errorCanSwitch: false });
 }
 
@@ -351,9 +605,43 @@ function getEndpointBase(region: ServerRegion): string {
   return getOnlineWsOrigin(region);
 }
 
+function sanitizeHttpOverride(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+}
+
+function wsToHttpOrigin(wsUrl: string): string {
+  if (!wsUrl) return '';
+  try {
+    const parsed = new URL(wsUrl);
+    const proto = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+    return `${proto}//${parsed.host}`;
+  } catch {
+    return '';
+  }
+}
+
 function getHttpApiBase(region: ServerRegion): string {
   if (isDiscordEnvironment() && typeof window !== 'undefined') {
     return `${window.location.origin}${getDiscordProxyPrefix()}`.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined') {
+    const testCfg = window.__SKYCHAIN_NET_TEST__;
+    const fromGlobal = sanitizeHttpOverride(region === 'cn' ? testCfg?.cnApiUrl : testCfg?.cfApiUrl);
+    if (fromGlobal) return fromGlobal;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = sanitizeHttpOverride(params.get(region === 'cn' ? 'cnApiUrl' : 'cfApiUrl'));
+      if (fromQuery) return fromQuery;
+    } catch {
+      // ignore
+    }
+    const wsOverride = getRegionWsOverride(region);
+    if (wsOverride) {
+      const derived = wsToHttpOrigin(wsOverride);
+      if (derived) return derived;
+    }
   }
   if (import.meta.env.VITE_API_ORIGIN) return String(import.meta.env.VITE_API_ORIGIN).replace(/\/+$/, '');
   const local =
@@ -447,35 +735,83 @@ function formatTransportError(
 
 export function listRooms(
   region: ServerRegion = menu.region,
-  modeFilter: RoomGameMode | 'any' = 'any'
+  modeFilter: RoomGameMode | 'any' = 'any',
+  allowSilentCnFallback = true
 ): Promise<PublicRoom[]> {
+  const effectiveRegion: ServerRegion = isDiscordEnvironment() ? 'cf' : region;
+  const canSilentFallback =
+    effectiveRegion === 'cn' && allowSilentCnFallback && !isDiscordEnvironment();
+
+  const fallbackToCf = (): Promise<PublicRoom[]> => {
+    activateSilentCnFallback();
+    return listRooms('cf', modeFilter, false);
+  };
+
   return new Promise((resolve, reject) => {
     let settled = false;
     let opened = false;
-    const finish = (err?: Error, rooms?: PublicRoom[]) => {
-      if (settled) return;
-      settled = true;
+    let socket: WebSocket | null = null;
+    let timeout = 0;
+
+    const cleanupSocket = () => {
       clearTimeout(timeout);
+      if (!socket) return;
+      const s = socket;
+      socket = null;
+      s.onopen = null;
+      s.onmessage = null;
+      s.onerror = null;
+      s.onclose = null;
       try {
-        socket.close();
+        s.close();
       } catch {
         // ignore
       }
-      if (err) reject(err);
-      else resolve(rooms ?? []);
     };
-    let socket: WebSocket;
+
+    const finish = (err?: Error, rooms?: PublicRoom[], transportFailed = false) => {
+      if (settled) return;
+      settled = true;
+      cleanupSocket();
+      if (err) {
+        if (transportFailed && canSilentFallback) {
+          void fallbackToCf().then(resolve, reject);
+          return;
+        }
+        reject(err);
+      } else {
+        resolve(rooms ?? []);
+      }
+    };
+
     try {
       const params: Record<string, string> = { action: 'list' };
       if (modeFilter !== 'any') params.mode = modeFilter;
-      socket = new WebSocket(endpoint(params, region));
+      socket = new WebSocket(endpoint(params, effectiveRegion));
     } catch {
-      reject(Error(formatTransportError(region, 'closed', 1006, 'list').message));
+      finish(
+        Error(formatTransportError(effectiveRegion, 'closed', 1006, 'list').message),
+        undefined,
+        true
+      );
       return;
     }
-    const timeout = window.setTimeout(() => {
-      finish(Error(formatTransportError(region, opened ? 'session_wait' : 'handshake', 1006, 'list').message));
-    }, 7500);
+
+    timeout = window.setTimeout(() => {
+      finish(
+        Error(
+          formatTransportError(
+            effectiveRegion,
+            opened ? 'session_wait' : 'handshake',
+            1006,
+            'list'
+          ).message
+        ),
+        undefined,
+        true
+      );
+    }, canSilentFallback ? getCnSilentFallbackMs() : 7500);
+
     socket.onopen = () => {
       opened = true;
     };
@@ -484,19 +820,23 @@ export function listRooms(
         const data = JSON.parse(ev.data);
         if (data.type === 'list' && Array.isArray(data.rooms)) {
           const normalized = (data.rooms as Record<string, unknown>[]).map((r) =>
-            normalizePublicRoom(r, region)
+            normalizePublicRoom(r, effectiveRegion)
           );
-          finish(undefined, normalized);
+          finish(undefined, normalized, false);
         } else {
-          finish(Error(data.message || '无法获取房间列表'));
+          finish(Error(data.message || '无法获取房间列表'), undefined, false);
         }
       } catch {
-        finish(Error('房间列表数据格式异常'));
+        finish(Error('房间列表数据格式异常'), undefined, false);
       }
     };
     socket.onclose = (ev) => {
       if (!settled) {
-        finish(Error(formatTransportError(region, 'closed', ev.code || 1006, 'list').message));
+        finish(
+          Error(formatTransportError(effectiveRegion, 'closed', ev.code || 1006, 'list').message),
+          undefined,
+          true
+        );
       }
     };
   });
@@ -507,12 +847,16 @@ export async function fetchPublicRoomsHttp(
   modeFilter: RoomGameMode | 'any' = 'any'
 ): Promise<PublicRoom[]> {
   const effectiveRegion: ServerRegion = isDiscordEnvironment() ? 'cf' : region;
+  const isCn = effectiveRegion === 'cn' && !isDiscordEnvironment();
   try {
     const base = getHttpApiBase(effectiveRegion);
     const url = new URL(`${base}/api/rooms`);
     if (modeFilter !== 'any') url.searchParams.set('mode', modeFilter);
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 5000);
+    const timer = window.setTimeout(
+      () => controller.abort(),
+      isCn ? getCnSilentFallbackMs() : 5000
+    );
     try {
       const res = await fetch(url.toString(), { signal: controller.signal, cache: 'no-store' });
       if (res.ok) {
@@ -525,9 +869,17 @@ export async function fetchPublicRoomsHttp(
       clearTimeout(timer);
     }
   } catch {
-    // Fall back to WS action=list seamlessly
+    if (isCn) {
+      activateSilentCnFallback();
+      return fetchPublicRoomsHttp('cf', modeFilter);
+    }
+    // Fall back to WS action=list seamlessly on CF
   }
-  return listRooms(effectiveRegion, modeFilter);
+  if (isCn) {
+    activateSilentCnFallback();
+    return fetchPublicRoomsHttp('cf', modeFilter);
+  }
+  return listRooms(effectiveRegion, modeFilter, false);
 }
 
 type Action =
@@ -624,6 +976,8 @@ function roomState(): RoomNetworkState {
     onlineCount: s?.members.filter((m) => m.online).length ?? 0,
     maxPlayers: MAX_ROOM_PLAYERS,
     fallbackReason: null,
+    rttMs: telemetryRttMs,
+    jitterMs: telemetryJitterMs,
   };
 }
 
@@ -690,8 +1044,22 @@ function handle(data: Incoming, region: ServerRegion, notice = '') {
       break;
     }
     case 'pong': {
-      const now = performance.now(),
-        lag = now - data.ts;
+      const now = performance.now();
+      const lag = Number.isFinite(data.ts) ? now - data.ts : -1;
+      if (lag >= 0 && lag < 10_000) {
+        const sampleMs = Math.round(lag * 10) / 10;
+        if (telemetryRttMs === null) {
+          telemetryRttMs = sampleMs;
+          telemetryJitterMs = 0;
+        } else {
+          const prevLast = telemetryLastRttMs ?? telemetryRttMs;
+          const delta = Math.abs(sampleMs - prevLast);
+          telemetryRttMs = Math.round((telemetryRttMs * 0.75 + sampleMs * 0.25) * 10) / 10;
+          telemetryJitterMs = Math.round((telemetryJitterMs * 0.75 + delta * 0.25) * 10) / 10;
+        }
+        telemetryLastRttMs = sampleMs;
+        notifyTelemetryListeners();
+      }
       if (gameRunning() && Number.isFinite(data.elapsedMs) && lag >= 0 && lag < 900) {
         const estimate = gameSeconds() * 1000;
         const diff = data.elapsedMs + lag / 2 - estimate;
@@ -749,6 +1117,9 @@ function stop(error = '', errorCode = '', errorCanSwitch = false) {
   old?.close();
   ticket = '';
   deadline = 0;
+  telemetryRttMs = null;
+  telemetryLastRttMs = null;
+  telemetryJitterMs = 0;
   persist('');
   flushGame();
   updateRoomUrlParams(null);
@@ -761,6 +1132,7 @@ function stop(error = '', errorCode = '', errorCanSwitch = false) {
     errorCanSwitch,
     lobbyNotice: '',
   });
+  notifyTelemetryListeners();
 }
 
 export function leaveRoom() {
@@ -940,6 +1312,7 @@ interface ConnectOptions {
   attempt?: number;
   crossProbeAllowed?: boolean;
   probedFrom?: ServerRegion;
+  silentFallbackFrom?: ServerRegion;
   autoNotice?: string;
 }
 
@@ -953,11 +1326,28 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
   clearTimeout(retryTimer);
   const prev = ws;
   ws = null;
-  prev?.close();
+  if (prev) {
+    prev.onopen = null;
+    prev.onmessage = null;
+    prev.onerror = null;
+    prev.onclose = null;
+    try {
+      prev.close();
+    } catch {
+      // ignore
+    }
+  }
   lastServerErrorCode = '';
   lastServerErrorMsg = '';
 
   const isResume = Boolean(getSession());
+  const canSilentCnFallback =
+    region === 'cn' &&
+    !isResume &&
+    !isDiscordEnvironment() &&
+    !opts.probedFrom &&
+    !opts.silentFallbackFrom;
+
   const detail = opts.probedFrom
     ? `在${REGION_LABELS[opts.probedFrom]}未找到房间，正在检查${REGION_LABELS[region]}…`
     : attempt > 0
@@ -975,10 +1365,25 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
     region,
   });
 
+  const performSilentCnFallback = () => {
+    activateSilentCnFallback();
+    connect(params, {
+      ...opts,
+      region: 'cf',
+      attempt: 0,
+      crossProbeAllowed: false,
+      silentFallbackFrom: 'cn',
+    });
+  };
+
   let socket: WebSocket;
   try {
     socket = new WebSocket(endpoint(params, region));
   } catch {
+    if (canSilentCnFallback) {
+      performSilentCnFallback();
+      return;
+    }
     const info = formatTransportError(region, 'closed', 1006, params.action);
     stop(info.message, info.errorCode, info.canSwitch);
     return;
@@ -986,14 +1391,62 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
 
   ws = socket;
   let last = performance.now();
+  let lastPingSentAt = 0;
   let opened = false;
   let joined = false;
   let timedOutPhase: 'handshake' | 'session_wait' | 'connected' | null = null;
   let handledClose = false;
+  let initialPingTimer = 0;
+  let cnFallbackTimer = 0;
+
+  const clearSocketTimers = () => {
+    clearInterval(timer);
+    if (initialPingTimer) {
+      clearTimeout(initialPingTimer);
+      initialPingTimer = 0;
+    }
+    if (cnFallbackTimer) {
+      clearTimeout(cnFallbackTimer);
+      cnFallbackTimer = 0;
+    }
+  };
+
+  const armInitialPing = () => {
+    if (initialPingTimer) clearTimeout(initialPingTimer);
+    lastPingSentAt = performance.now();
+    initialPingTimer = window.setTimeout(() => {
+      initialPingTimer = 0;
+      if (ws === socket && joined && socket.readyState === WebSocket.OPEN) {
+        const tNow = performance.now();
+        lastPingSentAt = tNow;
+        send({ type: 'ping', ts: tNow });
+      }
+    }, INITIAL_PING_DELAY_MS);
+  };
+
+  if (canSilentCnFallback) {
+    cnFallbackTimer = window.setTimeout(() => {
+      cnFallbackTimer = 0;
+      if (ws !== socket || joined || handledClose) return;
+      handledClose = true;
+      clearSocketTimers();
+      ws = null;
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      performSilentCnFallback();
+    }, getCnSilentFallbackMs());
+  }
 
   const timer = window.setInterval(() => {
     if (ws !== socket) {
-      clearInterval(timer);
+      clearSocketTimers();
       return;
     }
     const now = performance.now();
@@ -1008,19 +1461,32 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
       closed(1006);
       return;
     }
-    if (joined && socket.readyState === WebSocket.OPEN) send({ type: 'ping', ts: now });
-  }, 1500);
+    if (
+      joined &&
+      socket.readyState === WebSocket.OPEN &&
+      now - lastPingSentAt >= RTT_HEARTBEAT_MS
+    ) {
+      lastPingSentAt = now;
+      send({ type: 'ping', ts: now });
+    }
+  }, 1000);
 
   function closed(code: number) {
     if (handledClose) return;
     handledClose = true;
-    clearInterval(timer);
+    clearSocketTimers();
     if (ws !== socket) return;
     ws = null;
 
     const s = getSession();
     if (code === 4009) {
       stop('已在另一个标签页或设备进入该房间。', 'replaced', false);
+      return;
+    }
+
+    // Immediate silent CN->CF fallback on pre-session transport failure (TCP RST / 1006 / unreachable)
+    if (!s && !joined && canSilentCnFallback && code < 4000 && code !== 1000 && !lastServerErrorMsg) {
+      performSilentCnFallback();
       return;
     }
 
@@ -1142,16 +1608,33 @@ function connect(params: Record<string, string>, opts: ConnectOptions = {}) {
   socket.onclose = (ev) => closed(ev.code);
   socket.onmessage = (ev) => {
     if (ws !== socket) return;
-    let d: Incoming;
+    let raw: Record<string, unknown>;
     try {
-      d = JSON.parse(ev.data) as Incoming;
+      raw = JSON.parse(ev.data) as Record<string, unknown>;
     } catch {
       return;
     }
+    if (!raw || typeof raw !== 'object') return;
     last = performance.now();
+    if (raw.t === 's') {
+      const decoded = decodeCompactState(raw as unknown as CompactStatePacket);
+      if (decoded) {
+        players.set(decoded.id, decoded);
+        emit({ kind: 'player', payload: decoded });
+      }
+      return;
+    }
+    const d = raw as unknown as Incoming;
     if (d.type === 'session') {
-      joined = true;
-      lastRetryAction = null;
+      if (cnFallbackTimer) {
+        clearTimeout(cnFallbackTimer);
+        cnFallbackTimer = 0;
+      }
+      if (!joined) {
+        joined = true;
+        lastRetryAction = null;
+        armInitialPing();
+      }
     }
     handle(d, region, d.type === 'session' ? opts.autoNotice || '' : '');
   };
@@ -1189,7 +1672,7 @@ export const networkTransport = {
     if ((now - lastPose < 49 && anim === lastAnim) || (ws?.bufferedAmount ?? 0) > 32768) return;
     lastPose = now;
     lastAnim = anim;
-    send({ type: 'state', payload });
+    send(encodeCompactState(payload, false));
   },
   sendChainSnapshot(payload: ChainStateSnapshot) {
     const now = performance.now(),

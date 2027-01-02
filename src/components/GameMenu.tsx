@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'reac
 import {
   buildInviteUrl,
   clearError,
+  clearWeakNotice,
   createRoom,
   gameSeconds,
   getActiveRoomRegion,
@@ -40,6 +41,7 @@ import {
   type Locale,
   type TranslationKey,
 } from '../i18n';
+import { tNetwork } from '../i18n/translations';
 import {
   getPlatform,
   isNativeApp,
@@ -908,15 +910,17 @@ function RoomOptions({
 
 function RouteSelector({ region, onChange }: { region: ServerRegion; onChange: (r: ServerRegion) => void }) {
   const { locale, t } = useI18n();
-  const copy = MENU_COPY[locale];
-  const hints: Record<ServerRegion, string> = { cn: copy.cnHint, cf: copy.cfHint };
+  const hints: Record<ServerRegion, string> = {
+    cf: tNetwork(locale, 'net.cfRecommendedHint'),
+    cn: tNetwork(locale, 'net.cnOptionalHint'),
+  };
   const labels: Record<ServerRegion, string> = { cn: t('menu.cnServer'), cf: t('menu.cfServer') };
 
   return (
     <div className="route-bar" data-testid="route-selector">
       <span>{t('menu.serverRoute')}</span>
       <div className="toggle">
-        {(['cn', 'cf'] as const).map((r) => (
+        {(['cf', 'cn'] as const).map((r) => (
           <button
             key={r}
             type="button"
@@ -928,7 +932,12 @@ function RouteSelector({ region, onChange }: { region: ServerRegion; onChange: (
             }}
             title={hints[r]}
           >
-            {labels[r]}
+            <span>{labels[r]}</span>
+            {r === 'cf' && (
+              <span className="route-default-tag" data-testid="route-cf-default-badge">
+                {tNetwork(locale, 'net.cfDefaultTag')}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -1448,8 +1457,19 @@ export function GameMenu({
   const capabilities = useMemo(() => getPlatformCapabilities(), []);
   const discordState = useSyncExternalStore(watchDiscordState, getDiscordState, getDiscordState);
 
-  const { session: s, status, statusDetail, error, errorCanSwitch, region, lobbyNotice } =
-    useSyncExternalStore(watchSession, getMenu);
+  const {
+    session: s,
+    status,
+    statusDetail,
+    error,
+    errorCanSwitch,
+    region,
+    lobbyNotice,
+    weakNotice,
+    weakNoticeNonce,
+  } = useSyncExternalStore(watchSession, getMenu);
+  const [weakVisible, setWeakVisible] = useState(false);
+  const [weakFading, setWeakFading] = useState(false);
   const user = useAuthStore((st) => st.user);
   const isGuest = useAuthStore((st) => st.isGuest);
 
@@ -1478,6 +1498,27 @@ export function GameMenu({
     setPage(p);
     clearError();
   };
+
+  // Auto-fade subtle corner notice on silent CN->CF fallback after 3.5s (NEVER a red blocking box)
+  useEffect(() => {
+    if (!weakNotice) {
+      setWeakVisible(false);
+      setWeakFading(false);
+      return;
+    }
+    setWeakVisible(true);
+    setWeakFading(false);
+    const fadeTimer = window.setTimeout(() => setWeakFading(true), 3100);
+    const clearTimer = window.setTimeout(() => {
+      setWeakVisible(false);
+      setWeakFading(false);
+      clearWeakNotice();
+    }, 3500);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [weakNotice, weakNoticeNonce]);
 
   // Sync cloud account nickname or Discord nickname into multiplayer name box automatically
   useEffect(() => {
@@ -2211,6 +2252,17 @@ export function GameMenu({
         )}
       </section>
       <TapTapHealthNotice variant="menu" />
+      {weakVisible && weakNotice && (
+        <div
+          className={`weak-fallback-notice ${weakFading ? 'is-fading' : ''}`}
+          data-testid="weak-fallback-notice"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="weak-fallback-dot" />
+          <span>{weakNotice.includes('CN') ? tNetwork(locale, 'net.silentFallbackNotice') : weakNotice}</span>
+        </div>
+      )}
     </main>
   );
 }

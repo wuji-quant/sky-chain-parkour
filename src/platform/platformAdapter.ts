@@ -222,12 +222,7 @@ export function getPlatformCapabilities(
     platform === 'taptap';
 
   const defaultRegionOverride = readQueryRegionOverride() ?? readBuildDefaultRegion();
-  const preferredRegion: ServerRegion =
-    platform === 'taptap'
-      ? 'cn'
-      : platform === 'crazygames' || platform === 'itch' || platform === 'discord'
-        ? 'cf'
-        : defaultRegionOverride ?? 'cn';
+  const preferredRegion: ServerRegion = defaultRegionOverride ?? 'cf';
 
   const defaultLocaleHint: DefaultLocaleHint =
     platform === 'taptap'

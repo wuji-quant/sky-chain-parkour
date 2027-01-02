@@ -11,6 +11,7 @@ import {
   networkTransport,
   onlineGame,
   sendAction,
+  subscribeNetworkTelemetry,
   PlayerAnimState,
   PlayerId,
   RoomConnectionStatus,
@@ -441,6 +442,12 @@ export const runtimeRef = {
     triangles: 0,
     geometries: 0,
     textures: 0,
+  },
+  network: {
+    rttMs: null as number | null,
+    lastRttMs: null as number | null,
+    jitterMs: 0,
+    region: 'cf' as 'cn' | 'cf',
   },
   movingPlatforms: new Map<string, MovingPlatformRuntime>(),
   updraftVolumes: new Map<string, UpdraftVolumeRuntime>(),
@@ -1190,6 +1197,14 @@ export const useGameStore = create<GameState>((set, get) => ({
 networkTransport.subscribeRoomState((room) => {
   const session = getSession();
   if (session && session.phase !== 'lobby') useGameStore.getState().syncRoomNetworkState(room);
+});
+
+// Zero-React-re-render telemetry feed into runtimeRef.network for HUD RTT badge & smoothing/chain damper
+subscribeNetworkTelemetry((telemetry) => {
+  runtimeRef.network.rttMs = telemetry.rttMs;
+  runtimeRef.network.lastRttMs = telemetry.lastRttMs;
+  runtimeRef.network.jitterMs = telemetry.jitterMs;
+  runtimeRef.network.region = telemetry.region;
 });
 
 // The physics pools keep references to each member's vectors across rounds.

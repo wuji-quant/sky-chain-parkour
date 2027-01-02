@@ -1,13 +1,23 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { CRUMBLE_CYCLE_MS, FOOT_OFFSET, VOID_RESET_Y, gamePacket, isLaterCheckpoint, standingOn } from './packets.mjs';
+import {
+  CHASE_CAPTURE_MAX_DIST,
+  CRUMBLE_CYCLE_MS,
+  FOOT_OFFSET,
+  VOID_RESET_Y,
+  computeChaseEffectiveCaptureDist,
+  decodeCompactState,
+  encodeCompactState,
+  gamePacket,
+  isLaterCheckpoint,
+  standingOn,
+} from './packets.mjs';
 import { checkProfanity, sanitizeRoomName, sanitizeText } from './moderation.mjs';
 
 const SEATS = 4;
 const GRACE_MS = 30_000;
 const RESET_VOTE_MS = 10_000;
 const SUMMIT_POSE_MAX_AGE_MS = 1500;
-const CHASE_CAPTURE_DIST = 1.45;
 const CHASE_POSE_MAX_AGE_MS = 2500;
 const CHASE_DEFAULT_LEAD = 30;
 const CHASE_DEFAULT_HEAD_START_MS = 6000;
@@ -35,12 +45,18 @@ function normalizeChaseDurationMs(raw) {
   return Number.isFinite(n) ? Math.max(1000, Math.min(600_000, Math.round(n))) : CHASE_DEFAULT_DURATION_MS;
 }
 
-function send(ws, packet) {
+function sendRaw(ws, raw, droppable = false) {
   if (ws?.readyState !== WebSocket.OPEN) return;
   // New poses supersede queued ones. Preserve roster, clock and level events.
   if (ws.bufferedAmount > 1024 * 1024) return ws.terminate();
-  if (ws.bufferedAmount > 32768 && (packet.type === 'state' || packet.type === 'chain')) return;
-  ws.send(JSON.stringify(packet));
+  if (droppable && ws.bufferedAmount > 32768) return;
+  ws.send(raw);
+}
+
+function send(ws, packet) {
+  if (ws?.readyState !== WebSocket.OPEN) return;
+  const droppable = packet.type === 'state' || packet.type === 'chain';
+  sendRaw(ws, JSON.stringify(packet), droppable);
 }
 
 function error(ws, message, code, errorCode = 'invalid_action') {
@@ -122,7 +138,7 @@ class Room {
         this.scheduleChaseTimer();
         return;
       }
-      const rPos = this.runner?.state?.payload?.position;
+      const rPos = this.runner?.state?.position;
       const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.chaseLeadMeters;
       this.finishChase('runner', 'survived', undefined, this.elapsedMs, alt, 0);
     }, remaining);
@@ -154,6 +170,7 @@ class Room {
       member.ready = member === this.host;
       member.loaded = false;
       member.state = null;
+      member.stateRaw = null;
       member.stateAt = -1;
       member.summitAt = null;
     }
@@ -235,8 +252,14 @@ class Room {
   }
 
   broadcast(packet, except) {
+    const raw = JSON.stringify(packet);
+    const droppable = packet.type === 'state' || packet.type === 'chain';
+    this.broadcastRaw(raw, except, droppable);
+  }
+
+  broadcastRaw(raw, except, droppable = false) {
     for (const member of this.members) {
-      if (member !== except) send(member.ws, packet);
+      if (member !== except) sendRaw(member.ws, raw, droppable);
     }
   }
 
@@ -245,7 +268,7 @@ class Room {
     while (this.members.some(m => m.slot === slot)) slot++;
     const member = {
       ws: null, slot, name: playerName(name, slot), token: randomBytes(24).toString('base64url'),
-      ready: !this.host, loaded: false, state: null, stateAt: -1, summitAt: null, timer: null,
+      ready: !this.host, loaded: false, state: null, stateRaw: null, stateAt: -1, summitAt: null, timer: null,
     };
     this.host ??= member;
     this.runner ??= member;
@@ -262,7 +285,7 @@ class Room {
     this.attach(member, ws);
     if (this.phase === 'playing') {
       for (const other of this.members) {
-        if (other.state) send(ws, other.state);
+        if (other.stateRaw) sendRaw(ws, other.stateRaw, false);
       }
       for (const trigger of this.crumbles.values()) {
         if (this.elapsedMs - trigger.payload.elapsedMs < CRUMBLE_CYCLE_MS) send(ws, trigger);
@@ -282,6 +305,10 @@ class Room {
         msg = JSON.parse(data.toString());
       } catch {
         return error(ws, '消息格式不正确。', undefined, 'invalid_message');
+      }
+      if (msg?.t === 's') {
+        this.playCompactState(member, msg);
+        return;
       }
       if (typeof msg?.type !== 'string') return error(ws, '缺少消息类型。', undefined, 'invalid_message');
       this.handle(member, msg);
@@ -353,6 +380,8 @@ class Room {
     this.crumbles.clear();
     for (const member of this.members) {
       member.state = null;
+      member.stateRaw = null;
+      member.stateAt = -1;
       member.summitAt = null;
     }
     this.broadcast({
@@ -457,6 +486,7 @@ class Room {
         for (const m of this.members) {
           m.loaded = false;
           m.state = null;
+          m.stateRaw = null;
           m.stateAt = -1;
           m.summitAt = null;
         }
@@ -474,6 +504,7 @@ class Room {
         this.chaseResult = null;
         for (const m of this.members) {
           m.state = null;
+          m.stateRaw = null;
           m.stateAt = -1;
           m.summitAt = null;
         }
@@ -542,6 +573,14 @@ class Room {
     this.publish();
   }
 
+  playCompactState(member, msg) {
+    if (this.runningSince === null) return;
+    const elapsedMs = this.elapsedMs;
+    const data = decodeCompactState(msg, member.slot);
+    if (!data) return error(member.ws, '游戏消息无效。', undefined, 'invalid_message');
+    this.move(member, data, elapsedMs);
+  }
+
   play(member, { type, payload }) {
     // A few in-flight frames may arrive after a pause or a return to lobby.
     if (this.runningSince === null) return;
@@ -551,8 +590,8 @@ class Room {
     const elapsedMs = this.elapsedMs;
     const data = gamePacket(type, payload, slot, this.members.length, elapsedMs);
     if (!data) return error(member.ws, '游戏消息无效。', undefined, 'invalid_message');
+    if (type === 'state') return this.move(member, data, elapsedMs);
     const packet = { type, slot, payload: data };
-    if (type === 'state') return this.move(member, packet, elapsedMs);
     if (type !== 'event') return this.broadcast(packet, member);
     if (data.type === 'crumble_trigger') {
       const previous = this.crumbles.get(data.platformId);
@@ -567,12 +606,11 @@ class Room {
     }
   }
 
-  move(member, packet, elapsedMs) {
-    const state = packet.payload;
-
+  move(member, state, elapsedMs) {
     if (this.mode === 'chase') {
       if (state.position.y < VOID_RESET_Y) {
         member.state = null;
+        member.stateRaw = null;
         member.stateAt = -1;
         this.broadcast({
           type: 'event',
@@ -587,12 +625,14 @@ class Room {
         });
         return;
       }
-      member.state = packet;
+      const raw = JSON.stringify(encodeCompactState(state, member.slot));
+      member.state = state;
+      member.stateRaw = raw;
       member.stateAt = elapsedMs;
-      this.broadcast(packet, member);
+      this.broadcastRaw(raw, member, true);
 
       if (elapsedMs >= this.chaseDurationMs) {
-        const rPos = this.runner?.state?.payload?.position;
+        const rPos = this.runner?.state?.position;
         const alt = rPos ? Math.max(0, rPos.y - FOOT_OFFSET) : this.chaseLeadMeters;
         return this.finishChase('runner', 'survived', undefined, elapsedMs, alt, state.tick);
       }
@@ -604,15 +644,27 @@ class Room {
         }
       }
 
-      // Authoritative capture check (any chaser within <= 1.45m 3D of runner triggers caught!)
+      // Authoritative capture check with lightweight lag compensation (1.45m base, <= 1.90m max)
       if (this.runner?.state && elapsedMs - this.runner.stateAt <= CHASE_POSE_MAX_AGE_MS) {
-        const rPos = this.runner.state.payload.position;
+        const rPos = this.runner.state.position;
+        const rVel = this.runner.state.velocity;
         for (const other of this.members) {
           if (other === this.runner || !other.state) continue;
           if (elapsedMs - other.stateAt > CHASE_POSE_MAX_AGE_MS) continue;
-          const cPos = other.state.payload.position;
+          const cPos = other.state.position;
+          const cVel = other.state.velocity;
           const dist3D = Math.hypot(rPos.x - cPos.x, rPos.y - cPos.y, rPos.z - cPos.z);
-          if (dist3D <= CHASE_CAPTURE_DIST) {
+          if (dist3D > CHASE_CAPTURE_MAX_DIST) continue;
+          const effectiveDist = computeChaseEffectiveCaptureDist(
+            rPos,
+            rVel,
+            this.runner.stateAt,
+            cPos,
+            cVel,
+            other.stateAt,
+            dist3D
+          );
+          if (dist3D <= effectiveDist) {
             return this.finishChase(
               'chasers',
               'caught',
@@ -635,8 +687,11 @@ class Room {
       }
       return;
     }
-    member.state = packet;
-    this.broadcast(packet, member);
+    const raw = JSON.stringify(encodeCompactState(state, member.slot));
+    member.state = state;
+    member.stateRaw = raw;
+    member.stateAt = elapsedMs;
+    this.broadcastRaw(raw, member, true);
     const cp = standingOn(state);
     member.summitAt = cp?.id === 'summit' ? elapsedMs : null;
     if (!cp || !isLaterCheckpoint(cp.id, this.checkpointId)) return;
